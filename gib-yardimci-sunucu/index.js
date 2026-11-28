@@ -17566,6 +17566,9 @@ const ISLER = {
       let akisHatasi = "";
       let sorguHataKodu = "";
       let akisBasarisizYonler = [];
+      let bosDogrulananYonler = 0;
+      let sorguDogrulananYonler = 0;
+      let iptalDogrulananYonler = 0;
       let akisSonAdim = "-";
       let yonler = [];
       if (girisOk) {
@@ -17582,8 +17585,9 @@ const ISLER = {
           console.log("[efatura-sorgula] yon sorgulamasi:", yon);
           let akisOk = false;
           let yonHatasi = "";
+          const yonParametreleri = { ...p, yon };
           try {
-            akisOk = await efaturaFaturaListesineGit(page, "efatura-sorgula", { ...p, yon }) === true;
+            akisOk = await efaturaFaturaListesineGit(page, "efatura-sorgula", yonParametreleri) === true;
           } catch (e) {
             if (e?.message === "KULLANICI_DURDURDU") throw e;
             akisOk = false;
@@ -17609,7 +17613,7 @@ const ISLER = {
                   const giris2 = await efaturaPortalGirisYap(page, kull, parola, "efatura-sorgula", /turmob|luca/i, uyeNo);
                   if (giris2.ok) {
                     console.log("[efatura-sorgula] SSO takilmasi sonrasi taze giris tamam — yon tekrar deneniyor:", yon);
-                    akisOk = await efaturaFaturaListesineGit(page, "efatura-sorgula", { ...p, yon }) === true;
+                    akisOk = await efaturaFaturaListesineGit(page, "efatura-sorgula", yonParametreleri) === true;
                   }
                 }
               } catch (e2) {
@@ -17617,6 +17621,9 @@ const ISLER = {
               }
             }
           }
+          if (akisOk && yonParametreleri._bosDogrulandi === true) bosDogrulananYonler++;
+          if (akisOk && yonParametreleri._sorguDogrulandi === true) sorguDogrulananYonler++;
+          if (akisOk && yonParametreleri._iptalItirazDogrulandi === true) iptalDogrulananYonler++;
           if (!akisOk) {
             akisTamam = false;
             akisHatasi ||= yonHatasi;
@@ -17638,6 +17645,9 @@ const ISLER = {
         girisOk,
         akisTamam,
         sorguHataKodu: sorguHataKodu || undefined,
+        bosDogrulandi: akisTamam && yonler.length > 0 && bosDogrulananYonler === yonler.length,
+        sorguDogrulandi: akisTamam && yonler.length > 0 && sorguDogrulananYonler === yonler.length,
+        iptalItirazDogrulandi: akisTamam && yonler.length > 0 && iptalDogrulananYonler === yonler.length,
         girisReddedildi,
         hata: girisHata,
         adim: akisSonAdim,
@@ -21255,6 +21265,24 @@ var yilSecFn = (yil2) => {
   }
   return { ok: false, select: selects.length };
 };
+async function lucaCerceveEvaluate(frame, fn, arg, zamanAsimiMs = 10000) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => frame.evaluate(fn, arg)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const hata = new Error("Luca sayfa cercevesi 10 saniye icinde yanit vermedi.");
+          hata.code = "LUCA_CERCEVE_YANIT_VERMIYOR";
+          reject(hata);
+        }, zamanAsimiMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function lucaYilSec(page, etiket, yil2, ay2 = null) {
   const log = (m, ek) => console.log(`[${etiket}] ${m}`, ek === void 0 ? "" : ek);
   const yilStr = String(yil2 || "").trim();
@@ -21286,19 +21314,27 @@ async function lucaYilSec(page, etiket, yil2, ay2 = null) {
   for (const frame of page.frames()) {
     let sonuc = null;
     try {
-      sonuc = await frame.evaluate(yilFn, { yil: yilStr, ayStr });
-    } catch {
+      sonuc = await lucaCerceveEvaluate(frame, yilFn, { yil: yilStr, ayStr });
+    } catch (e) {
+      if (e?.code === "LUCA_CERCEVE_YANIT_VERMIYOR") {
+        log("yil secimi durduruldu: Luca sayfa cercevesi yanit vermiyor");
+        return false;
+      }
       continue;
     }
     if (sonuc && sonuc.ok) {
       log("yil select secildi:", JSON.stringify(sonuc), "| frame:", (frame.url() || "").slice(0, 60));
       await new Promise((r) => setTimeout(r, 800));
       try {
-        await frame.evaluate(() => {
+        await lucaCerceveEvaluate(frame, () => {
           const btn = [...document.querySelectorAll("button, input[type=submit], input[type=button], a, span")].filter((el) => el.getClientRects().length > 0).find((el) => /^(tamam|tamamla|onayla|ok)$/i.test((el.textContent || el.value || "").trim()));
           if (btn) btn.click();
         });
-      } catch {
+      } catch (e) {
+        if (e?.code === "LUCA_CERCEVE_YANIT_VERMIYOR") {
+          log("yil secimi dogrulanamadi: onay sirasinda Luca sayfa cercevesi yanit vermiyor");
+          return false;
+        }
       }
       await new Promise((r) => setTimeout(r, 1500));
       return true;
@@ -25723,6 +25759,7 @@ async function lucaBelgeleriIndir(page, etiket, durum, p = {}) {
       await new Promise((r) => setTimeout(r, 500));
     }
     if (liste.durum === "bos") {
+      p._iptalItirazDogrulandi = true;
       log("indir modu: Luca bos fatura listesini dogruladi; indirme atlandi");
       return "bos";
     }
@@ -25768,6 +25805,7 @@ async function lucaBelgeleriIndir(page, etiket, durum, p = {}) {
         }
       }
     });
+    p._iptalItirazDogrulandi = true;
     log(`Luca sayfaları doğrulandı: ${sonuc.pages} sayfa, ${sonuc.listed} satır, ${sonuc.downloaded} hedef dönem faturası`);
     return sonuc.downloaded ? "tamam" : "bos";
   }
@@ -33447,7 +33485,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
           if (p.sadeceSorgu) {
             log("gib'den getir tetiklendi (sadeceSorgu) \u2014 GIB isleminin bitmesi bekleniyor");
             if (lucaSayfaliFaturaMi(p)) {
-              await lucaGibIslemTakibiniBekle(browser, etiket);
+              p._sorguDogrulandi = await lucaGibIslemTakibiniBekle(browser, etiket) === "tamamlandi";
             } else {
             const gibIslemBittiFn = () => {
               const normL = (s) => String(s || "").toLocaleLowerCase("tr").replace(/ç/g, "c").replace(/ğ/g, "g").replace(/ı/g, "i").replace(/ö/g, "o").replace(/ş/g, "s").replace(/ü/g, "u").replace(/\s+/g, "");
@@ -33532,8 +33570,10 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
               }
               if (bitisSinyali) break;
             }
-            if (bitisSinyali) log(`GIB islemi tamamlandi (${bitisSinyali} sinyali, ${Math.round((Date.now() - islemBaslangici) / 1e3)} sn)`);
-            else log("GIB islem bitis sinyali 4 dk icinde gelmedi \u2014 siradaki periyoda geciliyor");
+            if (bitisSinyali) {
+              p._sorguDogrulandi = true;
+              log(`GIB islemi tamamlandi (${bitisSinyali} sinyali, ${Math.round((Date.now() - islemBaslangici) / 1e3)} sn)`);
+            } else log("GIB islem bitis sinyali 4 dk icinde gelmedi");
             }
             indirmeBitti = true;
           } else {
@@ -33569,6 +33609,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
         throw hata;
       }
       if (isonuc === "tamam" || isonuc === "bos") {
+        p._bosDogrulandi = isonuc === "bos" && p.mod === "indir" && !p.canliSorgu && lucaSayfaliFaturaMi(p);
         indirmeBitti = true;
         if (isonuc === "tamam") log("fatura belgeleri indirildi (zip/xml)");
         if (isonuc === "bos") log("indir modu: indirilecek belge yok (liste bos)");

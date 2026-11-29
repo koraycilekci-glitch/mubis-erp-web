@@ -306,33 +306,13 @@ export default function OdemeTakip() {
     return { ...c, ...ozet, fee, clientPayments, oncekiDonem, pesinTahsilatlar, pesinToplam: pesinTahsilatlar.reduce((toplam, tutar) => toplam + tutar, 0), odenen: ozet.toplamOdeme, kalan: ozet.kalanBorc }
   }).filter(Boolean)
   const oncekiModalRow = tumSatirlar.find(row => row.id === oncekiModalId)
-  // Tasdik her zaman yıl bazlı listelenir: yalnız borcu, kalanı veya ödemesi
-  // olan yıllar satır oluşturur (2026 görünümünde 2025/2026/2027 görünebilir).
-  // 2027 ödemesi 'Defter Tasdik 2027' dönem anahtarını kullandığı için
-  // hangi yıl görünümünde girilirse girilsin aynı yıldan düşer.
-  const tasdikKayitlari = (row) => {
-    if (!row) return []
-    const yillar = new Set(Array.from({ length: Math.max(0, yil + 1 - 2025) }, (_, index) => 2025 + index))
-    Object.keys(row.fee?.tasdik_tarifeleri || {}).forEach(deger => {
-      if (/^[1-9]\d{3}$/.test(deger)) yillar.add(Number(deger))
-    })
-    ;(row.clientPayments || []).forEach(payment => {
-      const donem = odemeDonemi(payment)
-      const eslesme = /^Defter Tasdik ([1-9]\d{3})$/.exec(donem)
-      if (eslesme) yillar.add(Number(eslesme[1]))
-    })
-    return [...yillar].sort((a, b) => b - a).map(yilKalemi => {
-      const ozet = hesaplaBorcOzeti(row.fee, row.clientPayments, simdi, row, yilKalemi)
-      return {
-        yil: yilKalemi,
-        donem: tasdikDonemi(yilKalemi),
-        borc: ozet.defterTasdik,
-        odenen: ozet.defterTasdik - ozet.defterKalan,
-        kalan: ozet.defterKalan,
-        guncel: yilKalemi === yil
-      }
-    }).filter(kayit => kayit.borc > 0 || kayit.kalan > 0 || kayit.odenen > 0)
-  }
+  // Tasdik her zaman yıl bazlı listelenir: satır özetindeki yıl dökümü kullanılır
+  // (geçmiş yıllar + güncel yıl + gelecek yıl, ör. 2027 ücreti 2026 listesinde).
+  // 2027 ödemesi 'Defter Tasdik 2027' dönem anahtarını kullandığı için hangi yıl
+  // görünümünde girilirse girilsin aynı yıldan düşer.
+  const tasdikKayitlari = (row) => (row?.tasdikYillari || [])
+    .filter(kayit => kayit.borc > 0 || kayit.kalan > 0 || kayit.odenen > 0)
+    .map(kayit => ({ ...kayit, guncel: kayit.yil === yil }))
   const tasdikModalRow = tumSatirlar.find(row => row.id === tasdikModalId)
 
   const rows = tumSatirlar

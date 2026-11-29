@@ -209,17 +209,46 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
   }
   const onceki = kalem('Onceki Donem', tutar(fee?.onceki_donem_borc) + topla(gecmisKalemler, 'kalan'))
   const ayKalemleri = guncel.aylik.filter(ay => ay.borc > 0)
-  const kalemler = [onceki, guncel.tasdik, ...ayKalemleri]
+  // Gelecek yıllara girilmiş defter tasdik ücretleri (ör. 2027 ücreti 2026 görünümünde):
+  // yıl bazlı kalem olarak listelenir ve toplam borca dahil edilir.
+  const gelecekYillar = new Set(Object.keys(fee?.tasdik_tarifeleri || {})
+    .map(Number).filter(deger => Number.isInteger(deger) && deger > yil))
+  if (Number(fee?.baslangic_yil) > yil && tutar(fee?.defter_tasdik_ucreti) > 0) gelecekYillar.add(Number(fee.baslangic_yil))
+  for (const payment of uygulanan) {
+    const eslesme = /^Defter Tasdik ([1-9]\d{3})$/.exec(odemeDonemi(payment))
+    if (eslesme && Number(eslesme[1]) > yil) gelecekYillar.add(Number(eslesme[1]))
+  }
+  const gelecekTasdik = [...gelecekYillar].sort((a, b) => a - b)
+    .map(yilKalemi => yilKalemleri(yilKalemi).tasdik)
+    .filter(kayit => kayit.borc > 0 || kayit.kalan > 0)
+  const kalemler = [onceki, guncel.tasdik, ...gelecekTasdik, ...ayKalemleri]
   const aylikTutarlar = Object.fromEntries(guncel.aylik.map(({ ay, tarife: bedel }) => [ay, bedel]))
   const durumToplami = (durum) => (fee ? payments : []).filter(payment => payment.durum === durum)
     .reduce((toplam, payment) => toplam + tutar(payment.tutar), 0) / 100
-  const donemBorc = topla([guncel.tasdik, ...guncel.aylik], 'kalan') / 100
+  // Yıl bazlı tasdik dökümü: geçmiş yıllar, güncel yıl ve gelecek yıllar (ör. 2027)
+  const tasdikYillari = []
+  for (const kayit of gecmisYillar) {
+    for (const tasdik of kayit.tasdikKalemleri || []) {
+      if (tasdik.borc > 0 || tasdik.odenen > 0 || tasdik.kalan > 0) {
+        tasdikYillari.push({ yil: kayit.yil, donem: tasdik.donem, borc: tasdik.borc, odenen: tasdik.odenen, kalan: tasdik.kalan })
+      }
+    }
+  }
+  if (guncel.tasdik.borc > 0 || guncel.tasdik.odenen > 0 || guncel.tasdik.kalan > 0) {
+    tasdikYillari.push({ yil, ...guncel.tasdik })
+  }
+  for (const kayit of gelecekTasdik) {
+    tasdikYillari.push({ yil: Number(String(kayit.donem).slice(-4)), ...kayit })
+  }
+  tasdikYillari.sort((a, b) => a.yil - b.yil)
+  const donemBorc = topla([guncel.tasdik, ...gelecekTasdik, ...guncel.aylik], 'kalan') / 100
   const toplamBorc = topla(kalemler, 'borc') / 100
   const kalanBorc = topla(kalemler, 'kalan') / 100
   return {
     yil, aylikTutarlar, ayKalemleri, gecmisKalemler, gecmisYillar, ucretBaslangic: ucretTarifeBaslangici(fee),
     oncekiDonem: onceki.borc, oncekiDonemToplam: onceki.borc, oncekiKalan: onceki.kalan,
-    defterTasdik: guncel.tasdik.borc, defterKalan: guncel.tasdik.kalan,
+    defterTasdik: guncel.tasdik.borc, defterKalan: guncel.tasdik.kalan + topla(gelecekTasdik, 'kalan') / 100,
+    tasdikYillari,
     aylikUcret: guncel.aylik.filter(kayit => kayit.ay <= (sonAy(yil) || 12)).at(-1)?.tarife || 0,
     gecenAy: ayKalemleri.length, aylikToplam: topla(ayKalemleri, 'borc') / 100, aylikKalan: topla(ayKalemleri, 'kalan') / 100,
     donemBorc,

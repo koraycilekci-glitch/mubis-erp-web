@@ -260,7 +260,6 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
   const fmtTL = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })
   const yil = ozet.yil ?? new Date().getFullYear()
   const aylikKalan = Number(ozet?.aylikKalan) || 0
-  const defterKalan = Number(ozet?.defterKalan) || 0
   const oncekiKalan = Number(ozet?.oncekiKalan) || 0
   const kalanBorc = Number(ozet?.kalanBorc) || 0
   const odenmeyenAylar = ozet?.odenmeyenAylar || []
@@ -276,12 +275,23 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
     const ayListesi = odenmeyenAylar.map(m => AY_ADLARI[m - 1]).join(', ')
     satirlar.push(`${yil} Yılı Muhasebe Ücreti (Ödenmeyen Aylar: ${ayListesi}): ${fmtTL(aylikKalan)} TL`)
   }
-  // Defter tasdik yil bazli yazilir; gecmis yillar kalan dökümüyle birlikte tek satirda gösterilir
-  if (defterKalan > 0) satirlar.push(`Defter Tasdik ${yil}: ${fmtTL(defterKalan)} TL`)
-  if (oncekiKalan > 0) {
-    const gecmisYillar = (ozet?.gecmisYillar || []).filter(kayit => kayit.kalan > 0)
+  // Defter tasdik: yıl yıl yazılır — geçmiş yıllar, güncel yıl ve gelecek yıl
+  // (ör. 2027 ücreti 2026 mesajında) kalan tutarlarıyla ayrı satır olur.
+  for (const kayit of (ozet?.tasdikYillari || [])) {
+    if (kayit.kalan > 0) satirlar.push(`Defter Tasdik ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
+  }
+  // Geçmiş yılların kalanı: aylık borçlar ve elle girilen toplamlar (tasdik
+  // kalemleri yıl satırlarında ayrıca yazıldığı için mükerrer olmasın diye hariç).
+  const gecmisTasdikKalan = (ozet?.gecmisYillar || []).reduce((toplam, kayit) =>
+    toplam + (kayit.tasdikKalemleri || []).reduce((t, tasdik) => t + (Number(tasdik.kalan) || 0), 0), 0)
+  const oncekiAylikKalan = oncekiKalan - gecmisTasdikKalan
+  if (oncekiAylikKalan > 0) {
+    const gecmisYillar = (ozet?.gecmisYillar || []).map(kayit => ({
+      yil: kayit.yil,
+      kalan: kayit.kalan - (kayit.tasdikKalemleri || []).reduce((t, tasdik) => t + (Number(tasdik.kalan) || 0), 0)
+    })).filter(kayit => kayit.kalan > 0)
     const dokum = gecmisYillar.length ? ` (${gecmisYillar.map(kayit => `${kayit.yil}: ${fmtTL(kayit.kalan)} TL`).join(', ')})` : ''
-    satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiKalan)} TL${dokum}`)
+    satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiAylikKalan)} TL${dokum}`)
   }
   satirlar.push(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
   satirlar.push('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')

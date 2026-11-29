@@ -39,14 +39,19 @@ async function main() {
   assert.equal(annualView.ayKalemleri[0].kalan, 0)
   assert.equal(annualView.ayKalemleri[1].kalan, 0)
   assert.equal(annualView.ayKalemleri[2].kalan, 4000)
-  assert.equal(annualView.defterKalan, 6000)
+  assert.equal(annualView.defterKalan, 16000)
   assert.deepEqual(annualView.gecmisYillar.map(({ yil, kalan }) => [yil, kalan]), [[2025, 12500]])
   assert.equal(annualView.defterTasdik, 6000)
-  // 2027 tasdik ödemesi 2026 görünümüne taşınmaz; kendi yılında düşer
+  // 2026 görünümünde 2027 tasdik ücreti yıl kalemı olarak listelenir ve toplam borca dahildir
+  assert.deepEqual(annualView.tasdikYillari.map(({ yil, kalan }) => [yil, kalan]), [[2026, 6000], [2027, 10000]])
+  assert.equal(annualView.donemBorc, 65000)
+  assert.equal(annualView.kalanBorc, 77500)
+  // 2027 tasdik ödemesi 2026 görünümünde de aynı yıldan düşer
   const tasdikOdeme = hesaplaBorcOzeti(fee, [...payments, { donem: 'Defter Tasdik 2027', tutar: 4000, durum: 'onaylandi' }], new Date(2027, 0, 15), null, 2026)
-  assert.equal(tasdikOdeme.defterKalan, 6000)
+  assert.equal(tasdikOdeme.defterKalan, 12000)
   assert.equal(tasdikOdeme.defterTasdik, 6000)
-  assert.equal(tasdikOdeme.kalanBorc, annualView.kalanBorc)
+  assert.equal(tasdikOdeme.tasdikYillari.find(kayit => kayit.yil === 2027).kalan, 6000)
+  assert.equal(tasdikOdeme.kalanBorc, annualView.kalanBorc - 4000)
   const rollover = hesaplaBorcOzeti(fee, [...payments, { donem: 'Defter Tasdik 2027', tutar: 4000, durum: 'onaylandi' }], new Date(2027, 0, 15), null, 2027)
   assert.equal(rollover.gecmisYillar.find(item => item.yil === 2026).kalan, 55000)
   assert.equal(rollover.defterTasdik, 10000)
@@ -55,7 +60,8 @@ async function main() {
   const oldFees = hesaplaBorcOzeti({ tasdik_tarifeleri: { 2025: 3000, 2026: 6000, 2027: 10000 } }, [{ donem: 'Defter Tasdik 2025', tutar: 1000, durum: 'onaylandi' }], new Date(2026, 11, 15), null, 2026)
   assert.equal(oldFees.gecmisYillar.find(item => item.yil === 2025).tasdikKalemleri[0].kalan, 2000)
   assert.equal(oldFees.defterTasdik, 6000)
-  assert.equal(oldFees.kalanBorc, 8000)
+  assert.deepEqual(oldFees.tasdikYillari.map(({ yil, kalan }) => [yil, kalan]), [[2025, 2000], [2026, 6000], [2027, 10000]])
+  assert.equal(oldFees.kalanBorc, 18000)
   // Gelecek yıl görünümü: 2027 tasdik ücreti 2027'de gösterilir ve ödenerek işaretlenebilir
   const gelecekYil = hesaplaBorcOzeti(fee, [], new Date(2026, 10, 15), null, 2027)
   assert.equal(gelecekYil.defterTasdik, 10000)

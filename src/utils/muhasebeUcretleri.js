@@ -103,11 +103,9 @@ export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih 
   // Açılış ayı ve öncesinde ücret tahakkuku yoktur (ücret açılışı izleyen aydan başlar).
   if (devir === null && acilis !== null && ayIndex <= acilis) return 'acilmadi'
   if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
-  // Ücret başlangıcından önceki aylar başka muhasebeciden devir demektir (YENİ MÜŞTERİ).
-  // Açılış ayını izleyen aydan ücretin başladığı normal yeni açılışlar hariç.
   const baslangic = donemIndex(ozet?.ucretBaslangic)
-  if (baslangic !== null && ayIndex < baslangic
-    && (acilis === null || ayIndex > acilis || (ayIndex === acilis && baslangic > acilis + 1))) return 'yeni'
+  if (devir === null && baslangic !== null && ayIndex < baslangic
+    && (acilis === null || yil > Math.floor(acilis / 12))) return 'yeni'
   const kalem = ozet.ayKalemleri.find(kayit => kayit.ay === ay)
   const kayitlar = payments.filter(payment => odemeDonemi(payment) === aylikDonem(yil, ay) && payment.durum !== 'reddedildi')
   const tahsilat = Math.max(tutar(kalem?.odenen), kayitlar.filter(tahsilEdildi).reduce((toplam, payment) => toplam + tutar(payment.tutar), 0))

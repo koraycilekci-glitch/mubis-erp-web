@@ -272,8 +272,13 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
     const ayListesi = odenmeyenAylar.map(m => AY_ADLARI[m - 1]).join(', ')
     satirlar.push(`${yil} Yılı Muhasebe Ücreti (Ödenmeyen Aylar: ${ayListesi}): ${fmtTL(aylikKalan)} TL`)
   }
-  if (defterKalan > 0) satirlar.push(`Defter Tasdik: ${fmtTL(defterKalan)} TL`)
-  if (oncekiKalan > 0) satirlar.push(`Önceki Yıldan Kalan: ${fmtTL(oncekiKalan)} TL`)
+  // Defter tasdik yil bazli yazilir; gecmis yillar kalan dökümüyle birlikte tek satirda gösterilir
+  if (defterKalan > 0) satirlar.push(`Defter Tasdik ${yil}: ${fmtTL(defterKalan)} TL`)
+  if (oncekiKalan > 0) {
+    const gecmisYillar = (ozet?.gecmisYillar || []).filter(kayit => kayit.kalan > 0)
+    const dokum = gecmisYillar.length ? ` (${gecmisYillar.map(kayit => `${kayit.yil}: ${fmtTL(kayit.kalan)} TL`).join(', ')})` : ''
+    satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiKalan)} TL${dokum}`)
+  }
   satirlar.push(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
   satirlar.push('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')
   // Coklu banka: tum hesaplar satir satir yazilir; eski tek bankInfo da desteklenir

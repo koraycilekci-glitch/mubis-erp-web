@@ -9,7 +9,7 @@ async function main() {
   const ozet = hesaplaBorcOzeti(fee, [], new Date(2026, 11, 1), ekimAcilis, 2026)
   assert.deepEqual(ozet.ayKalemleri.map(kayit => kayit.ay), [11, 12])
   assert.equal(ozet.aylikToplam, 10000)
-  assert.equal(ozet.donemBorc, 13000)
+  assert.equal(ozet.donemBorc, 10000)
 
   // Aylık tahsilat özeti de Kasım'dan başlar; Ekim tahakkuk dışıdır
   const aylikOzet = hesaplaAylikTahsilatOzeti([ekimAcilis], [{ ...fee, client_id: 1 }], [], 2026, 10)
@@ -115,7 +115,7 @@ async function main() {
   const devirOzet = hesaplaBorcOzeti(fee, [], new Date(2026, 11, 1), devirClient, 2026)
   assert.deepEqual(devirOzet.ayKalemleri.map(kayit => kayit.ay), [6, 7, 8, 9, 10, 11, 12])
   assert.equal(devirOzet.aylikToplam, 35000)
-  assert.equal(devirOzet.donemBorc, 38000)
+  assert.equal(devirOzet.donemBorc, 35000)
   assert.equal(aylikOdemeDurumu(devirClient, devirOzet, [], 2026, 5, referans), 'yeni')
   assert.equal(aylikOdemeDurumu(devirClient, devirOzet, [], 2026, 6, referans), 'geciken')
   assert.equal(ucretBaslangicOncesiAy(devirClient, 2026, 5), true)

@@ -241,7 +241,9 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
     tasdikYillari.push({ yil: Number(String(kayit.donem).slice(-4)), ...kayit })
   }
   tasdikYillari.sort((a, b) => a.yil - b.yil)
-  const donemBorc = topla([guncel.tasdik, ...gelecekTasdik, ...guncel.aylik], 'kalan') / 100
+  // Dönem Borcu yalnız seçili yılın aylık ücret kalanıdır; defter tasdik
+  // (güncel + gelecek yıl) Toplam Borç'a dahildir, Dönem Borcu'na dahil değildir.
+  const donemBorc = topla(guncel.aylik, 'kalan') / 100
   const toplamBorc = topla(kalemler, 'borc') / 100
   const kalanBorc = topla(kalemler, 'kalan') / 100
   return {

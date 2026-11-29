@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useClients } from '../hooks/useClients'
-import { getAllAccountingFees, getAllPayments, addPayment, deletePayment, saveAccountingFee, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
+import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
 import {
   DollarSign, Users, Search, FileSpreadsheet, FileText,
   CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil
@@ -12,8 +12,9 @@ import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdis
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
-import { aylikDonem, aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy, acilisOncesiAy } from '../utils/beyanKapanis'
+import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
@@ -128,23 +129,26 @@ export default function OdemeTakip() {
   const [feeSaving, setFeeSaving] = useState(false)
   const [feeError, setFeeError] = useState('')
   const [borcSilinenId, setBorcSilinenId] = useState(null)
+  const [oncekiModalId, setOncekiModalId] = useState(null)
 
   const FEE_ALANLARI = {
     aylik_ucret: { etiket: 'Aylık Ücret', alan: 'aylik_ucret' },
     defter_tasdik_ucreti: { etiket: 'Defter Tasdik', alan: 'defter_tasdik_ucreti' },
-    onceki_donem_borc: { etiket: 'Önceki Dönem Borcu', alan: 'onceki_donem_borc' }
+    onceki_donem_borc: { etiket: 'Önceki Dönem Borcu', alan: 'onceki_donem_borc' },
+    onceki_borc_yillari: { etiket: 'Geçmiş Yıl Borcu', alan: 'onceki_borc_yillari' }
   }
 
   const feeDonemiSec = (fee, alan, secilenYil, secilenAy) => {
     const bedel = alan === 'aylik_ucret' ? aylikUcretGetir(fee, secilenYil, secilenAy)
-      : alan === 'defter_tasdik_ucreti' ? defterTasdikUcretiGetir(fee, secilenYil) : Number(fee?.onceki_donem_borc) || 0
+      : alan === 'defter_tasdik_ucreti' ? defterTasdikUcretiGetir(fee, secilenYil)
+        : alan === 'onceki_borc_yillari' ? Number(fee?.onceki_borc_yillari?.[secilenYil]) || 0 : Number(fee?.onceki_donem_borc) || 0
     setFeeYil(secilenYil)
     setFeeAy(secilenAy)
     setFeeTutar(bedel ? formatTurkishInput(bedel) : '')
   }
 
   const openFeeModal = (row, alan) => {
-    feeDonemiSec(row.fee, alan, yil, yil === nowY ? nowM : 1)
+    feeDonemiSec(row.fee, alan, alan === 'onceki_borc_yillari' ? Math.min(yil - 1, 2025) : yil, yil === nowY ? nowM : 1)
     setFeeError('')
     setFeeModal({ clientId: row.id, name: row.name || row.company || 'Müşteri', fee: row.fee, alan, etiket: FEE_ALANLARI[alan]?.etiket || alan })
   }
@@ -155,12 +159,16 @@ export default function OdemeTakip() {
     setFeeSaving(true)
     setFeeError('')
     try {
-      await saveAccountingFee(feeModal.clientId, {
-        [feeModal.alan]: feeTutar,
-        baslangic_ay: feeAy,
-        baslangic_yil: feeYil,
-        tasdik_yili: feeYil
-      })
+      if (feeModal.alan === 'onceki_borc_yillari') {
+        await savePreviousYearDebt(feeModal.clientId, feeYil, feeTutar)
+      } else {
+        await saveAccountingFee(feeModal.clientId, {
+          [feeModal.alan]: feeTutar,
+          baslangic_ay: feeAy,
+          baslangic_yil: feeYil,
+          tasdik_yili: feeYil
+        })
+      }
       setFeeModal(null)
       await loadData()
     } catch (err) {
@@ -230,10 +238,16 @@ export default function OdemeTakip() {
     if (fee && fee.muhasebe_ucreti_var === false) return null
     const clientPayments = payments.filter(p => p.client_id === c.id)
     const ozet = hesaplaBorcOzeti(fee, clientPayments, simdi, c, yil)
-    const defterTasdik = defterTasdikUcretiGetir(fee, yil)
     const oncekiDonem = Number(fee?.onceki_donem_borc) || 0
-    return { ...c, ...ozet, fee, clientPayments, defterTasdik, oncekiDonem, odenen: ozet.toplamOdeme, kalan: ozet.kalanBorc }
+    const pesinTahsilatlar = AYLER.map((_, index) => {
+      const ay = index + 1
+      if (yil < nowY || (yil === nowY && ay <= nowM) || acilisOncesiAy(c, yil, ay) || kapanisSonrasiAy(c, yil, ay)) return 0
+      return clientPayments.filter(payment => odemeDonemi(payment) === aylikDonem(yil, ay) && tahsilEdildi(payment))
+        .reduce((toplam, payment) => toplam + Math.round(Math.max(0, Number(payment.tutar) || 0) * 100), 0) / 100
+    })
+    return { ...c, ...ozet, fee, clientPayments, oncekiDonem, pesinTahsilatlar, pesinToplam: pesinTahsilatlar.reduce((toplam, tutar) => toplam + tutar, 0), odenen: ozet.toplamOdeme, kalan: ozet.kalanBorc }
   }).filter(Boolean)
+  const oncekiModalRow = tumSatirlar.find(row => row.id === oncekiModalId)
 
   const rows = tumSatirlar
     .filter(Boolean)
@@ -257,15 +271,7 @@ export default function OdemeTakip() {
   const donemAnahtari = (kalem) => typeof kalem === 'number' ? aylikDonem(yil, kalem)
     : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : kalem
   const donemOdemeleri = (liste, donem) => liste.filter(p => odemeDonemi(p) === donem && p.durum !== 'reddedildi')
-  const monthStatus = (row, ay) => {
-    if (acilisOncesiAy(row, yil, ay)) return 'acilmadi'
-    if (kapanisSonrasiAy(row, yil, ay)) return 'kapali'
-    const kalem = row.ayKalemleri.find(kayit => kayit.ay === ay)
-    if (kalem && kalem.kalan === 0) return 'odendi'
-    if (donemOdemeleri(row.clientPayments, aylikDonem(yil, ay)).some(p => p.durum === 'bekliyor')) return 'bekliyor'
-    if (!kalem) return 'yok'
-    return yil === nowY && ay === nowM ? 'bekliyor' : 'geciken'
-  }
+  const monthStatus = (row, ay) => aylikOdemeDurumu(row, row, row.clientPayments, yil, ay, simdi)
 
   const kalemDurum = (row, kalem) => {
     const bedel = kalem === 'Defter Tasdik' ? row.defterTasdik : row.oncekiDonemToplam
@@ -276,6 +282,7 @@ export default function OdemeTakip() {
   }
 
   const yillikTahsilat = tumSatirlar.reduce((s, r) => s + r.toplamBorc, 0)
+  const kalanToplam = tumSatirlar.reduce((s, r) => s + r.kalan, 0)
   const odenenToplam = tumSatirlar.reduce((s, r) => s + r.odenen, 0)
   const gecikenToplam = tumSatirlar.reduce((s, r) => s + r.ayKalemleri
     .filter(kalem => yil < nowY || kalem.ay < nowM).reduce((toplam, kalem) => toplam + kalem.kalan, 0), 0)
@@ -297,7 +304,7 @@ export default function OdemeTakip() {
   const altToplamlar = {
     aylikUcret: rows.reduce((s, r) => s + (Number(r.aylikUcret) || 0), 0),
     defterTasdik: rows.reduce((s, r) => s + (Number(r.defterTasdik) || 0), 0),
-    oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiDonemToplam) || 0), 0),
+    oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
     toplamBorc: rows.reduce((s, r) => s + (Number(r.toplamBorc) || 0), 0),
     odenen: rows.reduce((s, r) => s + (Number(r.odenen) || 0), 0),
     kalan: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
@@ -306,13 +313,20 @@ export default function OdemeTakip() {
   // ============ ODEME KAYDI MODAL ============
   // kalem: 1-12 (ay) veya 'Onceki Donem' / 'Defter Tasdik'
   const openOdemeModal = (row, kalem) => {
+    setOncekiModalId(null)
     const donemKey = donemAnahtari(kalem)
     const mevcut = donemOdemeleri(row.clientPayments, donemKey)
-    const bedel = kalem === 'Onceki Donem' ? row.oncekiDonemToplam
+    const oncekiYil = typeof kalem === 'string' ? /^Onceki Donem ([1-9]\d{3})$/.exec(kalem)?.[1] : null
+    const yilKaydi = oncekiYil ? row.gecmisYillar.find(kayit => kayit.yil === Number(oncekiYil)) : null
+    const bedel = yilKaydi ? yilKaydi.borc
+      : kalem === 'Onceki Donem' ? row.oncekiDonemToplam
       : kalem === 'Defter Tasdik' ? row.defterTasdik
       : row.aylikTutarlar[kalem] || 0
-    const tahsilat = mevcut.filter(tahsilEdildi).reduce((toplam, p) => toplam + Math.round(Number(p.tutar) * 100), 0)
-    const varsayilanTutar = Math.max(0, Math.round(bedel * 100) - tahsilat) / 100
+    const tahsilat = yilKaydi ? Math.round(yilKaydi.odenen * 100)
+      : mevcut.filter(tahsilEdildi).reduce((toplam, p) => toplam + Math.round(Number(p.tutar) * 100), 0)
+    const varsayilanTutar = typeof kalem === 'number' && row.ayKalemleri.some(kayit => kayit.ay === kalem)
+      ? row.ayKalemleri.find(kayit => kayit.ay === kalem).kalan
+      : Math.max(0, Math.round(bedel * 100) - tahsilat) / 100
     setOdemeForm({
       tutar: varsayilanTutar > 0 ? formatTurkishInput(varsayilanTutar.toFixed(2)) : '',
       odeme_tipi: 'nakit',
@@ -339,8 +353,10 @@ export default function OdemeTakip() {
     }
   }
 
-  const kalemBaslik = (kalem) => typeof kalem === 'number' ? `${AYLER[kalem - 1]} ${yil}` : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : kalem
-  const kalemEtiket = (kalem) => kalem === 'Onceki Donem' ? 'Önceki Dönem Borcu' : kalem === 'Defter Tasdik' ? 'Defter Tasdik' : 'Aylık Ücret'
+  const kalemBaslik = (kalem) => typeof kalem === 'number' ? `${AYLER[kalem - 1]} ${yil}`
+    : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : normalizeDonem(kalem).replace('Onceki Donem', 'Önceki Dönem')
+  const kalemEtiket = (kalem) => /^Onceki Donem(?: [1-9]\d{3})?$/.test(kalem) ? 'Önceki Dönem Borcu'
+    : kalem === 'Defter Tasdik' ? 'Defter Tasdik' : 'Aylık Ücret'
 
   const saveOdeme = async (event) => {
     event.preventDefault()
@@ -356,16 +372,24 @@ export default function OdemeTakip() {
       const kalem = odemeModal.kalem
       const donem = odemeModal.donemKey
       const aciklamaDefault = typeof kalem === 'number' ? `${AYLER[kalem - 1]} ${yil} Muhasebe Ucreti` : `${kalem} Odemesi`
-      await addPayment({
-        client_id: odemeModal.clientId,
+      const oncekiYil = /^Onceki Donem ([1-9]\d{3})$/.exec(donem)?.[1]
+      const odeme = {
         tutar,
         odeme_tipi: odemeForm.odeme_tipi,
-        odeme_kanali: 'manuel',
-        durum: 'onaylandi',
-        aciklama: odemeForm.aciklama || aciklamaDefault,
-        donem,
-        odeme_tarihi: odemeForm.odeme_tarihi || new Date().toISOString().split('T')[0]
-      })
+        odeme_tarihi: odemeForm.odeme_tarihi || new Date().toISOString().split('T')[0],
+        aciklama: odemeForm.aciklama || aciklamaDefault
+      }
+      if (oncekiYil) {
+        await addPreviousYearPayment(odemeModal.clientId, Number(oncekiYil), odeme)
+      } else {
+        await addPayment({
+          ...odeme,
+          client_id: odemeModal.clientId,
+          odeme_kanali: 'manuel',
+          durum: 'onaylandi',
+          donem
+        })
+      }
       setOdemeModal(null)
       const p = await getAllPayments()
       setPayments(p)
@@ -503,15 +527,15 @@ export default function OdemeTakip() {
 
   // ============ EXCEL AKTAR ============
   const exportExcel = () => {
-    const durumText = { odendi: 'Ödendi', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
-    const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan']]
+    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
+    const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', ...AYLER, 'Ödenen', 'Kalan']]
     rows.forEach((r, i) => {
       aoa.push([
         i + 1,
         r.name || r.company || '-',
         r.aylikUcret,
         r.defterTasdik,
-        r.oncekiDonemToplam,
+        r.oncekiKalan,
         r.toplamBorc,
         ...AYLER.map((_, m) => durumText[monthStatus(r, m + 1)] || '-'),
         r.odenen,
@@ -520,7 +544,7 @@ export default function OdemeTakip() {
     })
     aoa.push(['', 'Aylık Tahsilat', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''])
     aoa.push([])
-    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiDonemToplam, 0), yillikTahsilat, ...AYLER.map(() => ''), odenenToplam, yillikTahsilat - odenenToplam])
+    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), yillikTahsilat, ...AYLER.map(() => ''), odenenToplam, yillikTahsilat - odenenToplam])
     const ws = XLSX.utils.aoa_to_sheet(aoa)
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Odeme Takip')
@@ -529,7 +553,7 @@ export default function OdemeTakip() {
 
   // ============ PDF AKTAR ============
   const exportPDF = async () => {
-    const durumText = { odendi: 'Ödendi', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
+    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
 
     // Turkce karakter destekli font (yuklenemezse helvetica + ASCII yedegi)
@@ -549,13 +573,13 @@ export default function OdemeTakip() {
     doc.setTextColor(100)
     doc.text(t(`Rapor Tarihi: ${new Date().toLocaleDateString('tr-TR')}`), 40, 46)
 
-    const head = [t(['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan'])]
+    const head = [t(['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', ...AYLER, 'Ödenen', 'Kalan'])]
     const body = rows.map((r, i) => [
       i + 1,
       kisaAd(r.name || r.company || '-'),
       r.aylikUcret > 0 ? fmt(r.aylikUcret) : '-',
       r.defterTasdik > 0 ? fmt(r.defterTasdik) : '-',
-      r.oncekiDonemToplam > 0 ? fmt(r.oncekiDonemToplam) : '-',
+      r.oncekiKalan > 0 ? fmt(r.oncekiKalan) : '-',
       fmt(r.toplamBorc),
       ...AYLER.map((_, mi) => durumText[monthStatus(r, mi + 1)] || '-'),
       r.odenen > 0 ? fmt(r.odenen) : '-',
@@ -567,7 +591,7 @@ export default function OdemeTakip() {
       ['', 'GENEL TOPLAM',
         fmt(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0)),
         fmt(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0)),
-        fmt(tumSatirlar.reduce((s, r) => s + r.oncekiDonemToplam, 0)),
+        fmt(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0)),
         fmt(yillikTahsilat),
         ...AYLER.map(() => ''),
         fmt(odenenToplam),
@@ -598,7 +622,7 @@ export default function OdemeTakip() {
             const durum = monthStatus(r, data.column.index - 5)
             if (durum === 'geciken') data.cell.styles.textColor = [220, 38, 38]
             else if (durum === 'odendi') data.cell.styles.textColor = [22, 163, 74]
-            else if (durum === 'bekliyor') data.cell.styles.textColor = [202, 138, 4]
+            else if (durum === 'bekliyor' || durum === 'kismi' || durum === 'tahsilat') data.cell.styles.textColor = [202, 138, 4]
           }
         }
       }
@@ -611,6 +635,8 @@ export default function OdemeTakip() {
     switch (durum) {
       case 'odendi': return 'text-green-400'
       case 'bekliyor': return 'text-yellow-400'
+      case 'kismi': return 'text-orange-400'
+      case 'tahsilat': return 'text-blue-300'
       case 'geciken': return 'text-red-400'
       default: return 'text-gray-600'
     }
@@ -698,6 +724,8 @@ export default function OdemeTakip() {
     switch (durum) {
       case 'odendi': return <CheckCircle className="w-4 h-4" />
       case 'bekliyor': return <Clock className="w-4 h-4" />
+      case 'kismi': return <Clock className="w-4 h-4" />
+      case 'tahsilat': return <DollarSign className="w-4 h-4" />
       case 'geciken': return <AlertTriangle className="w-4 h-4" />
       default: return <Minus className="w-4 h-4" />
     }
@@ -764,8 +792,8 @@ export default function OdemeTakip() {
         <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-green-500/20 flex items-center justify-center shrink-0"><DollarSign className="w-5 h-5 text-green-400" /></div>
           <div>
-            <p className="text-gray-400 text-xs">Toplam Borç (Bugüne Kadar)</p>
-            <p className="text-xl font-bold text-white">₺ {fmt(yillikTahsilat)}</p>
+            <p className="text-gray-400 text-xs">Toplam Borç (Güncel Kalan)</p>
+            <p className="text-xl font-bold text-white">₺ {fmt(kalanToplam)}</p>
           </div>
         </div>
         <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 flex items-center gap-3">
@@ -822,7 +850,7 @@ export default function OdemeTakip() {
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 228 }}>Aylık Ücret</th>
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 338 }}>Defter Tasdik</th>
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 448 }}>Önceki Dönem</th>
-                <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>Toplam Borç</th>
+                <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>Dönem Borcu</th>
                 {AYLER.map((ay, i) => (
                   <th key={ay} className={`px-2 py-3 text-center ${buAyVurgu && yil === nowY && i + 1 === nowM ? 'bg-yellow-500/10 text-yellow-400 ring-1 ring-inset ring-yellow-500/30' : ''}`}>{ay}</th>
                 ))}
@@ -888,28 +916,10 @@ export default function OdemeTakip() {
                       </button>
                     </td>
                     <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right whitespace-nowrap min-w-[110px]" style={{ left: 448 }}>
-                      {(() => {
-                        const durum = kalemDurum(r, 'Onceki Donem')
-                        if (durum !== 'yok') {
-                          return (
-                            <button onClick={() => openOdemeModal(r, 'Onceki Donem')}
-                              title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi silebilirsiniz' : 'Bekliyor - tıklayıp kayıtlı ödemeyi görün'}
-                              className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}>
-                              <HucreIkon durum={durum} />
-                            </button>
-                          )
-                        }
-                        if (r.oncekiDonemToplam > 0) {
-                          return (
-                            <button onClick={() => openOdemeModal(r, 'Onceki Donem')}
-                              title="Önceki Dönem Borcu - ödeme kaydı ekle"
-                              className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 hover:bg-blue-700/40 rounded px-1.5 py-0.5 transition-colors">
-                              ₺ {fmt(r.oncekiDonemToplam)} <Plus className="w-3 h-3 text-green-400" />
-                            </button>
-                          )
-                        }
-                        return <span className="text-gray-600">-</span>
-                      })()}
+                      <button type="button" onClick={() => setOncekiModalId(r.id)} title="Önceki dönem borçlarını yıllara göre görüntüle"
+                        className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 hover:bg-blue-700/40 rounded px-1.5 py-0.5 transition-colors">
+                        ₺ {fmt(r.oncekiKalan)} <Plus className="w-3 h-3 text-green-400" />
+                      </button>
                       <button type="button" onClick={() => openFeeModal(r, 'onceki_donem_borc')} title="Önceki dönem borcu tutarını düzenle"
                         className="inline-flex items-center p-1 rounded text-blue-300/70 hover:text-blue-300 hover:bg-blue-700/40 transition-colors">
                         <Pencil className="w-3 h-3" />
@@ -930,16 +940,20 @@ export default function OdemeTakip() {
                         <td key={m} className={`px-1 py-2 text-center ${buAyVurgu && yil === nowY && m === nowM ? 'bg-yellow-500/5' : ''}`}>
                           {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri açılışından önceki ay">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : <button
                             onClick={() => openOdemeModal(r, m)}
-                            title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi silebilirsiniz' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}
+                            title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi görebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - ayrıntıları göster' : durum === 'tahsilat' ? 'Ödeme kaydı var; dönem ücreti belirlenmemiş' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}
                             className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}
                           >
                             <HucreIkon durum={durum} />
                           </button>}
                           {r.aylikTutarlar[m] > 0 && <div className="mt-0.5 whitespace-nowrap text-[10px] text-gray-400">{fmt(r.aylikTutarlar[m])}</div>}
+                          {r.pesinTahsilatlar[mi] > 0 && <div className="mt-0.5 whitespace-nowrap text-[10px] text-green-300" title="Gelecek dönem için alınan ödeme">Peşin {fmt(r.pesinTahsilatlar[mi])}</div>}
                         </td>
                       )
                     })}
-                    <td className="px-3 py-2 text-right text-green-400 whitespace-nowrap">{r.odenen > 0 ? `₺ ${fmt(r.odenen)}` : '-'}</td>
+                    <td className="px-3 py-2 text-right text-green-400 whitespace-nowrap">
+                      {r.odenen > 0 ? `₺ ${fmt(r.odenen)}` : '-'}
+                      {r.pesinToplam > 0 && <div className="text-[10px] text-green-300" title="Gelecek ayların tahsilatı; henüz tahakkuk eden borç toplamına dahil değildir">Peşin ₺ {fmt(r.pesinToplam)}</div>}
+                    </td>
                     <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`}>
                       {r.kalan !== 0 ? `₺ ${fmt(r.kalan)}` : '-'}
                     </td>
@@ -1023,6 +1037,43 @@ export default function OdemeTakip() {
       </div>
       <p className="text-gray-500 text-xs mt-2">Ay hücresine tıklayarak o ay için ödeme kaydı girebilirsiniz. Müşteri adının yanındaki kart simgesi online ödeme linki gönderir.</p>
 
+      {oncekiModalRow && !feeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setOncekiModalId(null)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
+              <div><h3 className="text-lg font-bold text-white">Önceki Dönem Borçları</h3><p className="text-sm text-gray-400">{oncekiModalRow.name || oncekiModalRow.company}</p></div>
+              <button type="button" onClick={() => setOncekiModalId(null)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="flex justify-between text-sm text-gray-300"><span>Yıl</span><span>Kalan borç</span></div>
+              {oncekiModalRow.gecmisYillar.length === 0 && <p className="text-sm text-gray-400">Yıl bazında borç bulunmuyor.</p>}
+              {oncekiModalRow.gecmisYillar.map(kayit => (
+                <div key={kayit.yil} className="flex items-center justify-between gap-3 rounded-lg bg-blue-950/30 border border-blue-700/40 px-3 py-2 text-sm">
+                  <div>
+                    <span className="text-white">{kayit.yil} {kayit.manuel && <span className="text-xs text-gray-400">(elle girildi)</span>}</span>
+                    <p className="text-xs text-gray-400">Borç ₺ {fmt(kayit.borc)} • Ödenen ₺ {fmt(kayit.odenen)}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>
+                    <button type="button" onClick={() => openOdemeModal(oncekiModalRow, `Onceki Donem ${kayit.yil}`)}
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
+                      {kayit.kalan > 0 ? 'Ödeme gir' : 'Ödemeler'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {oncekiModalRow.oncekiDonem > 0 && <p className="text-xs text-amber-300">Yılı belirtilmemiş eski borç: ₺ {fmt(oncekiModalRow.oncekiDonem)}. Bu kayıt korunmaktadır.</p>}
+              {oncekiModalRow.clientPayments.some(payment => odemeDonemi(payment) === 'Onceki Donem' && tahsilEdildi(payment)) && <p className="text-xs text-amber-300">Yılı belirtilmemiş eski ödeme var; yıllık bakiyeler bu ödemeye otomatik bağlanmadı.</p>}
+              <div className="flex items-center justify-between border-t border-blue-700/40 pt-3 text-sm"><span className="text-white">Toplam kalan</span><span className="font-semibold text-red-300">₺ {fmt(oncekiModalRow.oncekiKalan)}</span></div>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button type="button" onClick={() => openFeeModal(oncekiModalRow, 'onceki_borc_yillari')} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500">2025 ve öncesi borç gir</button>
+                {oncekiModalRow.oncekiDonem > 0 && <button type="button" onClick={() => { setOncekiModalId(null); openOdemeModal(oncekiModalRow, 'Onceki Donem') }} className="rounded-lg bg-blue-800 px-4 py-2 text-sm text-white">Yılı belirtilmemiş ödemeler</button>}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 2.8.320: Aylık Ücret / Defter Tasdik / Önceki Dönem tutarı düzenleme */}
       {feeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setFeeModal(null)}>
@@ -1051,11 +1102,11 @@ export default function OdemeTakip() {
                     </select>
                   </label>}
                   <label className="block space-y-1">
-                    <span className="text-xs text-gray-400">{feeModal.alan === 'aylik_ucret' ? 'Başlangıç Yılı' : 'Tasdik Yılı'}</span>
+                    <span className="text-xs text-gray-400">{feeModal.alan === 'aylik_ucret' ? 'Başlangıç Yılı' : feeModal.alan === 'onceki_borc_yillari' ? 'Borç Yılı' : 'Tasdik Yılı'}</span>
                     <input
                       type="number"
-                      min={2020}
-                      max={2035}
+                      min={feeModal.alan === 'onceki_borc_yillari' ? 1900 : 2020}
+                      max={feeModal.alan === 'onceki_borc_yillari' ? Math.min(2025, yil - 1) : 2035}
                       required
                       value={feeYil}
                       onChange={(e) => feeDonemiSec(feeModal.fee, feeModal.alan, e.target.value ? Number(e.target.value) : '', feeAy)}
@@ -1079,9 +1130,13 @@ export default function OdemeTakip() {
               </label>
               <p className="text-[11px] text-gray-500">
                 {feeModal.alan === 'aylik_ucret'
-                  ? 'Bu ücret seçilen aydan itibaren geçerlidir. Önceki aylar değişmez.'
-                  : feeModal.alan === 'defter_tasdik_ucreti' ? 'Bu ücret yalnızca seçilen yıla bir kez eklenir.' : 'Tutar kaydedilir; ödeme takibi güncellenir.'}
+                  ? 'Aynı yıl için birden fazla değişiklik kaydedebilirsiniz. Ücret seçilen aydan bir sonraki değişikliğe kadar geçerlidir; aynı başlangıç ayı yeniden kaydedilirse güncellenir.'
+                  : feeModal.alan === 'defter_tasdik_ucreti' ? 'Bu ücret yalnızca seçilen yıla bir kez eklenir.' : feeModal.alan === 'onceki_borc_yillari' ? '2025 ve önceki yıllar elle girilir. 2026 ve sonrası kayıtlardan hesaplanır.' : 'Tutar kaydedilir; ödeme takibi güncellenir.'}
               </p>
+              {feeModal.alan === 'aylik_ucret' && <AylikUcretTarifeleri fee={feeModal.fee} onSelect={({ donem }) => {
+                const [yil, ay] = donem.split('-').map(Number)
+                feeDonemiSec(feeModal.fee, feeModal.alan, yil, ay)
+              }} />}
               {feeError && <p className="text-red-400 text-xs">{feeError}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setFeeModal(null)} className="px-4 py-2 rounded-lg bg-blue-800/40 text-gray-300 text-sm hover:bg-blue-800/60">Vazgeç</button>

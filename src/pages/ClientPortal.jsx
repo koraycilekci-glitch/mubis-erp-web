@@ -2519,7 +2519,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
             <div className="space-y-3">
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
                 <span className="text-gray-400">Önceki Dönem Borcu:</span>
-                <span className="text-orange-400 font-semibold">{fmt(borcOzeti.oncekiDonem)} TL</span>
+                <span className="text-orange-400 font-semibold">{fmt(borcOzeti.oncekiKalan)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
                 <span className="text-gray-400">Defter Tasdik Ücreti:</span>
@@ -2530,7 +2530,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
                 <span className="text-yellow-400 font-semibold">{fmt(borcOzeti.aylikToplam)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/30">
-                <span className="text-white font-medium">Toplam Borç:</span>
+                <span className="text-white font-medium">Dönem Borcu:</span>
                 <span className="text-white font-bold text-lg">{fmt(borcOzeti.toplamBorc)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
@@ -2556,7 +2556,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
                 </div>
               )}
               <div className="flex justify-between items-center py-3 bg-blue-900/30 rounded-xl px-4 mt-2">
-                <span className="text-white font-bold text-lg">KALAN BORC:</span>
+                <span className="text-white font-bold text-lg">TOPLAM BORÇ:</span>
                 <span className={`font-bold text-2xl ${borcOzeti.kalanBorc > 0 ? 'text-red-400' : 'text-green-400'}`}>{fmt(borcOzeti.kalanBorc)} TL</span>
               </div>
               {borcOzeti.sonOdeme && (

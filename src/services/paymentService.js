@@ -67,6 +67,31 @@ export async function saveAccountingFee(clientId, feeData) {
   return data
 }
 
+export async function savePreviousYearDebt(clientId, year, amount) {
+  const { data, error } = await supabase.rpc('onceki_yil_borcu_kaydet', {
+    p_client_id: clientId,
+    p_yil: Number(year),
+    p_tutar: requireMoneyInput(amount, 'Önceki yıl borcu')
+  })
+  if (error) throw error
+  return data
+}
+
+export async function addPreviousYearPayment(clientId, year, paymentData) {
+  const normalized = normalizePaymentData(paymentData)
+  if (normalized.tutar <= 0) throw new Error('Ödeme tutarı sıfırdan büyük olmalıdır.')
+  const { data, error } = await supabase.rpc('onceki_yil_odemesi_kaydet', {
+    p_client_id: clientId,
+    p_yil: Number(year),
+    p_tutar: normalized.tutar,
+    p_odeme_tipi: normalized.odeme_tipi || 'nakit',
+    p_odeme_tarihi: normalized.odeme_tarihi || new Date().toISOString().split('T')[0],
+    p_aciklama: normalized.aciklama || ''
+  })
+  if (error) throw error
+  return data
+}
+
 export async function clearPreviousPeriodDebt(clientId) {
   const { data, error } = await supabase
     .from('accounting_fees')

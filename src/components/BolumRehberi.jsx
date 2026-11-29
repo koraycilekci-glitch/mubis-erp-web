@@ -225,12 +225,12 @@ const REHBERLER = {
         baslik: 'Borç Özeti',
         aciklama: 'Muhasebe hizmet bedelinizin hesap dökümü tek kartta görünür; kalan borç otomatik hesaplanır.',
         adimlar: [
-          'Kartta satır satır dökümü görürsünüz: Önceki Dönem Borcu + Defter Tasdik + Aylık Ücret (geçen ay sayısı × aylık ücret) = Toplam Borç.',
-          'Yaptığınız ödemeler ve borçtan düşülen tutarlar bu toplamdan düşülür.',
-          'En altta kırmızı veya yeşil renkli KALAN BORC görünür — 0 ise borcunuz yoktur.',
+          'Kartta satır satır dökümü görürsünüz: Önceki Dönem Borcu + Defter Tasdik + Aylık Ücret = Dönem Borcu.',
+          'Yaptığınız ödemeler ve borçtan düşülen tutarlar kalan borcunuzdan düşülür.',
+          'En altta kırmızı veya yeşil renkli TOPLAM BORÇ görünür — ödeme yapıldıkça azalır, 0 ise borcunuz yoktur.',
           'Ödemeniz "Alındı" durumunda ama borçtan henüz düşülmediyse "Alınan Ödeme (Borç Düşülümü Bekliyor)" satırında görünür.'
         ],
-        mock: <RehberMock baslik="Borç Durumunuz" icerik={['Önceki Dönem:        2.400,00 TL', 'Defter Tasdik:       1.200,00 TL', 'Aylık Ücret (8 × 2.000): 16.000,00', 'TOPLAM BORÇ:        19.600,00 TL', 'KALAN BORC:          4.100,00 TL']} vurgu={4} />
+        mock: <RehberMock baslik="Borç Durumunuz" icerik={['Önceki Dönem:        2.400,00 TL', 'Defter Tasdik:       1.200,00 TL', 'Aylık Ücret (8 × 2.000): 16.000,00', 'DÖNEM BORCU:         19.600,00 TL', 'TOPLAM BORÇ:          4.100,00 TL']} vurgu={4} />
       },
       {
         baslik: 'Ödeme Yapma',

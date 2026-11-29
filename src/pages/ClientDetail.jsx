@@ -29,6 +29,7 @@ import { normalizeClientDate, normalizeRentalDates } from '../utils/clientForm'
 import { aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import { supabase } from '../lib/supabase'
 import KiraTalepOnay from '../components/KiraTalepOnay'
+import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 import PortalErisimKarti from '../components/PortalErisimKarti'
 import PortalOtomasyonKarti from '../components/PortalOtomasyonKarti'
 // YardimciSurumUyari App.jsx'te global render ediliyor; burada import gerekmez
@@ -3904,8 +3905,8 @@ export default function ClientDetail() {
                 </h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
-                    <p className="text-xs text-gray-400">Onceki Donem</p>
-                    <p className="text-lg font-bold text-orange-400">{fmt(ozet.oncekiDonem)} TL</p>
+                    <p className="text-xs text-gray-400">Önceki Dönem Kalan</p>
+                    <p className="text-lg font-bold text-orange-400">{fmt(ozet.oncekiKalan)} TL</p>
                   </div>
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
                     <p className="text-xs text-gray-400">Defter Tasdik</p>
@@ -3916,7 +3917,7 @@ export default function ClientDetail() {
                     <p className="text-lg font-bold text-yellow-400">{fmt(ozet.aylikToplam)} TL</p>
                   </div>
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
-                    <p className="text-xs text-gray-400">Toplam Borc</p>
+                    <p className="text-xs text-gray-400">Dönem Borcu</p>
                     <p className="text-lg font-bold text-white">{fmt(ozet.toplamBorc)} TL</p>
                   </div>
                 </div>
@@ -3932,7 +3933,7 @@ export default function ClientDetail() {
                     </div>
                   )}
                   <div className={`rounded-xl p-3 text-center border ${ozet.kalanBorc > 0 ? 'bg-red-500/10 border-red-500/20' : 'bg-green-500/10 border-green-500/20'}`}>
-                    <p className="text-xs text-gray-400">Kalan Borc</p>
+                    <p className="text-xs text-gray-400">Toplam Borç</p>
                     <p className={`text-xl font-bold ${ozet.kalanBorc > 0 ? 'text-red-400' : 'text-green-400'}`}>{fmt(ozet.kalanBorc)} TL</p>
                   </div>
                 </div>
@@ -4014,7 +4015,13 @@ export default function ClientDetail() {
                 </span>
               </div>
             </div>
-            <p className="mt-3 text-xs text-gray-400">Aylık ücret başlangıç ayından itibaren, defter tasdik ücreti yalnızca seçilen yılda geçerlidir. Tarifeyi değiştirmemek için tutarı boş bırakın.</p>
+            <p className="mt-3 text-xs text-gray-400">Aynı yıl içinde birden fazla ücret değişikliği ekleyebilirsiniz: her değişiklik için başlangıç ayını ve yeni tutarı girip kaydedin. Seçilen ayda kayıt varsa o kayıt güncellenir. Defter tasdik ücreti yalnızca seçilen yılda geçerlidir. Değiştirmeyeceğiniz tutarı boş bırakın.</p>
+            <div className="mt-3">
+              <AylikUcretTarifeleri fee={accountingFee} onSelect={({ donem, tutar }) => {
+                const [yil, ay] = donem.split('-').map(Number)
+                setFeeForm(form => ({ ...form, baslangic_yil: yil, baslangic_ay: ay, aylik_ucret: formatMoney(tutar) }))
+              }} />
+            </div>
             <button onClick={handleSaveFee}
               className="mt-4 bg-yellow-500 text-blue-950 px-6 py-2.5 rounded-lg font-semibold hover:bg-yellow-400 transition-colors flex items-center space-x-2">
               <Save className="w-4 h-4" /><span>Kaydet</span>

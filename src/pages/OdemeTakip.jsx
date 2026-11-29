@@ -12,7 +12,7 @@ import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdis
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
-import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy, acilisOncesiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
@@ -316,6 +316,12 @@ export default function OdemeTakip() {
   const donemBorcToplam = tumSatirlar.reduce((s, r) => s + r.donemBorc, 0)
   const kalanToplam = tumSatirlar.reduce((s, r) => s + r.kalan, 0)
   const odenenToplam = tumSatirlar.reduce((s, r) => s + r.odenen, 0)
+  const borcDetay = {
+    oncekiDonem: tumSatirlar.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
+    defterTasdik: tumSatirlar.reduce((s, r) => s + (Number(r.defterKalan) || 0), 0),
+    buDonem: tumSatirlar.reduce((s, r) => s + (Number(r.aylikKalan) || 0), 0)
+  }
+  const aylikOzet = hesaplaAylikTahsilatOzeti(clients, fees, payments, nowY, nowM)
   const gecikenToplam = tumSatirlar.reduce((s, r) => s + r.ayKalemleri
     .filter(kalem => yil < nowY || kalem.ay < nowM).reduce((toplam, kalem) => toplam + kalem.kalan, 0), 0)
   const bekleyenToplam = Math.max(0, yillikTahsilat - odenenToplam - gecikenToplam)
@@ -821,11 +827,31 @@ export default function OdemeTakip() {
             <p className="text-xl font-bold text-white">{tumSatirlar.length}</p>
           </div>
         </div>
-        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 flex items-center gap-3">
+        <div className="relative group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 flex items-center gap-3"
+          title={`Önceki Dönem: ₺ ${fmt(borcDetay.oncekiDonem)}\nDefter Tasdik: ₺ ${fmt(borcDetay.defterTasdik)}\nBu Dönem (Aylık): ₺ ${fmt(borcDetay.buDonem)}`}>
           <div className="w-11 h-11 rounded-xl bg-green-500/20 flex items-center justify-center shrink-0"><DollarSign className="w-5 h-5 text-green-400" /></div>
           <div>
             <p className="text-gray-400 text-xs">Toplam Borç (Güncel Kalan)</p>
             <p className="text-xl font-bold text-white">₺ {fmt(kalanToplam)}</p>
+          </div>
+          <div className="pointer-events-none absolute left-0 top-full z-30 mt-2 hidden w-64 rounded-xl border border-blue-600/50 bg-blue-950/95 p-3 text-xs shadow-2xl group-hover:block">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Borç Detayı</p>
+            <div className="flex items-center justify-between border-b border-blue-800/40 py-1.5">
+              <span className="text-gray-400">Önceki Dönem</span>
+              <span className="font-medium text-orange-300">₺ {fmt(borcDetay.oncekiDonem)}</span>
+            </div>
+            <div className="flex items-center justify-between border-b border-blue-800/40 py-1.5">
+              <span className="text-gray-400">Defter Tasdik</span>
+              <span className="font-medium text-blue-300">₺ {fmt(borcDetay.defterTasdik)}</span>
+            </div>
+            <div className="flex items-center justify-between border-b border-blue-800/40 py-1.5">
+              <span className="text-gray-400">Bu Dönem (Aylık)</span>
+              <span className="font-medium text-yellow-300">₺ {fmt(borcDetay.buDonem)}</span>
+            </div>
+            <div className="mt-2 flex items-center justify-between border-t border-blue-700/50 pt-2">
+              <span className="font-semibold text-white">Toplam</span>
+              <span className="font-bold text-white">₺ {fmt(kalanToplam)}</span>
+            </div>
           </div>
         </div>
         <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 flex items-center gap-3">
@@ -848,6 +874,29 @@ export default function OdemeTakip() {
             <p className="text-gray-400 text-xs">Geciken</p>
             <p className="text-xl font-bold text-red-400">₺ {fmt(gecikenToplam)} <span className="text-xs font-normal text-gray-400">%{yuzde(gecikenToplam)}</span></p>
           </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4 -mt-2 mb-6">
+        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30">
+          <p className="text-gray-400 text-xs">{AYLER[nowM - 1]} {nowY} Müşteri</p>
+          <p className="text-xl font-bold text-white">{aylikOzet.musteriSayisi}</p>
+        </div>
+        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30">
+          <p className="text-gray-400 text-xs">{AYLER[nowM - 1]} {nowY} Toplam</p>
+          <p className="text-xl font-bold text-white">₺ {fmt(aylikOzet.toplam)}</p>
+        </div>
+        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30">
+          <p className="text-gray-400 text-xs">{AYLER[nowM - 1]} {nowY} Ödenen</p>
+          <p className="text-xl font-bold text-green-400">₺ {fmt(aylikOzet.odenen)}</p>
+        </div>
+        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30">
+          <p className="text-gray-400 text-xs">{AYLER[nowM - 1]} {nowY} Bekleyen Onay</p>
+          <p className="text-xl font-bold text-yellow-400">₺ {fmt(aylikOzet.bekleyen)}</p>
+        </div>
+        <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30">
+          <p className="text-gray-400 text-xs">{AYLER[nowM - 1]} {nowY} Kalan</p>
+          <p className="text-xl font-bold text-red-400">₺ {fmt(aylikOzet.kalan)}</p>
         </div>
       </div>
 

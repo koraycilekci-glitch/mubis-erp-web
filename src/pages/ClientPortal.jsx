@@ -2518,25 +2518,27 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
 
             <div className="space-y-3">
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
-                <span className="text-gray-400">Önceki Dönem Borcu:</span>
+                <span className="text-gray-400">Önceki Dönem Kalan:</span>
                 <span className="text-orange-400 font-semibold">{fmt(borcOzeti.oncekiKalan)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
-                <span className="text-gray-400">Defter Tasdik Ücreti:</span>
-                <span className="text-blue-400 font-semibold">{fmt(borcOzeti.defterTasdik)} TL</span>
+                <span className="text-gray-400">Defter Tasdik Kalan:</span>
+                <span className="text-blue-400 font-semibold">{fmt(borcOzeti.defterKalan)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
-                <span className="text-gray-400">Aylık Ücret ({borcOzeti.gecenAy} ay):</span>
-                <span className="text-yellow-400 font-semibold">{fmt(borcOzeti.aylikToplam)} TL</span>
+                <span className="text-gray-400">Ödenmemiş Aylık ({borcOzeti.gecenAy} ay):</span>
+                <span className="text-yellow-400 font-semibold">{fmt(borcOzeti.aylikKalan)} TL</span>
               </div>
-              <div className="flex justify-between items-center py-2 border-b border-blue-700/30">
-                <span className="text-white font-medium">Dönem Borcu:</span>
-                <span className="text-white font-bold text-lg">{fmt(borcOzeti.donemBorc)} TL</span>
+              <div className="flex justify-between items-center py-3 bg-blue-900/30 rounded-xl px-4 mt-2">
+                <span className="text-white font-bold text-lg">DÖNEM BORÇ:</span>
+                <span className={`font-bold text-2xl ${borcOzeti.donemBorc > 0 ? 'text-red-400' : 'text-green-400'}`}>{fmt(borcOzeti.donemBorc)} TL</span>
               </div>
-              <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
-                <span className="text-green-400">Odenen:</span>
-                <span className="text-green-400 font-semibold">-{fmt(borcOzeti.toplamOdeme)} TL</span>
-              </div>
+              {borcOzeti.toplamOdeme > 0 && (
+                <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
+                  <span className="text-green-400">Odenen:</span>
+                  <span className="text-green-400 font-semibold">-{fmt(borcOzeti.toplamOdeme)} TL</span>
+                </div>
+              )}
               {borcOzeti.alindiOdeme > 0 && (
                 <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
                   <span className="text-blue-400">Alinan Odeme (Borc Dusulumu Bekliyor):</span>
@@ -2555,10 +2557,6 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
                   <span className="text-red-400 font-semibold">{fmt(borcOzeti.reddedilenOdeme)} TL</span>
                 </div>
               )}
-              <div className="flex justify-between items-center py-3 bg-blue-900/30 rounded-xl px-4 mt-2">
-                <span className="text-white font-bold text-lg">TOPLAM BORÇ:</span>
-                <span className={`font-bold text-2xl ${borcOzeti.kalanBorc > 0 ? 'text-red-400' : 'text-green-400'}`}>{fmt(borcOzeti.kalanBorc)} TL</span>
-              </div>
               {borcOzeti.sonOdeme && (
                  <p className="text-gray-500 text-sm text-center mt-2">Son Odeme: {formatDateTR(borcOzeti.sonOdeme)}</p>
               )}

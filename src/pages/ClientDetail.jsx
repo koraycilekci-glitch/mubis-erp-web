@@ -3909,16 +3909,16 @@ export default function ClientDetail() {
                     <p className="text-lg font-bold text-orange-400">{fmt(ozet.oncekiKalan)} TL</p>
                   </div>
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
-                    <p className="text-xs text-gray-400">Defter Tasdik</p>
-                    <p className="text-lg font-bold text-blue-400">{fmt(ozet.defterTasdik)} TL</p>
+                    <p className="text-xs text-gray-400">Defter Tasdik Kalan</p>
+                    <p className="text-lg font-bold text-blue-400">{fmt(ozet.defterKalan)} TL</p>
                   </div>
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
-                    <p className="text-xs text-gray-400">Aylık Ücret ({ozet.gecenAy} ay)</p>
-                    <p className="text-lg font-bold text-yellow-400">{fmt(ozet.aylikToplam)} TL</p>
+                    <p className="text-xs text-gray-400">Ödenmemiş Aylık ({ozet.gecenAy} ay)</p>
+                    <p className="text-lg font-bold text-yellow-400">{fmt(ozet.aylikKalan)} TL</p>
                   </div>
-                  <div className="bg-blue-900/30 rounded-xl p-3 text-center">
+                  <div className={`rounded-xl p-3 text-center border ${ozet.donemBorc > 0 ? 'bg-red-500/10 border-red-500/20' : 'bg-green-500/10 border-green-500/20'}`}>
                     <p className="text-xs text-gray-400">Dönem Borcu</p>
-                    <p className="text-lg font-bold text-white">{fmt(ozet.donemBorc)} TL</p>
+                    <p className={`text-xl font-bold ${ozet.donemBorc > 0 ? 'text-red-400' : 'text-green-400'}`}>{fmt(ozet.donemBorc)} TL</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3">

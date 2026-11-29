@@ -70,6 +70,43 @@ export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih 
   return yil === referansTarih.getFullYear() && ay === referansTarih.getMonth() + 1 ? 'bekliyor' : 'geciken'
 }
 
+export function hesaplaAylikTahsilatOzeti(clients = [], fees = [], payments = [], yil, ay) {
+  const donem = aylikDonem(yil, ay)
+  const feeByClient = new Map(fees.map(fee => [String(fee.client_id), fee]))
+  const paymentByClient = new Map()
+  for (const payment of payments) {
+    if (odemeDonemi(payment) !== donem || payment.durum === 'reddedildi') continue
+    const key = String(payment.client_id)
+    if (!paymentByClient.has(key)) paymentByClient.set(key, [])
+    paymentByClient.get(key).push(payment)
+  }
+
+  let musteriSayisi = 0
+  let toplam = 0
+  let odenen = 0
+  let bekleyen = 0
+  for (const client of clients) {
+    if (acilisOncesiAy(client, yil, ay) || kapanisSonrasiAy(client, yil, ay)) continue
+    const fee = feeByClient.get(String(client.id))
+    if (!fee || fee.muhasebe_ucreti_var === false) continue
+    const donemOdemeleri = paymentByClient.get(String(client.id)) || []
+    const aylikBorc = aylikUcretGetir(fee, yil, ay)
+    if (aylikBorc <= 0 && donemOdemeleri.length === 0) continue
+    musteriSayisi += 1
+    toplam += aylikBorc
+    for (const payment of donemOdemeleri) {
+      const tutarKurus = tutar(payment.tutar)
+      if (tahsilEdildi(payment)) odenen += tutarKurus
+      else if (payment.durum === 'bekliyor') bekleyen += tutarKurus
+    }
+  }
+
+  toplam /= 100
+  odenen /= 100
+  bekleyen /= 100
+  return { musteriSayisi, toplam, odenen, bekleyen, kalan: Math.max(0, toplam - odenen - bekleyen) }
+}
+
 export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(), client = null, yil = referansTarih.getFullYear()) {
   const uygulanan = (fee ? payments : []).filter(tahsilEdildi)
   const tahsilatlar = new Map()
@@ -133,7 +170,7 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
     defterTasdik: guncel.tasdik.borc, defterKalan: guncel.tasdik.kalan,
     aylikUcret: guncel.aylik.filter(kayit => kayit.ay <= (sonAy(yil) || 12)).at(-1)?.tarife || 0,
     gecenAy: ayKalemleri.length, aylikToplam: topla(ayKalemleri, 'borc') / 100, aylikKalan: topla(ayKalemleri, 'kalan') / 100,
-    donemBorc: topla([guncel.tasdik, ...ayKalemleri], 'kalan') / 100,
+    donemBorc: topla(kalemler, 'kalan') / 100,
     toplamBorc: topla(kalemler, 'borc') / 100, toplamOdeme: topla(kalemler, 'odenen') / 100, kalanBorc: topla(kalemler, 'kalan') / 100,
     alindiOdeme: durumToplami('alindi'), bekleyenOdeme: durumToplami('bekliyor'), reddedilenOdeme: durumToplami('reddedildi'),
     sonOdeme: uygulanan[0]?.odeme_tarihi || null,

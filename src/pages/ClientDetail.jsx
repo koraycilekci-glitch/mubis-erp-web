@@ -3918,7 +3918,7 @@ export default function ClientDetail() {
                   </div>
                   <div className="bg-blue-900/30 rounded-xl p-3 text-center">
                     <p className="text-xs text-gray-400">Dönem Borcu</p>
-                    <p className="text-lg font-bold text-white">{fmt(ozet.toplamBorc)} TL</p>
+                    <p className="text-lg font-bold text-white">{fmt(ozet.donemBorc)} TL</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3">

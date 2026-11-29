@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useClients } from '../hooks/useClients'
-import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
+import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
 import {
   DollarSign, Users, Search, FileSpreadsheet, FileText,
   CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil
@@ -196,6 +196,37 @@ export default function OdemeTakip() {
     }
   }
 
+  const handleOncekiYilBorcSil = async (row, kayit) => {
+    if (borcSilinenId !== null) return
+    if (!confirm(`${row.name || row.company || 'Müşteri'} için ${kayit.yil} yılının elle girilen borcu silinsin mi?`)) return
+    setBorcSilinenId(`${row.id}-${kayit.yil}`)
+    try {
+      await deletePreviousYearDebt(row.id, kayit.yil)
+      await loadData()
+      setOncekiModalId(null)
+    } catch (err) {
+      alert('Önceki dönem borcu silinemedi: ' + (err?.message || 'Bilinmeyen hata'))
+    } finally {
+      setBorcSilinenId(null)
+    }
+  }
+
+  const handleDefterTasdikSil = async () => {
+    if (!feeModal || feeModal.alan !== 'defter_tasdik_ucreti' || feeSaving) return
+    if (!confirm(`${feeModal.name} için ${feeYil} defter tasdik ücreti silinsin mi?`)) return
+    setFeeSaving(true)
+    setFeeError('')
+    try {
+      await deleteDefterTasdikFee(feeModal.clientId, feeYil)
+      setFeeModal(null)
+      await loadData()
+    } catch (err) {
+      setFeeError(err?.message || 'Defter tasdik ücreti silinemedi')
+    } finally {
+      setFeeSaving(false)
+    }
+  }
+
   // Online odeme linki (musteri bazli)
   const [selectedClient, setSelectedClient] = useState(null)
   const [showLinkModal, setShowLinkModal] = useState(false)
@@ -281,7 +312,7 @@ export default function OdemeTakip() {
     return kayitlar.length ? 'bekliyor' : 'yok'
   }
 
-  const yillikTahsilat = tumSatirlar.reduce((s, r) => s + r.toplamBorc, 0)
+  const donemBorcToplam = tumSatirlar.reduce((s, r) => s + r.donemBorc, 0)
   const kalanToplam = tumSatirlar.reduce((s, r) => s + r.kalan, 0)
   const odenenToplam = tumSatirlar.reduce((s, r) => s + r.odenen, 0)
   const gecikenToplam = tumSatirlar.reduce((s, r) => s + r.ayKalemleri
@@ -305,7 +336,7 @@ export default function OdemeTakip() {
     aylikUcret: rows.reduce((s, r) => s + (Number(r.aylikUcret) || 0), 0),
     defterTasdik: rows.reduce((s, r) => s + (Number(r.defterTasdik) || 0), 0),
     oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
-    toplamBorc: rows.reduce((s, r) => s + (Number(r.toplamBorc) || 0), 0),
+    donemBorc: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0),
     odenen: rows.reduce((s, r) => s + (Number(r.odenen) || 0), 0),
     kalan: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
   }
@@ -536,7 +567,7 @@ export default function OdemeTakip() {
         r.aylikUcret,
         r.defterTasdik,
         r.oncekiKalan,
-        r.toplamBorc,
+        r.donemBorc,
         ...AYLER.map((_, m) => durumText[monthStatus(r, m + 1)] || '-'),
         r.odenen,
         r.kalan
@@ -544,7 +575,7 @@ export default function OdemeTakip() {
     })
     aoa.push(['', 'Aylık Tahsilat', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''])
     aoa.push([])
-    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), yillikTahsilat, ...AYLER.map(() => ''), odenenToplam, yillikTahsilat - odenenToplam])
+    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), donemBorcToplam, ...AYLER.map(() => ''), odenenToplam, kalanToplam])
     const ws = XLSX.utils.aoa_to_sheet(aoa)
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Odeme Takip')
@@ -580,7 +611,7 @@ export default function OdemeTakip() {
       r.aylikUcret > 0 ? fmt(r.aylikUcret) : '-',
       r.defterTasdik > 0 ? fmt(r.defterTasdik) : '-',
       r.oncekiKalan > 0 ? fmt(r.oncekiKalan) : '-',
-      fmt(r.toplamBorc),
+      fmt(r.donemBorc),
       ...AYLER.map((_, mi) => durumText[monthStatus(r, mi + 1)] || '-'),
       r.odenen > 0 ? fmt(r.odenen) : '-',
       r.kalan !== 0 ? fmt(r.kalan) : '-'
@@ -592,10 +623,10 @@ export default function OdemeTakip() {
         fmt(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0)),
         fmt(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0)),
         fmt(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0)),
-        fmt(yillikTahsilat),
+        fmt(donemBorcToplam),
         ...AYLER.map(() => ''),
         fmt(odenenToplam),
-        fmt(yillikTahsilat - odenenToplam)
+        fmt(kalanToplam)
       ].map(t)
     ]
 
@@ -932,7 +963,7 @@ export default function OdemeTakip() {
                         </button>
                       )}
                     </td>
-                    <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-yellow-400 font-medium whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>₺ {fmt(r.toplamBorc)}</td>
+                    <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-yellow-400 font-medium whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>₺ {fmt(r.donemBorc)}</td>
                     {AYLER.map((_, mi) => {
                       const m = mi + 1
                       const durum = monthStatus(r, m)
@@ -977,7 +1008,7 @@ export default function OdemeTakip() {
                   {altToplamlar.oncekiDonem > 0 ? `₺ ${fmt(altToplamlar.oncekiDonem)}` : '-'}
                 </td>
                 <td className="lg:sticky z-10 bg-[#274a8f] px-3 py-2 text-right text-yellow-400 whitespace-nowrap shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>
-                  ₺ {fmt(altToplamlar.toplamBorc)}
+                  ₺ {fmt(altToplamlar.donemBorc)}
                 </td>
                 {AYLER.map((_, mi) => <td key={`alt-${mi}`} className="px-1 py-2" />)}
                 <td className="px-3 py-2 text-right text-green-400 whitespace-nowrap">{altToplamlar.odenen > 0 ? `₺ ${fmt(altToplamlar.odenen)}` : '-'}</td>
@@ -1059,6 +1090,13 @@ export default function OdemeTakip() {
                       className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
                       {kayit.kalan > 0 ? 'Ödeme gir' : 'Ödemeler'}
                     </button>
+                    {kayit.manuel && (
+                      <button type="button" onClick={() => handleOncekiYilBorcSil(oncekiModalRow, kayit)}
+                        disabled={borcSilinenId !== null} title={`${kayit.yil} borcunu sil`}
+                        className="rounded-lg p-1.5 text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1137,6 +1175,12 @@ export default function OdemeTakip() {
                 const [yil, ay] = donem.split('-').map(Number)
                 feeDonemiSec(feeModal.fee, feeModal.alan, yil, ay)
               }} />}
+              {feeModal.alan === 'defter_tasdik_ucreti' && defterTasdikUcretiGetir(feeModal.fee, feeYil) > 0 && (
+                <button type="button" onClick={handleDefterTasdikSil} disabled={feeSaving}
+                  className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50">
+                  <Trash2 className="w-3.5 h-3.5" /> {feeYil} defter tasdik ücretini sil
+                </button>
+              )}
               {feeError && <p className="text-red-400 text-xs">{feeError}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setFeeModal(null)} className="px-4 py-2 rounded-lg bg-blue-800/40 text-gray-300 text-sm hover:bg-blue-800/60">Vazgeç</button>

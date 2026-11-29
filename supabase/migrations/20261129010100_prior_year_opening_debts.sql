@@ -203,4 +203,71 @@ revoke all on function public.onceki_yil_odemesi_kontrol() from public, anon, au
 revoke all on function public.onceki_yil_odemesi_kaydet(bigint, integer, numeric, text, date, text) from public, anon;
 grant execute on function public.onceki_yil_odemesi_kaydet(bigint, integer, numeric, text, date, text) to authenticated;
 
+create or replace function public.onceki_yil_borcu_sil(p_client_id bigint, p_yil integer)
+returns public.accounting_fees
+language plpgsql security invoker set search_path = '' as $$
+declare
+  kayit public.accounting_fees;
+begin
+  if not coalesce(public.is_super_admin() or (public.is_staff() and public.can_access_client(p_client_id)), false) then
+    raise exception 'Önceki dönem borcu silme yetkisi yok' using errcode = '42501';
+  end if;
+  if p_yil is null or p_yil < 1900 or p_yil > 2025 then
+    raise exception 'Yalnızca 2025 ve öncesi elle girilen borçlar silinebilir' using errcode = '22023';
+  end if;
+  select * into kayit from public.accounting_fees where client_id = p_client_id for update;
+  if not found then raise exception 'Muhasebe ücret kaydı bulunamadı' using errcode = 'P0002'; end if;
+  if exists (
+    select 1 from public.payments
+    where client_id = p_client_id and coalesce(durum, '') <> 'reddedildi'
+      and donem in ('Onceki Donem ' || p_yil::text, 'Önceki Dönem ' || p_yil::text)
+  ) then
+    raise exception 'Bu yıla ait ödeme kaydı varken borç silinemez' using errcode = '23514';
+  end if;
+  update public.accounting_fees
+    set onceki_borc_yillari = coalesce(onceki_borc_yillari, '{}'::jsonb) - p_yil::text,
+        updated_at = now()
+    where client_id = p_client_id
+    returning * into kayit;
+  return kayit;
+end;
+$$;
+
+create or replace function public.defter_tasdik_ucreti_sil(p_client_id bigint, p_yil integer)
+returns public.accounting_fees
+language plpgsql security invoker set search_path = '' as $$
+declare
+  kayit public.accounting_fees;
+begin
+  if not coalesce(public.is_super_admin() or (public.is_staff() and public.can_access_client(p_client_id)), false) then
+    raise exception 'Defter tasdik ücreti silme yetkisi yok' using errcode = '42501';
+  end if;
+  if p_yil is null or p_yil < 1900 or p_yil > 9999 then
+    raise exception 'Geçerli bir tasdik yılı seçin' using errcode = '22023';
+  end if;
+  select * into kayit from public.accounting_fees where client_id = p_client_id for update;
+  if not found then raise exception 'Muhasebe ücret kaydı bulunamadı' using errcode = 'P0002'; end if;
+  if exists (
+    select 1 from public.payments
+    where client_id = p_client_id and coalesce(durum, '') <> 'reddedildi'
+      and (donem = 'Defter Tasdik ' || p_yil::text
+        or (donem = 'Defter Tasdik' and odeme_tarihi is not null and extract(year from odeme_tarihi) = p_yil))
+  ) then
+    raise exception 'Bu yıla ait defter tasdik ödemesi varken ücret silinemez' using errcode = '23514';
+  end if;
+  update public.accounting_fees
+    set tasdik_tarifeleri = coalesce(tasdik_tarifeleri, '{}'::jsonb) - p_yil::text,
+        defter_tasdik_ucreti = case when baslangic_yil = p_yil then 0 else defter_tasdik_ucreti end,
+        updated_at = now()
+    where client_id = p_client_id
+    returning * into kayit;
+  return kayit;
+end;
+$$;
+
+revoke all on function public.onceki_yil_borcu_sil(bigint, integer) from public, anon;
+revoke all on function public.defter_tasdik_ucreti_sil(bigint, integer) from public, anon;
+grant execute on function public.onceki_yil_borcu_sil(bigint, integer) to authenticated;
+grant execute on function public.defter_tasdik_ucreti_sil(bigint, integer) to authenticated;
+
 commit;

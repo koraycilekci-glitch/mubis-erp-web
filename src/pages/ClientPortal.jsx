@@ -2531,7 +2531,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/30">
                 <span className="text-white font-medium">Dönem Borcu:</span>
-                <span className="text-white font-bold text-lg">{fmt(borcOzeti.toplamBorc)} TL</span>
+                <span className="text-white font-bold text-lg">{fmt(borcOzeti.donemBorc)} TL</span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-blue-700/20">
                 <span className="text-green-400">Odenen:</span>

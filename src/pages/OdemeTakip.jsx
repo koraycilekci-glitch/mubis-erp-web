@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useClients } from '../hooks/useClients'
-import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
+import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, deleteAylikUcretTarifesi, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
 import {
   DollarSign, Users, Search, FileSpreadsheet, FileText,
   CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil
@@ -12,7 +12,7 @@ import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdis
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
-import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretTarifeleri } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy, acilisOncesiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
@@ -222,6 +222,32 @@ export default function OdemeTakip() {
       await loadData()
     } catch (err) {
       setFeeError(err?.message || 'Defter tasdik ücreti silinemedi')
+    } finally {
+      setFeeSaving(false)
+    }
+  }
+
+  const handleAylikTarifeSil = async (tarife) => {
+    if (!feeModal || feeModal.alan !== 'aylik_ucret' || feeSaving) return
+    // Tarifenin kapsadığı aralık: bu başlangıç ayından sonraki tarifenin başına kadar
+    const tumTarifeler = ucretTarifeleri(feeModal.fee)
+    const sira = tumTarifeler.findIndex(kayit => kayit.donem === tarife.donem)
+    const sonrakiDonem = sira >= 0 ? tumTarifeler[sira + 1]?.donem : null
+    const kapsamOdemesi = payments.find(p => p.client_id === feeModal.clientId && p.durum !== 'reddedildi'
+      && /^\d{4}-(0[1-9]|1[0-2])$/.test(odemeDonemi(p)) && odemeDonemi(p) >= tarife.donem && (!sonrakiDonem || odemeDonemi(p) < sonrakiDonem))
+    if (kapsamOdemesi) {
+      setFeeError('Bu tarifenin kapsadığı aylara ait ödeme kaydı varken tarife silinemez.')
+      return
+    }
+    if (!confirm(`${feeModal.name} için ${tarife.donem} başlangıçlı ₺ ${fmt(tarife.tutar)} aylık ücret tarifesi silinsin mi?`)) return
+    setFeeSaving(true)
+    setFeeError('')
+    try {
+      const guncelFee = await deleteAylikUcretTarifesi(feeModal.clientId, tarife.donem)
+      await loadData()
+      setFeeModal(m => m ? { ...m, fee: guncelFee } : m)
+    } catch (err) {
+      setFeeError(err?.message || 'Aylık ücret tarifesi silinemedi')
     } finally {
       setFeeSaving(false)
     }
@@ -1221,7 +1247,7 @@ export default function OdemeTakip() {
                   ? 'Aynı yıl için birden fazla değişiklik kaydedebilirsiniz. Ücret seçilen aydan bir sonraki değişikliğe kadar geçerlidir; aynı başlangıç ayı yeniden kaydedilirse güncellenir.'
                   : feeModal.alan === 'defter_tasdik_ucreti' ? 'Bu ücret yalnızca seçilen yıla bir kez eklenir.' : feeModal.alan === 'onceki_borc_yillari' ? '2025 ve önceki yıllar elle girilir. 2026 ve sonrası kayıtlardan hesaplanır.' : 'Tutar kaydedilir; ödeme takibi güncellenir.'}
               </p>
-              {feeModal.alan === 'aylik_ucret' && <AylikUcretTarifeleri fee={feeModal.fee} onSelect={({ donem }) => {
+              {feeModal.alan === 'aylik_ucret' && <AylikUcretTarifeleri fee={feeModal.fee} onDelete={handleAylikTarifeSil} onSelect={({ donem }) => {
                 const [yil, ay] = donem.split('-').map(Number)
                 feeDonemiSec(feeModal.fee, feeModal.alan, yil, ay)
               }} />}

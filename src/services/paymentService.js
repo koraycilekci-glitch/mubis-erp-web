@@ -95,6 +95,37 @@ export async function deleteDefterTasdikFee(clientId, year) {
   return data
 }
 
+export async function deleteAylikUcretTarifesi(clientId, donem) {
+  if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(String(donem || ''))) {
+    throw new Error('Geçerli bir tarife dönemi seçin')
+  }
+  const { data: kayit, error: fetchError } = await supabase
+    .from('accounting_fees')
+    .select('client_id, aylik_tarifeler, baslangic_yil, baslangic_ay, aylik_ucret')
+    .eq('client_id', clientId)
+    .single()
+  if (fetchError) throw fetchError
+  const tarifeler = { ...(kayit?.aylik_tarifeler || {}) }
+  const temelAnahtar = Number.isFinite(Number(kayit?.baslangic_yil)) && Number(kayit?.baslangic_ay) >= 1
+    ? `${Number(kayit.baslangic_yil)}-${String(Number(kayit.baslangic_ay)).padStart(2, '0')}`
+    : null
+  const temelMi = temelAnahtar === donem
+  if (!temelMi && !(donem in tarifeler)) {
+    throw new Error('Bu dönem için aylık ücret tarifesi bulunamadı')
+  }
+  delete tarifeler[donem]
+  const guncelle = { aylik_tarifeler: tarifeler, updated_at: new Date().toISOString() }
+  if (temelMi) guncelle.aylik_ucret = 0
+  const { data, error } = await supabase
+    .from('accounting_fees')
+    .update(guncelle)
+    .eq('client_id', clientId)
+    .select('*')
+    .single()
+  if (error) throw error
+  return data
+}
+
 export async function addPreviousYearPayment(clientId, year, paymentData) {
   const normalized = normalizePaymentData(paymentData)
   if (normalized.tutar <= 0) throw new Error('Ödeme tutarı sıfırdan büyük olmalıdır.')

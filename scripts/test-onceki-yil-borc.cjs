@@ -73,6 +73,11 @@ async function main() {
   // Kapanmış müşteride gelecek yıl tasdiki tahakkuk etmez
   const kapaliGelecek = hesaplaBorcOzeti(fee, [], new Date(2026, 10, 15), { close_date: '2026-03-15' }, 2027)
   assert.equal(kapaliGelecek.defterTasdik, 0)
+  // Bir sonraki yılın tasdik ücreti girilince (ör. 2028) 2027 görünümünde de yıl kalemi olur
+  const sonrakiYilGorunumu = hesaplaBorcOzeti({ ...fee, tasdik_tarifeleri: { ...fee.tasdik_tarifeleri, 2028: 8000 } }, [], new Date(2027, 5, 15), null, 2027)
+  assert.deepEqual(sonrakiYilGorunumu.tasdikYillari.map(({ yil }) => yil), [2026, 2027, 2028])
+  assert.equal(sonrakiYilGorunumu.tasdikYillari.find(kayit => kayit.yil === 2028).kalan, 8000)
+  assert.equal(sonrakiYilGorunumu.defterKalan, 18000)
 
   const legacy = hesaplaBorcOzeti({ ...fee, onceki_donem_borc: 1000, onceki_borc_yillari: {} }, [
     { donem: 'Onceki Donem', tutar: 250, durum: 'onaylandi' }

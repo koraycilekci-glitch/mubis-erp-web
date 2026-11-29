@@ -46,6 +46,35 @@ async function main() {
   assert.deepEqual(karma.ayKalemleri.map(kayit => kayit.ay), [6, 7, 8, 9])
   assert.equal(karma.aylikToplam, 20000)
 
-  console.log('Açılış ayı ücret dışı bırakma (tahakkuk açılışı izleyen aydan başlar) başarılı.')
+  // YENİ MÜŞTERİ: açılış tarihi yok, ücret Haziran'dan başlıyor (başka muhasebeciden devir)
+  const haziranBaslangic = { baslangic_yil: 2026, baslangic_ay: 6, aylik_ucret: 6500, aylik_tarifeler: { '2026-06': 6500 } }
+  const yeniOzet = hesaplaBorcOzeti(haziranBaslangic, [], new Date(2026, 11, 1), { id: 5 }, 2026)
+  assert.equal(yeniOzet.ucretBaslangic, '2026-06')
+  assert.deepEqual(yeniOzet.ayKalemleri.map(kayit => kayit.ay), [6, 7, 8, 9, 10, 11, 12])
+  assert.equal(yeniOzet.aylikToplam, 45500)
+  assert.equal(aylikOdemeDurumu({ id: 5 }, yeniOzet, [], 2026, 3, referans), 'yeni')
+  assert.equal(aylikOdemeDurumu({ id: 5 }, yeniOzet, [], 2026, 5, referans), 'yeni')
+  assert.equal(aylikOdemeDurumu({ id: 5 }, yeniOzet, [], 2026, 6, referans), 'geciken')
+  assert.equal(aylikOdemeDurumu({ id: 5 }, yeniOzet, [], 2026, 11, referans), 'geciken')
+
+  // Ücret ocak ayından başlıyorsa YENİ MÜŞTERİ etiketi çıkmaz
+  const ocakBaslangic = hesaplaBorcOzeti(fee, [], new Date(2026, 11, 1), { id: 6 }, 2026)
+  assert.equal(ocakBaslangic.ucretBaslangic, '2026-01')
+  assert.equal(aylikOdemeDurumu({ id: 6 }, ocakBaslangic, [], 2026, 1, referans), 'geciken')
+
+  // Açılış tarihi varsa YENİ MÜŞTERİ etiketi çıkmaz (AÇILMADI/yok akışı geçerli kalır)
+  const acilisliYeni = hesaplaBorcOzeti(haziranBaslangic, [], new Date(2026, 11, 1), { id: 7, open_date: '2026-02-10' }, 2026)
+  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 1, referans), 'acilmadi')
+  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 5, referans), 'yok')
+  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 6, referans), 'geciken')
+
+  // Aylık tahsilat özeti ücret başlangıcı öncesi aylarda müşteriyi saymaz
+  const haziranTahsilatOncesi = hesaplaAylikTahsilatOzeti([{ id: 5 }], [{ ...haziranBaslangic, client_id: 5 }], [], 2026, 4)
+  assert.equal(haziranTahsilatOncesi.musteriSayisi, 0)
+  const haziranTahsilat = hesaplaAylikTahsilatOzeti([{ id: 5 }], [{ ...haziranBaslangic, client_id: 5 }], [], 2026, 6)
+  assert.equal(haziranTahsilat.musteriSayisi, 1)
+  assert.equal(haziranTahsilat.toplam, 6500)
+
+  console.log('Açılış ayı ücret dışı bırakma ve YENİ MÜŞTERİ etiketi başarılı.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

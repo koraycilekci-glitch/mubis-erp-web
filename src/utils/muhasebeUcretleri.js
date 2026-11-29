@@ -63,9 +63,17 @@ export function ucretBaslangicOncesiAy(client, yil, ay) {
   return acilis !== null && Number.isInteger(yil) && Number.isInteger(ay) && yil * 12 + ay - 1 <= acilis
 }
 
+// Ücret tarifesinin en erken dönemi: tahakkuk bu aydan başlar
+export function ucretTarifeBaslangici(fee) {
+  const tarifeler = aylikTarife(fee)
+  return tarifeler.length ? tarifeler[tarifeler.length - 1][0] : null
+}
+
 export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih = new Date()) {
   if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
   if (kapanisSonrasiAy(client, yil, ay)) return 'kapali'
+  // Açılış tarihi yoksa ve ücret ocak ayından başlamıyorsa, ücret başlangıcından önceki aylar YENİ MÜŞTERİ
+  if (!acilisAyi(client) && ozet?.ucretBaslangic && aylikDonem(yil, ay) < ozet.ucretBaslangic) return 'yeni'
   const kalem = ozet.ayKalemleri.find(kayit => kayit.ay === ay)
   const kayitlar = payments.filter(payment => odemeDonemi(payment) === aylikDonem(yil, ay) && payment.durum !== 'reddedildi')
   const tahsilat = Math.max(tutar(kalem?.odenen), kayitlar.filter(tahsilEdildi).reduce((toplam, payment) => toplam + tutar(payment.tutar), 0))
@@ -173,7 +181,7 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
   const durumToplami = (durum) => (fee ? payments : []).filter(payment => payment.durum === durum)
     .reduce((toplam, payment) => toplam + tutar(payment.tutar), 0) / 100
   return {
-    yil, aylikTutarlar, ayKalemleri, gecmisKalemler, gecmisYillar,
+    yil, aylikTutarlar, ayKalemleri, gecmisKalemler, gecmisYillar, ucretBaslangic: ucretTarifeBaslangici(fee),
     oncekiDonem: onceki.borc, oncekiDonemToplam: onceki.borc, oncekiKalan: onceki.kalan,
     defterTasdik: guncel.tasdik.borc, defterKalan: guncel.tasdik.kalan,
     aylikUcret: guncel.aylik.filter(kayit => kayit.ay <= (sonAy(yil) || 12)).at(-1)?.tarife || 0,

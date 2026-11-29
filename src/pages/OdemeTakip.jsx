@@ -591,7 +591,7 @@ export default function OdemeTakip() {
 
   // ============ EXCEL AKTAR ============
   const exportExcel = () => {
-    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
+    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yeni: 'YENİ MÜŞTERİ', yok: '-' }
     const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', ...AYLER, 'Ödenen', 'Kalan']]
     rows.forEach((r, i) => {
       aoa.push([
@@ -617,7 +617,7 @@ export default function OdemeTakip() {
 
   // ============ PDF AKTAR ============
   const exportPDF = async () => {
-    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yok: '-' }
+    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yeni: 'YENİ MÜŞTERİ', yok: '-' }
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
 
     // Turkce karakter destekli font (yuklenemezse helvetica + ASCII yedegi)
@@ -1045,7 +1045,7 @@ export default function OdemeTakip() {
                       const durum = monthStatus(r, m)
                       return (
                         <td key={m} className={`px-1 py-2 text-center ${buAyVurgu && yil === nowY && m === nowM ? 'bg-yellow-500/5' : ''}`}>
-                          {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri açılışından önceki ay">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : <button
+                          {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri açılışından önceki ay">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : durum === 'yeni' ? <span className="text-[10px] font-semibold text-blue-300" title="Ücret başlangıcından önceki ay; başka muhasebeciden devralınmış">YENİ MÜŞTERİ</span> : <button
                             onClick={() => openOdemeModal(r, m)}
                             title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi görebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - ayrıntıları göster' : durum === 'tahsilat' ? 'Ödeme kaydı var; dönem ücreti belirlenmemiş' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}
                             className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}

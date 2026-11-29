@@ -69,11 +69,22 @@ export function ucretTarifeBaslangici(fee) {
   return tarifeler.length ? tarifeler[tarifeler.length - 1][0] : null
 }
 
+// 'YYYY-MM' dönemini karşılaştırılabilir sayıya çevirir (yı*12+ay-1)
+export function donemIndex(donem) {
+  const sonuc = /^([1-9]\d{3})-(0[1-9]|1[0-2])$/.exec(String(donem || ''))
+  return sonuc ? Number(sonuc[1]) * 12 + Number(sonuc[2]) - 1 : null
+}
+
 export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih = new Date()) {
   if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
   if (kapanisSonrasiAy(client, yil, ay)) return 'kapali'
-  // Açılış tarihi yoksa ve ücret ocak ayından başlamıyorsa, ücret başlangıcından önceki aylar YENİ MÜŞTERİ
-  if (!acilisAyi(client) && ozet?.ucretBaslangic && aylikDonem(yil, ay) < ozet.ucretBaslangic) return 'yeni'
+  // Ücret başlangıcından önceki aylar başka muhasebeciden devir demektir (YENİ MÜŞTERİ).
+  // Açılış ayını izleyen aydan ücretin başladığı normal yeni açılışlar hariç.
+  const baslangic = donemIndex(ozet?.ucretBaslangic)
+  const acilis = acilisAyi(client)
+  const ayIndex = yil * 12 + ay - 1
+  if (baslangic !== null && ayIndex < baslangic
+    && (acilis === null || ayIndex > acilis || (ayIndex === acilis && baslangic > acilis + 1))) return 'yeni'
   const kalem = ozet.ayKalemleri.find(kayit => kayit.ay === ay)
   const kayitlar = payments.filter(payment => odemeDonemi(payment) === aylikDonem(yil, ay) && payment.durum !== 'reddedildi')
   const tahsilat = Math.max(tutar(kalem?.odenen), kayitlar.filter(tahsilEdildi).reduce((toplam, payment) => toplam + tutar(payment.tutar), 0))

@@ -22,6 +22,8 @@ function acilisAyi(client) {
   return tarihAyi(client?.openDate !== undefined ? client.openDate : client?.open_date)
 }
 
+export { acilisAyi }
+
 export function acilisOncesiAy(client, year, month) {
   if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return false
   const openedMonth = acilisAyi(client)

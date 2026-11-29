@@ -1,4 +1,4 @@
-import { kapanisSonrasiAy, acilisOncesiAy } from './beyanKapanis.js'
+import { kapanisSonrasiAy, acilisOncesiAy, acilisAyi } from './beyanKapanis.js'
 
 export const aylikDonem = (yil, ay) => `${yil}-${String(ay).padStart(2, '0')}`
 export const tasdikDonemi = (yil) => `Defter Tasdik ${yil}`
@@ -55,6 +55,14 @@ export function odemeDonemi(payment) {
 export const tahsilEdildi = (payment) => payment.durum !== 'reddedildi' &&
   (['onaylandi', 'uygulandi', 'alindi'].includes(payment.durum) || !payment.durum || payment.odeme_kanali === 'manuel')
 
+// Ücret tahakkuku açılış ayını izleyen aydan başlar:
+// açılış ayının kendisi ve öncesi ücrete tabi değildir (Ekim açılışı → Kasım'dan itibaren).
+export function ucretBaslangicOncesiAy(client, yil, ay) {
+  if (acilisOncesiAy(client, yil, ay)) return true
+  const acilis = acilisAyi(client)
+  return acilis !== null && Number.isInteger(yil) && Number.isInteger(ay) && yil * 12 + ay - 1 <= acilis
+}
+
 export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih = new Date()) {
   if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
   if (kapanisSonrasiAy(client, yil, ay)) return 'kapali'
@@ -86,14 +94,14 @@ export function hesaplaAylikTahsilatOzeti(clients = [], fees = [], payments = []
   let odenen = 0
   let bekleyen = 0
   for (const client of clients) {
-    if (acilisOncesiAy(client, yil, ay) || kapanisSonrasiAy(client, yil, ay)) continue
+    if (ucretBaslangicOncesiAy(client, yil, ay) || kapanisSonrasiAy(client, yil, ay)) continue
     const fee = feeByClient.get(String(client.id))
     if (!fee || fee.muhasebe_ucreti_var === false) continue
     const donemOdemeleri = paymentByClient.get(String(client.id)) || []
     const aylikBorc = aylikUcretGetir(fee, yil, ay)
     if (aylikBorc <= 0 && donemOdemeleri.length === 0) continue
     musteriSayisi += 1
-    toplam += aylikBorc
+    toplam += Math.round((Number(aylikBorc) || 0) * 100)
     for (const payment of donemOdemeleri) {
       const tutarKurus = tutar(payment.tutar)
       if (tahsilEdildi(payment)) odenen += tutarKurus
@@ -115,7 +123,7 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
     tahsilatlar.set(donem, (tahsilatlar.get(donem) || 0) + tutar(payment.tutar))
   }
   const tarife = aylikTarife(fee)
-  const aktifAy = (hedefYil, ay) => !acilisOncesiAy(client, hedefYil, ay) && !kapanisSonrasiAy(client, hedefYil, ay)
+  const aktifAy = (hedefYil, ay) => !ucretBaslangicOncesiAy(client, hedefYil, ay) && !kapanisSonrasiAy(client, hedefYil, ay)
   const sonAy = (hedefYil) => hedefYil < referansTarih.getFullYear() ? 12
     : hedefYil === referansTarih.getFullYear() ? referansTarih.getMonth() + 1 : 0
   const kalem = (donem, borc) => {

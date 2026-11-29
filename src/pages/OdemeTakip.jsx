@@ -12,8 +12,8 @@ import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdis
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
-import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretTarifeleri } from '../utils/muhasebeUcretleri'
-import { kapanisSonrasiAy, acilisOncesiAy } from '../utils/beyanKapanis'
+import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretBaslangicOncesiAy, ucretTarifeleri } from '../utils/muhasebeUcretleri'
+import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
@@ -298,7 +298,7 @@ export default function OdemeTakip() {
     const oncekiDonem = Number(fee?.onceki_donem_borc) || 0
     const pesinTahsilatlar = AYLER.map((_, index) => {
       const ay = index + 1
-      if (yil < nowY || (yil === nowY && ay <= nowM) || acilisOncesiAy(c, yil, ay) || kapanisSonrasiAy(c, yil, ay)) return 0
+      if (yil < nowY || (yil === nowY && ay <= nowM) || ucretBaslangicOncesiAy(c, yil, ay) || kapanisSonrasiAy(c, yil, ay)) return 0
       return clientPayments.filter(payment => odemeDonemi(payment) === aylikDonem(yil, ay) && tahsilEdildi(payment))
         .reduce((toplam, payment) => toplam + Math.round(Math.max(0, Number(payment.tutar) || 0) * 100), 0) / 100
     })
@@ -359,7 +359,7 @@ export default function OdemeTakip() {
   const aylikTahsilatlar = AYLER.map((_, mi) => {
     const key = `${yil}-${String(mi + 1).padStart(2, '0')}`
     return payments
-      .filter(p => !kapananMusteriIds.has(p.client_id) && !acilisOncesiAy(musteriById.get(String(p.client_id)), yil, mi + 1) && !kapanisSonrasiAy(musteriById.get(String(p.client_id)), yil, mi + 1) && odemeDonemi(p) === key && tahsilEdildi(p))
+      .filter(p => !kapananMusteriIds.has(p.client_id) && !ucretBaslangicOncesiAy(musteriById.get(String(p.client_id)), yil, mi + 1) && !kapanisSonrasiAy(musteriById.get(String(p.client_id)), yil, mi + 1) && odemeDonemi(p) === key && tahsilEdildi(p))
       .reduce((s, p) => s + (Number(p.tutar) || 0), 0)
   })
   const aylikTahsilatToplam = aylikTahsilatlar.reduce((s, n) => s + n, 0)

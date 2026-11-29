@@ -25,10 +25,10 @@ async function main() {
   assert.equal(hesaplaBorcOzeti(updated, [], new Date(2026, 11, 1), {}, 2026).aylikToplam, 90000)
   const donemliUcret = { ...fee, tasdik_tarifeleri: { 2026: 3000 } }
   const sinirli = hesaplaBorcOzeti(donemliUcret, [], new Date(2026, 11, 1), { open_date: '2026-04-20', close_date: '2026-06-10' }, 2026)
-  assert.deepEqual(sinirli.ayKalemleri.map(kayit => kayit.ay), [4, 5, 6])
-  assert.equal(sinirli.aylikToplam, 21000)
+  assert.deepEqual(sinirli.ayKalemleri.map(kayit => kayit.ay), [5, 6])
+  assert.equal(sinirli.aylikToplam, 14000)
   assert.equal(sinirli.defterTasdik, 3000)
-  assert.equal(sinirli.kalanBorc, 24000)
+  assert.equal(sinirli.kalanBorc, 17000)
   const acilmamis = hesaplaBorcOzeti(donemliUcret, [], new Date(2026, 11, 1), { open_date: '2027-01-01' }, 2026)
   assert.equal(acilmamis.toplamBorc, 0)
   assert.equal(acilmamis.defterTasdik, 0)

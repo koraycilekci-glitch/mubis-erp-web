@@ -267,6 +267,10 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
 
   const satirlar = [`Sayın ${clientName || 'Değerli Müşterimiz'},`]
 
+  // Gecerli aylık ücret bilgisi (o yil icin son gecerli tarife)
+  const aylikUcret = Number(ozet?.aylikUcret) || 0
+  if (aylikUcret > 0) satirlar.push(`${yil} yılı muhasebe ücretiniz aylık ${fmtTL(aylikUcret)} TL'dir.`)
+
   // Yalniz odenmeyen kisimlar yazilir; odenenler mesaja girmez
   if (aylikKalan > 0) {
     const ayListesi = odenmeyenAylar.map(m => AY_ADLARI[m - 1]).join(', ')

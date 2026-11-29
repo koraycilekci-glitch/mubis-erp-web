@@ -501,7 +501,7 @@ export default function OdemeTakip() {
     }
     setLinkSending('mail')
     try {
-      const fullMessage = `${linkMessage.trim()}\n${linkUrl}\n\nSaygilarimizla,`
+      const fullMessage = `${linkMessage.trim()}\n${linkUrl}\n\nSaygılarımızla,\nSmmm Aziz Koray Çilekci\nMUBİS ERP`
       await sendEmail({
         toEmail: selectedClient.email,
         toName: selectedClient.name || selectedClient.company || '',
@@ -526,7 +526,7 @@ export default function OdemeTakip() {
     }
     setLinkSending('whatsapp')
     try {
-      const fullMessage = `${linkMessage.trim()}\n${linkUrl}\n\nSaygilarimizla, MUBiS ERP`
+      const fullMessage = `${linkMessage.trim()}\n${linkUrl}\n\nSaygılarımızla,\nSmmm Aziz Koray Çilekci\nMUBİS ERP`
       const settings = await getSettings().catch(() => null)
       const channel = getWhatsAppChannel(settings)
       if (channel === 'web') {

@@ -38,7 +38,7 @@ async function main() {
   assert.equal(guard(client, { type: 'muhtasar_3aylik', belongYear: 2026, belongMonths: [3] }), false)
   assert.match(declarationPage, /'acilmadi': 'AÇILMADI'/)
 
-  const { hesaplaBorcOzeti, aylikOdemeDurumu, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi } = await import('../src/utils/muhasebeUcretleri.js')
+  const { hesaplaBorcOzeti, aylikOdemeDurumu, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi } = await import('../src/utils/muhasebeUcretleri.js')
   const fee = { client_id: 1, aylik_ucret: 100, baslangic_yil: 2026, baslangic_ay: 1, onceki_donem_borc: 0, defter_tasdik_ucreti: 0 }
   const payments = [{ client_id: 1, donem: '2026-04', tutar: 100, durum: 'onaylandi' }]
   const result = hesaplaBorcOzeti(fee, payments, new Date(2026, 9, 15), client)
@@ -51,14 +51,14 @@ async function main() {
   const matrixEnd = page.indexOf('  const rows =', matrixStart)
   const simdi = new Date(2026, 9, 15)
   const row = vm.runInNewContext(`${page.slice(matrixStart, matrixEnd)}\ntumSatirlar[0]`, {
-    clients: [client], fees: [fee], payments, yil: 2026, nowY: 2026, nowM: 10, simdi, oncekiModalId: null,
-    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi,
+    clients: [client], fees: [fee], payments, yil: 2026, nowY: 2026, nowM: 10, simdi, oncekiModalId: null, tasdikModalId: null,
+    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi,
     AYLER: Array.from({ length: 12 })
   })
   assert.equal(row.gecenAy, 3)
   assert.equal(row.kalan, 300)
   const statusStart = page.indexOf('  const monthStatus =')
-  const statusEnd = page.indexOf('  const kalemDurum =', statusStart)
+  const statusEnd = page.indexOf('  const yillikTahsilat =', statusStart)
   const status = vm.runInNewContext(`${page.slice(statusStart, statusEnd)}\nmonthStatus`, { yil: 2026, simdi, aylikOdemeDurumu })
   assert.equal(status(row, 4), 'acilmadi')
   assert.equal(status(row, 5), 'acilmadi')

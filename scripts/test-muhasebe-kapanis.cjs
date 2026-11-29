@@ -10,7 +10,7 @@ async function main() {
   assert.equal(kapanisSonrasiAy({ close_date: null }, 2026, 12), false)
   assert.equal(kapanisSonrasiAy({ close_date: '2025-02-30' }, 2025, 4), false)
 
-  const { hesaplaBorcOzeti, aylikOdemeDurumu, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi } = await import('../src/utils/muhasebeUcretleri.js')
+  const { hesaplaBorcOzeti, aylikOdemeDurumu, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi } = await import('../src/utils/muhasebeUcretleri.js')
   const fee = { aylik_ucret: 100, baslangic_yil: 2025, baslangic_ay: 4, onceki_donem_borc: 50, defter_tasdik_ucreti: 30 }
   const client = { id: 1, close_date: '2025-05-15' }
   const payments = [
@@ -37,13 +37,13 @@ async function main() {
   assert.ok(matrixStart >= 0 && matrixEnd > matrixStart)
   const simdi = new Date(2025, 6, 15)
   const row = vm.runInNewContext(`${page.slice(matrixStart, matrixEnd)}\ntumSatirlar[0]`, {
-    clients: [client], fees: [{ ...fee, client_id: 1 }], payments, yil: 2025, nowY: 2025, nowM: 7, simdi, oncekiModalId: null,
-    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, AYLER
+    clients: [client], fees: [{ ...fee, client_id: 1 }], payments, yil: 2025, nowY: 2025, nowM: 7, simdi, oncekiModalId: null, tasdikModalId: null,
+    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi, AYLER
   })
   assert.equal(row.gecenAy, 2)
   assert.equal(row.kalan, 240)
   const statusStart = page.indexOf('  const monthStatus =')
-  const statusEnd = page.indexOf('  const kalemDurum =', statusStart)
+  const statusEnd = page.indexOf('  const yillikTahsilat =', statusStart)
   assert.ok(statusStart >= 0 && statusEnd > statusStart)
   const status = vm.runInNewContext(`${page.slice(statusStart, statusEnd)}\nmonthStatus`, { yil: 2025, simdi, aylikOdemeDurumu })
   assert.equal(status(row, 5), 'geciken')

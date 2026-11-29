@@ -4,14 +4,14 @@ const vm = require('node:vm')
 
 async function main() {
   const { kapanisSonrasiAy, acilisOncesiAy } = await import('../src/utils/beyanKapanis.js')
-  const { hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi } = await import('../src/utils/muhasebeUcretleri.js')
+  const { hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi } = await import('../src/utils/muhasebeUcretleri.js')
   const source = fs.readFileSync('src/pages/OdemeTakip.jsx', 'utf8')
   const start = source.indexOf('  const tumSatirlar = clients.map')
   const end = source.indexOf('  const rows =', start)
   assert.ok(start >= 0 && end > start)
   const getRows = (clients, fees) => vm.runInNewContext(`${source.slice(start, end)}\ntumSatirlar`, {
-    clients, fees, payments: [], yil: 2026, nowY: 2026, nowM: 3, simdi: new Date(2026, 2, 15), oncekiModalId: null,
-    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi,
+    clients, fees, payments: [], yil: 2026, nowY: 2026, nowM: 3, simdi: new Date(2026, 2, 15), oncekiModalId: null, tasdikModalId: null,
+    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi,
     AYLER: Array.from({ length: 12 })
   })
   const rows = getRows(

@@ -130,6 +130,7 @@ export default function OdemeTakip() {
   const [feeError, setFeeError] = useState('')
   const [borcSilinenId, setBorcSilinenId] = useState(null)
   const [oncekiModalId, setOncekiModalId] = useState(null)
+  const [tasdikModalId, setTasdikModalId] = useState(null)
 
   const FEE_ALANLARI = {
     aylik_ucret: { etiket: 'Aylık Ücret', alan: 'aylik_ucret' },
@@ -305,6 +306,16 @@ export default function OdemeTakip() {
     return { ...c, ...ozet, fee, clientPayments, oncekiDonem, pesinTahsilatlar, pesinToplam: pesinTahsilatlar.reduce((toplam, tutar) => toplam + tutar, 0), odenen: ozet.toplamOdeme, kalan: ozet.kalanBorc }
   }).filter(Boolean)
   const oncekiModalRow = tumSatirlar.find(row => row.id === oncekiModalId)
+  // Defter tasdik kayitlari: guncel yil + gecmis yillar, yil bazli odeme girilebilir
+  const tasdikKayitlari = (row) => {
+    if (!row) return []
+    const guncelOdemeVar = (row.clientPayments || []).some(payment => odemeDonemi(payment) === tasdikDonemi(yil))
+    const guncel = row.defterTasdik > 0 || row.defterKalan > 0 || guncelOdemeVar
+      ? [{ yil, donem: tasdikDonemi(yil), borc: row.defterTasdik, odenen: row.defterTasdik - row.defterKalan, kalan: row.defterKalan, guncel: true }] : []
+    const gecmis = (row.gecmisYillar || []).flatMap(kayit => (kayit.tasdikKalemleri || []).map(tasdik => ({ yil: kayit.yil, ...tasdik })))
+    return [...guncel, ...gecmis.reverse()]
+  }
+  const tasdikModalRow = tumSatirlar.find(row => row.id === tasdikModalId)
 
   const rows = tumSatirlar
     .filter(Boolean)
@@ -329,14 +340,6 @@ export default function OdemeTakip() {
     : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : kalem
   const donemOdemeleri = (liste, donem) => liste.filter(p => odemeDonemi(p) === donem && p.durum !== 'reddedildi')
   const monthStatus = (row, ay) => aylikOdemeDurumu(row, row, row.clientPayments, yil, ay, simdi)
-
-  const kalemDurum = (row, kalem) => {
-    const bedel = kalem === 'Defter Tasdik' ? row.defterTasdik : row.oncekiDonemToplam
-    const kayitlar = donemOdemeleri(row.clientPayments, donemAnahtari(kalem))
-    const tahsilat = kayitlar.filter(tahsilEdildi).reduce((toplam, p) => toplam + Math.round(Number(p.tutar) * 100), 0)
-    if (bedel > 0 && tahsilat >= Math.round(bedel * 100)) return 'odendi'
-    return kayitlar.length ? 'bekliyor' : 'yok'
-  }
 
   const yillikTahsilat = tumSatirlar.reduce((s, r) => s + r.toplamBorc, 0)
   const donemBorcToplam = tumSatirlar.reduce((s, r) => s + r.donemBorc, 0)
@@ -367,7 +370,7 @@ export default function OdemeTakip() {
   // Alt toplamlar — listelenen (filtre uygulanmis) müşterilerin kalem toplamları
   const altToplamlar = {
     aylikUcret: rows.reduce((s, r) => s + (Number(r.aylikUcret) || 0), 0),
-    defterTasdik: rows.reduce((s, r) => s + (Number(r.defterTasdik) || 0), 0),
+    defterTasdik: rows.reduce((s, r) => s + tasdikKayitlari(r).reduce((toplam, kayit) => toplam + kayit.kalan, 0), 0),
     oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
     donemBorc: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0),
     toplamBorc: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0),
@@ -379,15 +382,19 @@ export default function OdemeTakip() {
   // kalem: 1-12 (ay) veya 'Onceki Donem' / 'Defter Tasdik'
   const openOdemeModal = (row, kalem) => {
     setOncekiModalId(null)
+    setTasdikModalId(null)
     const donemKey = donemAnahtari(kalem)
     const mevcut = donemOdemeleri(row.clientPayments, donemKey)
     const oncekiYil = typeof kalem === 'string' ? /^Onceki Donem ([1-9]\d{3})$/.exec(kalem)?.[1] : null
     const yilKaydi = oncekiYil ? row.gecmisYillar.find(kayit => kayit.yil === Number(oncekiYil)) : null
+    const tasdikKaydi = typeof kalem === 'string' && /^Defter Tasdik [1-9]\d{3}$/.test(kalem) ? tasdikKayitlari(row).find(kayit => kayit.donem === kalem) : null
     const bedel = yilKaydi ? yilKaydi.borc
+      : tasdikKaydi ? tasdikKaydi.borc
       : kalem === 'Onceki Donem' ? row.oncekiDonemToplam
       : kalem === 'Defter Tasdik' ? row.defterTasdik
       : row.aylikTutarlar[kalem] || 0
     const tahsilat = yilKaydi ? Math.round(yilKaydi.odenen * 100)
+      : tasdikKaydi ? Math.round(tasdikKaydi.odenen * 100)
       : mevcut.filter(tahsilEdildi).reduce((toplam, p) => toplam + Math.round(Number(p.tutar) * 100), 0)
     const varsayilanTutar = typeof kalem === 'number' && row.ayKalemleri.some(kayit => kayit.ay === kalem)
       ? row.ayKalemleri.find(kayit => kayit.ay === kalem).kalan
@@ -1001,22 +1008,14 @@ export default function OdemeTakip() {
                     </td>
                     <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right whitespace-nowrap min-w-[110px]" style={{ left: 338 }}>
                       {(() => {
-                        const durum = kalemDurum(r, 'Defter Tasdik')
-                        if (durum !== 'yok') {
+                        const kayitlar = tasdikKayitlari(r)
+                        const kalanToplam = kayitlar.reduce((toplam, kayit) => toplam + kayit.kalan, 0)
+                        if (kayitlar.length) {
                           return (
-                            <button onClick={() => openOdemeModal(r, 'Defter Tasdik')}
-                              title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi silebilirsiniz' : 'Bekliyor - tıklayıp kayıtlı ödemeyi görün'}
-                              className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}>
-                              <HucreIkon durum={durum} />
-                            </button>
-                          )
-                        }
-                        if (r.defterTasdik > 0) {
-                          return (
-                            <button onClick={() => openOdemeModal(r, 'Defter Tasdik')}
-                              title="Defter Tasdik - ödeme kaydı ekle"
-                              className="inline-flex items-center gap-1 text-gray-300 hover:text-green-400 hover:bg-blue-700/40 rounded px-1.5 py-0.5 transition-colors">
-                              ₺ {fmt(r.defterTasdik)} <Plus className="w-3 h-3 text-green-400" />
+                            <button onClick={() => setTasdikModalId(r.id)}
+                              title={`Defter Tasdik borçları (yıl bazlı) — kalan ₺ ${fmt(kalanToplam)}`}
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-blue-700/40 transition-colors ${kalanToplam > 0 ? 'text-gray-300 hover:text-green-400' : 'text-green-400'}`}>
+                              ₺ {fmt(kalanToplam)} <Plus className="w-3 h-3 text-green-400" />
                             </button>
                           )
                         }
@@ -1197,6 +1196,44 @@ export default function OdemeTakip() {
               <div className="flex flex-wrap gap-2 pt-2">
                 <button type="button" onClick={() => openFeeModal(oncekiModalRow, 'onceki_borc_yillari')} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500">2025 ve öncesi borç gir</button>
                 {oncekiModalRow.oncekiDonem > 0 && <button type="button" onClick={() => { setOncekiModalId(null); openOdemeModal(oncekiModalRow, 'Onceki Donem') }} className="rounded-lg bg-blue-800 px-4 py-2 text-sm text-white">Yılı belirtilmemiş ödemeler</button>}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Defter Tasdik borçları: yıl yıl listelenir, seçilen yıla ödeme girilir */}
+      {tasdikModalRow && !feeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setTasdikModalId(null)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
+              <div><h3 className="text-lg font-bold text-white">Defter Tasdik Borçları</h3><p className="text-sm text-gray-400">{tasdikModalRow.name || tasdikModalRow.company}</p></div>
+              <button type="button" onClick={() => setTasdikModalId(null)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="flex justify-between text-sm text-gray-300"><span>Yıl</span><span>Kalan borç</span></div>
+              {tasdikKayitlari(tasdikModalRow).length === 0 && <p className="text-sm text-gray-400">Defter tasdik kaydı bulunmuyor.</p>}
+              {tasdikKayitlari(tasdikModalRow).map(kayit => (
+                <div key={kayit.donem} className="flex items-center justify-between gap-3 rounded-lg bg-blue-950/30 border border-blue-700/40 px-3 py-2 text-sm">
+                  <div>
+                    <span className="text-white">{kayit.yil}</span>
+                    <p className="text-xs text-gray-400">Borç ₺ {fmt(kayit.borc)} • Ödenen ₺ {fmt(kayit.odenen)}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>
+                    <button type="button" onClick={() => { setTasdikModalId(null); openOdemeModal(tasdikModalRow, kayit.donem) }}
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
+                      {kayit.kalan > 0 ? 'Ödeme gir' : 'Ödemeler'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <div className="flex items-center justify-between border-t border-blue-700/40 pt-3 text-sm">
+                <span className="text-white">Toplam kalan</span>
+                <span className="font-semibold text-red-300">₺ {fmt(tasdikKayitlari(tasdikModalRow).reduce((toplam, kayit) => toplam + kayit.kalan, 0))}</span>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button type="button" onClick={() => openFeeModal(tasdikModalRow, 'defter_tasdik_ucreti')} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500">Tasdik ücreti gir / düzenle</button>
               </div>
             </div>
           </div>

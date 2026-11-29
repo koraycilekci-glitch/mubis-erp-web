@@ -4,7 +4,7 @@ const vm = require('node:vm')
 
 async function main() {
   const { kapanisSonrasiAy, acilisOncesiAy } = await import('../src/utils/beyanKapanis.js')
-  const { hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi } = await import('../src/utils/muhasebeUcretleri.js')
+  const { hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi } = await import('../src/utils/muhasebeUcretleri.js')
   const source = fs.readFileSync('src/pages/OdemeTakip.jsx', 'utf8')
   const start = source.indexOf('  const tumSatirlar = clients.map')
   const end = source.indexOf('  const rows =', start)
@@ -25,8 +25,8 @@ async function main() {
     { client_id: 3, donem: '2026-01', tutar: 100, durum: 'onaylandi' }
   ]
   const evaluate = year => vm.runInNewContext(`${source.slice(start, end)}\n${source.slice(totalsStart, totalsEnd)}\n;({ tumSatirlar, aylikTahsilatlar, aylikTahsilatToplam })`, {
-    clients, fees, payments, yil: year, nowY: 2027, nowM: 6, simdi: new Date(2027, 5, 15), oncekiModalId: null,
-    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi,
+    clients, fees, payments, yil: year, nowY: 2027, nowM: 6, simdi: new Date(2027, 5, 15), oncekiModalId: null, tasdikModalId: null,
+    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi, tasdikDonemi,
     AYLER: Array.from({ length: 12 })
   })
   assert.deepEqual(Array.from(evaluate(2025).tumSatirlar, row => row.id), [1, 2, 3, 4, 5])

@@ -131,6 +131,7 @@ export default function OdemeTakip() {
   const [borcSilinenId, setBorcSilinenId] = useState(null)
   const [oncekiModalId, setOncekiModalId] = useState(null)
   const [tasdikModalId, setTasdikModalId] = useState(null)
+  const [tasdikSilinenId, setTasdikSilinenId] = useState(null)
 
   const FEE_ALANLARI = {
     aylik_ucret: { etiket: 'Aylık Ücret', alan: 'aylik_ucret' },
@@ -225,6 +226,22 @@ export default function OdemeTakip() {
       setFeeError(err?.message || 'Defter tasdik ücreti silinemedi')
     } finally {
       setFeeSaving(false)
+    }
+  }
+
+  // Yıl listesindeki (Defter Tasdik Borçları) tek yılın ücretini siler.
+  // RPC, o yıla ait tasdik ödemesi varken silmeyi engeller.
+  const handleTasdikYilSil = async (row, kayit) => {
+    if (tasdikSilinenId !== null) return
+    if (!confirm(`${row.name || row.company || 'Müşteri'} için ${kayit.yil} defter tasdik ücreti silinsin mi?`)) return
+    setTasdikSilinenId(`${row.id}-${kayit.yil}`)
+    try {
+      await deleteDefterTasdikFee(row.id, kayit.yil)
+      await loadData()
+    } catch (err) {
+      alert('Defter tasdik ücreti silinemedi: ' + (err?.message || 'Bilinmeyen hata'))
+    } finally {
+      setTasdikSilinenId(null)
     }
   }
 
@@ -1222,6 +1239,11 @@ export default function OdemeTakip() {
                     <button type="button" onClick={() => { setTasdikModalId(null); openOdemeModal(tasdikModalRow, kayit.donem) }}
                       className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
                       {kayit.kalan > 0 ? 'Ödeme gir' : 'Ödemeler'}
+                    </button>
+                    <button type="button" onClick={() => handleTasdikYilSil(tasdikModalRow, kayit)} disabled={tasdikSilinenId !== null}
+                      title={`${kayit.yil} defter tasdik ücretini sil (bu yıla ödeme varsa silinemez)`}
+                      className="rounded-lg border border-red-500/30 bg-red-500/10 p-1.5 text-red-300 hover:bg-red-500/20 disabled:opacity-50">
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>

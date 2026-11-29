@@ -129,6 +129,7 @@ export async function addClient(clientData) {
     capital: clientData.capital || '',
     open_date: clientData.openDate || '',
     close_date: clientData.closeDate || '',
+    transfer_date: clientData.transferDate || null,
     musteri_sinifi: clientData.musteriSinifi || '',
     nace_code: clientData.naceCode || clientData.faaliyetKodu || '',
     nace_desc: clientData.naceDesc || clientData.activityField || clientData.faaliyetAlani || '',
@@ -285,6 +286,7 @@ export async function bulkAddClients(clientsList) {
       capital: c.capital || '',
       open_date: c.openDate || '',
       close_date: c.closeDate || '',
+      transfer_date: c.transferDate || null,
       musteri_sinifi: c.musteriSinifi || '',
       short_name: c.shortName || c.kisaAd || '',
       nace_code: c.naceCode || c.faaliyetKodu || '',
@@ -423,7 +425,7 @@ export async function updateClient(id, updateData) {
     email: 'email', phone: 'phone', whatsapp: 'whatsapp',
     taxOffice: 'tax_office', address: 'address', city: 'city',
     type: 'type', companyType: 'company_type', taxType: 'tax_type',
-    capital: 'capital', openDate: 'open_date', closeDate: 'close_date',
+    capital: 'capital', openDate: 'open_date', closeDate: 'close_date', transferDate: 'transfer_date',
     musteriSinifi: 'musteri_sinifi', shortName: 'short_name', kisaAd: 'short_name',
     naceCode: 'nace_code', naceDesc: 'nace_desc',
     faaliyetKodu: 'nace_code', activityField: 'nace_desc', faaliyetAlani: 'nace_desc',
@@ -488,7 +490,7 @@ export async function updateClient(id, updateData) {
     mapped.kira_bilgisi = JSON.stringify(mapped.kira_bilgisi)
   }
 
-  const tarihKolonlari = new Set(['open_date','close_date','eimza_start','eimza_end','kira_kontrat_bitis'])
+  const tarihKolonlari = new Set(['open_date','close_date','transfer_date','eimza_start','eimza_end','kira_kontrat_bitis'])
   for (const k of Object.keys(mapped)) {
     if (tarihKolonlari.has(k) && mapped[k] === '') mapped[k] = null
   }
@@ -1056,6 +1058,7 @@ export function dbToFrontend(dbClient) {
     capital: dbClient.capital,
     openDate: dbClient.open_date,
     closeDate: dbClient.close_date,
+    transferDate: dbClient.transfer_date,
     musteriSinifi: dbClient.musteri_sinifi,
     shortName: dbClient.short_name || '',
     kisaAd: dbClient.short_name || '',

@@ -19,10 +19,10 @@ async function main() {
   assert.equal(kasimOzet.musteriSayisi, 1)
   assert.equal(kasimOzet.toplam, 5000)
 
-  // Durum etiketleri: Eylül 'acilmadi', Ekim (açılış ayı) ücretsiz 'yok', Kasım ödenmemiş
+  // Durum etiketleri: Eylül ve Ekim (açılış ayı) AÇILMADI, Kasım ödenmemiş
   const referans = new Date(2026, 11, 1)
   assert.equal(aylikOdemeDurumu(ekimAcilis, ozet, [], 2026, 9, referans), 'acilmadi')
-  assert.equal(aylikOdemeDurumu(ekimAcilis, ozet, [], 2026, 10, referans), 'yok')
+  assert.equal(aylikOdemeDurumu(ekimAcilis, ozet, [], 2026, 10, referans), 'acilmadi')
   assert.equal(aylikOdemeDurumu(ekimAcilis, ozet, [], 2026, 11, referans), 'geciken')
 
   // Yardımcı: açılış ayı ve öncesi true, sonrası false
@@ -63,10 +63,11 @@ async function main() {
   assert.equal(aylikOdemeDurumu({ id: 6 }, ocakBaslangic, [], 2026, 1, referans), 'geciken')
 
   // Açılış tarihi varsa ve ücret başlangıcı açılışı izleyen aydan sonraysa:
-  // açılıştan önce AÇILMADI, aradaki aylar YENİ MÜŞTERİ (boşluklu devir)
+  // açılış ayı ve öncesi AÇILMADI, aradaki aylar YENİ MÜŞTERİ (boşluklu devir)
   const acilisliYeni = hesaplaBorcOzeti(haziranBaslangic, [], new Date(2026, 11, 1), { id: 7, open_date: '2026-02-10' }, 2026)
   assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 1, referans), 'acilmadi')
-  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 2, referans), 'yeni')
+  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 2, referans), 'acilmadi')
+  assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 3, referans), 'yeni')
   assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 5, referans), 'yeni')
   assert.equal(aylikOdemeDurumu({ id: 7, open_date: '2026-02-10' }, acilisliYeni, [], 2026, 6, referans), 'geciken')
 
@@ -92,22 +93,41 @@ async function main() {
   assert.equal(aylikOdemeDurumu(erhanClient, erhanOzet2025, [], 2025, 7, new Date(2026, 10, 29)), 'yeni')
 
   // Normal yeni açılış (açılışı izleyen aydan ücret): Ekim açılış, Kasım ücret başlangıcı
-  // → açılış ayı YENİ MÜŞTERİ değil, AÇILMADI/yok akışı korunur
+  // → açılış ayı ve öncesi AÇILMADI, Kasım'dan itibaren ödeme akışı
   const yeniAcilisClient = { id: 9, open_date: '2026-10-15' }
   const yeniAcilisFee = { baslangic_yil: 2026, baslangic_ay: 11, aylik_ucret: 5000, aylik_tarifeler: { '2026-11': 5000 } }
   const yeniAcilisOzet = hesaplaBorcOzeti(yeniAcilisFee, [], new Date(2026, 10, 29), yeniAcilisClient, 2026)
   assert.equal(yeniAcilisOzet.ucretBaslangic, '2026-11')
   assert.equal(aylikOdemeDurumu(yeniAcilisClient, yeniAcilisOzet, [], 2026, 9, new Date(2026, 10, 29)), 'acilmadi')
-  assert.equal(aylikOdemeDurumu(yeniAcilisClient, yeniAcilisOzet, [], 2026, 10, new Date(2026, 10, 29)), 'yok')
+  assert.equal(aylikOdemeDurumu(yeniAcilisClient, yeniAcilisOzet, [], 2026, 10, new Date(2026, 10, 29)), 'acilmadi')
   assert.equal(aylikOdemeDurumu(yeniAcilisClient, yeniAcilisOzet, [], 2026, 11, new Date(2026, 10, 29)), 'bekliyor')
 
-  // Boşluklu açılış: Mart açılış, Haziran ücret başlangıcı → Mart-Mayıs YENİ MÜŞTERİ
+  // Boşluklu açılış: Mart açılış, Haziran ücret başlangıcı → Mart AÇILMADI, Nisan-Mayıs YENİ MÜŞTERİ
   const boslukluClient = { id: 10, open_date: '2026-03-05' }
   const boslukluOzet = hesaplaBorcOzeti(haziranBaslangic, [], new Date(2026, 10, 29), boslukluClient, 2026)
-  assert.equal(aylikOdemeDurumu(boslukluClient, boslukluOzet, [], 2026, 3, new Date(2026, 10, 29)), 'yeni')
+  assert.equal(aylikOdemeDurumu(boslukluClient, boslukluOzet, [], 2026, 3, new Date(2026, 10, 29)), 'acilmadi')
+  assert.equal(aylikOdemeDurumu(boslukluClient, boslukluOzet, [], 2026, 4, new Date(2026, 10, 29)), 'yeni')
   assert.equal(aylikOdemeDurumu(boslukluClient, boslukluOzet, [], 2026, 5, new Date(2026, 10, 29)), 'yeni')
   assert.equal(aylikOdemeDurumu(boslukluClient, boslukluOzet, [], 2026, 6, new Date(2026, 10, 29)), 'geciken')
 
-  console.log('Açılış ayı ücret dışı bırakma ve YENİ MÜŞTERİ etiketi başarılı.')
+  // Müşteri Devir Tarihi: Haziran 2026 devir → Ocak-Mayıs YENİ MÜŞTERİ ve tahakkuk dışı,
+  // Haziran'dan itibaren normal tahakkuk. Devir tarihi açılış kuralını ezer.
+  const devirClient = { id: 11, open_date: '2026-02-10', transfer_date: '2026-06-15' }
+  const devirOzet = hesaplaBorcOzeti(fee, [], new Date(2026, 11, 1), devirClient, 2026)
+  assert.deepEqual(devirOzet.ayKalemleri.map(kayit => kayit.ay), [6, 7, 8, 9, 10, 11, 12])
+  assert.equal(devirOzet.aylikToplam, 35000)
+  assert.equal(devirOzet.donemBorc, 38000)
+  assert.equal(aylikOdemeDurumu(devirClient, devirOzet, [], 2026, 5, referans), 'yeni')
+  assert.equal(aylikOdemeDurumu(devirClient, devirOzet, [], 2026, 6, referans), 'geciken')
+  assert.equal(ucretBaslangicOncesiAy(devirClient, 2026, 5), true)
+  assert.equal(ucretBaslangicOncesiAy(devirClient, 2026, 6), false)
+
+  // Devir tarihi boşsa normal açılış/tarife kuralı geçerli kalır
+  const devirsizClient = { id: 12, open_date: '2026-02-10', transfer_date: '' }
+  assert.equal(aylikOdemeDurumu(devirsizClient, devirOzet, [], 2026, 1, referans), 'acilmadi')
+  assert.equal(ucretBaslangicOncesiAy(devirsizClient, 2026, 2), true)
+  assert.equal(ucretBaslangicOncesiAy(devirsizClient, 2026, 3), false)
+
+  console.log('Açılış ayı ücret dışı bırakma, devir tarihi ve YENİ MÜŞTERİ etiketi başarılı.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

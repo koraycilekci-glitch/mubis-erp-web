@@ -18,10 +18,10 @@ import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
-// Uzun isim/unvanlari 25 karakterde kisalt
+// Uzun isim/unvanlari 15 karakterde kisalt
 const kisaAd = (ad) => {
   const s = (ad || '').trim()
-  return s.length > 25 ? s.slice(0, 24).trimEnd() + '…' : s
+  return s.length > 15 ? s.slice(0, 14).trimEnd() + '…' : s
 }
 
 // PDF icin Turkce karakter destekli DejaVuSans fontu (bir kez yuklenir, cache'lenir)
@@ -370,8 +370,9 @@ export default function OdemeTakip() {
     defterTasdik: rows.reduce((s, r) => s + (Number(r.defterTasdik) || 0), 0),
     oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
     donemBorc: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0),
+    toplamBorc: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0),
     odenen: rows.reduce((s, r) => s + (Number(r.odenen) || 0), 0),
-    kalan: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
+    kalan: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0)
   }
 
   // ============ ODEME KAYDI MODAL ============
@@ -592,7 +593,7 @@ export default function OdemeTakip() {
   // ============ EXCEL AKTAR ============
   const exportExcel = () => {
     const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yeni: 'YENİ MÜŞTERİ', yok: '-' }
-    const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', ...AYLER, 'Ödenen', 'Kalan']]
+    const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan']]
     rows.forEach((r, i) => {
       aoa.push([
         i + 1,
@@ -601,14 +602,15 @@ export default function OdemeTakip() {
         r.defterTasdik,
         r.oncekiKalan,
         r.donemBorc,
+        r.kalan,
         ...AYLER.map((_, m) => durumText[monthStatus(r, m + 1)] || '-'),
         r.odenen,
-        r.kalan
+        r.donemBorc
       ])
     })
-    aoa.push(['', 'Aylık Tahsilat', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''])
+    aoa.push(['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''])
     aoa.push([])
-    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), donemBorcToplam, ...AYLER.map(() => ''), odenenToplam, kalanToplam])
+    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), donemBorcToplam, kalanToplam, ...AYLER.map(() => ''), odenenToplam, donemBorcToplam])
     const ws = XLSX.utils.aoa_to_sheet(aoa)
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Odeme Takip')
@@ -637,7 +639,7 @@ export default function OdemeTakip() {
     doc.setTextColor(100)
     doc.text(t(`Rapor Tarihi: ${new Date().toLocaleDateString('tr-TR')}`), 40, 46)
 
-    const head = [t(['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', ...AYLER, 'Ödenen', 'Kalan'])]
+    const head = [t(['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan'])]
     const body = rows.map((r, i) => [
       i + 1,
       kisaAd(r.name || r.company || '-'),
@@ -645,21 +647,23 @@ export default function OdemeTakip() {
       r.defterTasdik > 0 ? fmt(r.defterTasdik) : '-',
       r.oncekiKalan > 0 ? fmt(r.oncekiKalan) : '-',
       fmt(r.donemBorc),
+      r.kalan !== 0 ? fmt(r.kalan) : '-',
       ...AYLER.map((_, mi) => durumText[monthStatus(r, mi + 1)] || '-'),
       r.odenen > 0 ? fmt(r.odenen) : '-',
-      r.kalan !== 0 ? fmt(r.kalan) : '-'
+      r.donemBorc !== 0 ? fmt(r.donemBorc) : '-'
     ]).map(row => row.map(t))
 
     const foot = [
-      ['', 'Aylık Tahsilat', '', '', '', '', ...aylikTahsilatlar.map(x => x > 0 ? fmt(x) : '-'), fmt(aylikTahsilatToplam), ''].map(t),
+      ['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilatlar.map(x => x > 0 ? fmt(x) : '-'), fmt(aylikTahsilatToplam), ''].map(t),
       ['', 'GENEL TOPLAM',
         fmt(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0)),
         fmt(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0)),
         fmt(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0)),
         fmt(donemBorcToplam),
+        fmt(kalanToplam),
         ...AYLER.map(() => ''),
         fmt(odenenToplam),
-        fmt(kalanToplam)
+        fmt(donemBorcToplam)
       ].map(t)
     ]
 
@@ -674,16 +678,16 @@ export default function OdemeTakip() {
       columnStyles: {
         0: { cellWidth: 18, halign: 'right' },
         1: { cellWidth: 120 },
-        ...Array.from({ length: 12 }, (_, i) => ({ [i + 6]: { cellWidth: 30, halign: 'center' } })).reduce((a, b) => ({ ...a, ...b }), {}),
-        18: { halign: 'right' },
-        19: { halign: 'right', fontStyle: 'normal' }
+        ...Array.from({ length: 12 }, (_, i) => ({ [i + 7]: { cellWidth: 30, halign: 'center' } })).reduce((a, b) => ({ ...a, ...b }), {}),
+        19: { halign: 'right' },
+        20: { halign: 'right', fontStyle: 'normal' }
       },
       didParseCell: (data) => {
         // Geciken ay hucrelerini kirmizi vurgula
-        if (data.section === 'body' && data.column.index >= 6 && data.column.index <= 17) {
+        if (data.section === 'body' && data.column.index >= 7 && data.column.index <= 18) {
           const r = rows[data.row.index]
           if (r) {
-            const durum = monthStatus(r, data.column.index - 5)
+            const durum = monthStatus(r, data.column.index - 6)
             if (durum === 'geciken') data.cell.styles.textColor = [220, 38, 38]
             else if (durum === 'odendi') data.cell.styles.textColor = [22, 163, 74]
             else if (durum === 'bekliyor' || durum === 'kismi' || durum === 'tahsilat') data.cell.styles.textColor = [202, 138, 4]
@@ -957,7 +961,8 @@ export default function OdemeTakip() {
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 228 }}>Aylık Ücret</th>
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 338 }}>Defter Tasdik</th>
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 448 }}>Önceki Dönem</th>
-                <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>Dönem Borcu</th>
+                <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 558 }}>Dönem Borcu</th>
+                <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 668 }}>Toplam Borç</th>
                 {AYLER.map((ay, i) => (
                   <th key={ay} className={`px-2 py-3 text-center ${buAyVurgu && yil === nowY && i + 1 === nowM ? 'bg-yellow-500/10 text-yellow-400 ring-1 ring-inset ring-yellow-500/30' : ''}`}>{ay}</th>
                 ))}
@@ -967,9 +972,9 @@ export default function OdemeTakip() {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan="19" className="text-center py-8 text-gray-400">Yükleniyor...</td></tr>
+                <tr><td colSpan="20" className="text-center py-8 text-gray-400">Yükleniyor...</td></tr>
               ) : rows.length === 0 ? (
-                <tr><td colSpan="19" className="text-center py-8 text-gray-500">Kayıt bulunamadı</td></tr>
+                <tr><td colSpan="20" className="text-center py-8 text-gray-500">Kayıt bulunamadı</td></tr>
               ) : (
                 rows.map((r, i) => (
                   <tr key={r.id} className="border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors">
@@ -1039,15 +1044,18 @@ export default function OdemeTakip() {
                         </button>
                       )}
                     </td>
-                    <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-yellow-400 font-medium whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>₺ {fmt(r.donemBorc)}</td>
+                    <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-yellow-400 font-medium whitespace-nowrap min-w-[110px]" style={{ left: 558 }}>₺ {fmt(r.donemBorc)}</td>
+                    <td className={`lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right font-bold whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)] ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`} style={{ left: 668 }}>
+                      {r.kalan !== 0 ? `₺ ${fmt(r.kalan)}` : '-'}
+                    </td>
                     {AYLER.map((_, mi) => {
                       const m = mi + 1
                       const durum = monthStatus(r, m)
                       return (
                         <td key={m} className={`px-1 py-2 text-center ${buAyVurgu && yil === nowY && m === nowM ? 'bg-yellow-500/5' : ''}`}>
-                          {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri açılışından önceki ay">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : durum === 'yeni' ? <span className="text-[10px] font-semibold text-blue-300" title="Ücret başlangıcından önceki ay; başka muhasebeciden devralınmış">YENİ MÜŞTERİ</span> : <button
+                          {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="Şirket bu ayda açılmamış / açılış ayı — ücret tahakkuku yok">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : durum === 'yeni' ? <span className="text-[10px] font-semibold text-blue-300" title="Ücret başlangıcından önceki ay; başka muhasebeciden devralınmış">YENİ MÜŞTERİ</span> : <button
                             onClick={() => openOdemeModal(r, m)}
-                            title={durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi görebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - ayrıntıları göster' : durum === 'tahsilat' ? 'Ödeme kaydı var; dönem ücreti belirlenmemiş' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}
+                            title={`${AYLER[m - 1]} ${yil} - ${durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi görebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - ayrıntıları göster' : durum === 'tahsilat' ? 'Ödeme kaydı var; dönem ücreti belirlenmemiş' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}`}
                             className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}
                           >
                             <HucreIkon durum={durum} />
@@ -1061,8 +1069,8 @@ export default function OdemeTakip() {
                       {r.odenen > 0 ? `₺ ${fmt(r.odenen)}` : '-'}
                       {r.pesinToplam > 0 && <div className="text-[10px] text-green-300" title="Gelecek ayların tahsilatı; henüz tahakkuk eden borç toplamına dahil değildir">Peşin ₺ {fmt(r.pesinToplam)}</div>}
                     </td>
-                    <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`}>
-                      {r.kalan !== 0 ? `₺ ${fmt(r.kalan)}` : '-'}
+                    <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${r.donemBorc > 0 ? 'text-red-400' : r.donemBorc < 0 ? 'text-blue-400' : 'text-green-400'}`}>
+                      {r.donemBorc !== 0 ? `₺ ${fmt(r.donemBorc)}` : '-'}
                     </td>
                   </tr>
                 ))
@@ -1083,8 +1091,11 @@ export default function OdemeTakip() {
                 <td className="lg:sticky z-10 bg-[#274a8f] px-3 py-2 text-right text-red-300 whitespace-nowrap" style={{ left: 448 }}>
                   {altToplamlar.oncekiDonem > 0 ? `₺ ${fmt(altToplamlar.oncekiDonem)}` : '-'}
                 </td>
-                <td className="lg:sticky z-10 bg-[#274a8f] px-3 py-2 text-right text-yellow-400 whitespace-nowrap shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 558 }}>
+                <td className="lg:sticky z-10 bg-[#274a8f] px-3 py-2 text-right text-yellow-400 whitespace-nowrap" style={{ left: 558 }}>
                   ₺ {fmt(altToplamlar.donemBorc)}
+                </td>
+                <td className="lg:sticky z-10 bg-[#274a8f] px-3 py-2 text-right text-red-400 whitespace-nowrap shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 668 }}>
+                  {altToplamlar.toplamBorc !== 0 ? `₺ ${fmt(altToplamlar.toplamBorc)}` : '-'}
                 </td>
                 {AYLER.map((_, mi) => <td key={`alt-${mi}`} className="px-1 py-2" />)}
                 <td className="px-3 py-2 text-right text-green-400 whitespace-nowrap">{altToplamlar.odenen > 0 ? `₺ ${fmt(altToplamlar.odenen)}` : '-'}</td>
@@ -1092,7 +1103,7 @@ export default function OdemeTakip() {
                   {altToplamlar.kalan !== 0 ? `₺ ${fmt(altToplamlar.kalan)}` : '-'}
                 </td>              </tr>
               <tr className="bg-blue-900/50 border-t-2 border-blue-700/40 text-xs">
-                <td colSpan="6" className="px-3 py-2 text-right text-gray-400 whitespace-nowrap">Aylık Tahsilat →</td>
+                <td colSpan="7" className="px-3 py-2 text-right text-gray-400 whitespace-nowrap">Aylık Tahsilat →</td>
                 {aylikTahsilatlar.map((toplam, mi) => (
                   <td key={mi} className={`px-1 py-2 text-center whitespace-nowrap ${toplam > 0 ? 'text-green-400 font-semibold' : 'text-gray-600'} ${buAyVurgu && yil === nowY && mi + 1 === nowM ? 'bg-yellow-500/5' : ''}`}>
                     {toplam > 0 ? fmt(toplam) : '-'}

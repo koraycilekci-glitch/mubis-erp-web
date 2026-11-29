@@ -57,10 +57,29 @@ export const tahsilEdildi = (payment) => payment.durum !== 'reddedildi' &&
 
 // Ücret tahakkuku açılış ayını izleyen aydan başlar:
 // açılış ayının kendisi ve öncesi ücrete tabi değildir (Ekim açılışı → Kasım'dan itibaren).
+function devirAyi(client) {
+  const value = client?.transferDate !== undefined ? client.transferDate : client?.transfer_date
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(text)
+  const tr = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(text)
+  if (!iso && !tr) return null
+  const year = Number(iso ? iso[1] : tr[3])
+  const month = Number(iso ? iso[2] : tr[2])
+  const day = Number(iso ? iso[3] : tr[1])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+  return year * 12 + month - 1
+}
+
 export function ucretBaslangicOncesiAy(client, yil, ay) {
+  if (!Number.isInteger(yil) || !Number.isInteger(ay) || ay < 1 || ay > 12) return false
+  const ayIndex = yil * 12 + ay - 1
+  const devir = devirAyi(client)
+  if (devir !== null) return ayIndex < devir
   if (acilisOncesiAy(client, yil, ay)) return true
   const acilis = acilisAyi(client)
-  return acilis !== null && Number.isInteger(yil) && Number.isInteger(ay) && yil * 12 + ay - 1 <= acilis
+  return acilis !== null && ayIndex <= acilis
 }
 
 // Ücret tarifesinin en erken dönemi: tahakkuk bu aydan başlar
@@ -76,13 +95,17 @@ export function donemIndex(donem) {
 }
 
 export function aylikOdemeDurumu(client, ozet, payments, yil, ay, referansTarih = new Date()) {
-  if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
   if (kapanisSonrasiAy(client, yil, ay)) return 'kapali'
+  const ayIndex = yil * 12 + ay - 1
+  const devir = devirAyi(client)
+  if (devir !== null && ayIndex < devir) return 'yeni'
+  const acilis = acilisAyi(client)
+  // Açılış ayı ve öncesinde ücret tahakkuku yoktur (ücret açılışı izleyen aydan başlar).
+  if (devir === null && acilis !== null && ayIndex <= acilis) return 'acilmadi'
+  if (acilisOncesiAy(client, yil, ay)) return 'acilmadi'
   // Ücret başlangıcından önceki aylar başka muhasebeciden devir demektir (YENİ MÜŞTERİ).
   // Açılış ayını izleyen aydan ücretin başladığı normal yeni açılışlar hariç.
   const baslangic = donemIndex(ozet?.ucretBaslangic)
-  const acilis = acilisAyi(client)
-  const ayIndex = yil * 12 + ay - 1
   if (baslangic !== null && ayIndex < baslangic
     && (acilis === null || ayIndex > acilis || (ayIndex === acilis && baslangic > acilis + 1))) return 'yeni'
   const kalem = ozet.ayKalemleri.find(kayit => kayit.ay === ay)
@@ -191,14 +214,17 @@ export function hesaplaBorcOzeti(fee, payments = [], referansTarih = new Date(),
   const aylikTutarlar = Object.fromEntries(guncel.aylik.map(({ ay, tarife: bedel }) => [ay, bedel]))
   const durumToplami = (durum) => (fee ? payments : []).filter(payment => payment.durum === durum)
     .reduce((toplam, payment) => toplam + tutar(payment.tutar), 0) / 100
+  const donemBorc = topla([guncel.tasdik, ...guncel.aylik], 'kalan') / 100
+  const toplamBorc = topla(kalemler, 'borc') / 100
+  const kalanBorc = topla(kalemler, 'kalan') / 100
   return {
     yil, aylikTutarlar, ayKalemleri, gecmisKalemler, gecmisYillar, ucretBaslangic: ucretTarifeBaslangici(fee),
     oncekiDonem: onceki.borc, oncekiDonemToplam: onceki.borc, oncekiKalan: onceki.kalan,
     defterTasdik: guncel.tasdik.borc, defterKalan: guncel.tasdik.kalan,
     aylikUcret: guncel.aylik.filter(kayit => kayit.ay <= (sonAy(yil) || 12)).at(-1)?.tarife || 0,
     gecenAy: ayKalemleri.length, aylikToplam: topla(ayKalemleri, 'borc') / 100, aylikKalan: topla(ayKalemleri, 'kalan') / 100,
-    donemBorc: topla(kalemler, 'kalan') / 100,
-    toplamBorc: topla(kalemler, 'borc') / 100, toplamOdeme: topla(kalemler, 'odenen') / 100, kalanBorc: topla(kalemler, 'kalan') / 100,
+    donemBorc,
+    toplamBorc, toplamOdeme: topla(kalemler, 'odenen') / 100, kalanBorc,
     alindiOdeme: durumToplami('alindi'), bekleyenOdeme: durumToplami('bekliyor'), reddedilenOdeme: durumToplami('reddedildi'),
     sonOdeme: uygulanan[0]?.odeme_tarihi || null,
     odenenAylar: ayKalemleri.filter(ay => ay.kalan === 0).map(ay => ay.ay),

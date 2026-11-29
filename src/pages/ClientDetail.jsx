@@ -730,7 +730,7 @@ export default function ClientDetail() {
     // clients tablosuna gidecek izin verilen alanlar
     const allowedFields = [
       'name','shortName','company','vkn','tc','taxNo','email','phone','whatsapp','taxOffice','address','city',
-      'type','companyType','taxType','capital','openDate','closeDate','musteriSinifi',
+      'type','companyType','taxType','capital','openDate','closeDate','transferDate','musteriSinifi',
       'naceCode','naceDesc','faaliyetKodu','activityField','faaliyetAlani','efatura','earsiv','esmm','edefter','edefterPeriod','serbestMeslek',
       'eimzaStart','eimzaEnd','kartTipi','kartSifre','kiraBilgisi','kiraKontratBitis',
       'dvsUsername','dvsPassword','sgkUser','sgkIsyeriKodu','sgkSistemSifre','sgkIsyeriSifre',
@@ -742,7 +742,7 @@ export default function ClientDetail() {
     allowedFields.forEach(key => {
       if (key in editData) cleanData[key] = editData[key]
     })
-    const dateFields = ['openDate','closeDate','eimzaStart','eimzaEnd','kiraKontratBitis']
+    const dateFields = ['openDate','closeDate','transferDate','eimzaStart','eimzaEnd','kiraKontratBitis']
     dateFields.forEach(df => {
       if (Object.hasOwn(cleanData, df)) cleanData[df] = normalizeClientDate(cleanData[df])
     })
@@ -2373,6 +2373,19 @@ export default function ClientDetail() {
                 )}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi; bu aydan önceki dönemler muhasebe ücretinden muaftır">Musteri Devir Tarihi</span>
+                {isEditing ? (
+                  <input
+                    type="date"
+                    value={normalizeDateForInput(editData.transferDate)}
+                    onChange={(e) => setEditData({ ...editData, transferDate: e.target.value })}
+                    className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400"
+                  />
+                ) : (
+                  <span className="text-white text-sm font-medium">{formatDateTR(client.transferDate) || client.transferDate || client.transfer_date || '-'}</span>
+                )}
+              </div>
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <span className="text-gray-400 text-sm">e-Imza Baslangic</span>
                 {isEditing ? (
                   <input
@@ -2859,6 +2872,10 @@ export default function ClientDetail() {
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <span className="text-gray-400 text-sm">Is Acilis</span>
                 {isEditing ? <input type="date" value={normalizeDateForInput(editData.openDate)} onChange={(e) => setEditData({...editData, openDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.openDate)}</span>}
+              </div>
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi; bu aydan önceki dönemler muhasebe ücretinden muaftır">Musteri Devir Tarihi</span>
+                {isEditing ? <input type="date" value={normalizeDateForInput(editData.transferDate)} onChange={(e) => setEditData({...editData, transferDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.transferDate)}</span>}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <span className="text-gray-400 text-sm">e-Imza Baslangic</span>

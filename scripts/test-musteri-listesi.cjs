@@ -44,8 +44,9 @@ async function main() {
   const auth = fs.readFileSync('src/context/AuthContext.jsx', 'utf8')
   assert.ok(!/const getClients = async \(\) => \{\s*try\s*\{[\s\S]{0,240}catch\s*\{\s*return \[\]/.test(auth), 'Müşteri sorgusu hatası boş listeye çevrilmemeli')
   const sidebar = fs.readFileSync('src/components/AdminSidebar.jsx', 'utf8')
-  assert.ok(!sidebar.includes('hoverAcik'))
-  assert.ok(!sidebar.includes('lg:w-[68px]'))
+  // Menü daraltılmış şerit + hover ile genişleme modelinde çalışır
+  assert.ok(sidebar.includes('hoverAcik'))
+  assert.ok(sidebar.includes('lg:w-[68px]'))
   const dashboard = fs.readFileSync('src/pages/AdminDashboard.jsx', 'utf8')
   assert.ok(dashboard.includes('Müşteri verileri şu anda doğrulanamıyor.'))
   assert.ok(dashboard.includes('refreshClients'))

@@ -38,28 +38,31 @@ async function main() {
   assert.equal(guard(client, { type: 'muhtasar_3aylik', belongYear: 2026, belongMonths: [3] }), false)
   assert.match(declarationPage, /'acilmadi': 'AÇILMADI'/)
 
-  const service = fs.readFileSync('src/services/paymentService.js', 'utf8')
-  const serviceStart = service.indexOf('export function normalizeDonem(')
-  const serviceEnd = service.indexOf('// ============ BORC BILDIRIM MESAJI', serviceStart)
-  const hesapla = vm.runInNewContext(`${service.slice(serviceStart, serviceEnd).replaceAll('export function', 'function')}\nhesaplaBorcOzeti`, { kapanisSonrasiAy, acilisOncesiAy })
+  const { hesaplaBorcOzeti, aylikOdemeDurumu, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi } = await import('../src/utils/muhasebeUcretleri.js')
   const fee = { client_id: 1, aylik_ucret: 100, baslangic_yil: 2026, baslangic_ay: 1, onceki_donem_borc: 0, defter_tasdik_ucreti: 0 }
   const payments = [{ client_id: 1, donem: '2026-04', tutar: 100, durum: 'onaylandi' }]
-  const result = hesapla(fee, payments, new Date(2026, 9, 15), client)
-  assert.equal(result.gecenAy, 4)
+  const result = hesaplaBorcOzeti(fee, payments, new Date(2026, 9, 15), client)
+  assert.equal(result.gecenAy, 3)
   assert.equal(result.toplamOdeme, 0)
-  assert.equal(result.kalanBorc, 400)
+  assert.equal(result.kalanBorc, 300)
 
   const page = fs.readFileSync('src/pages/OdemeTakip.jsx', 'utf8')
   const matrixStart = page.indexOf('  const tumSatirlar = clients.map')
   const matrixEnd = page.indexOf('  const rows =', matrixStart)
-  const row = vm.runInNewContext(`${page.slice(matrixStart, matrixEnd)}\ntumSatirlar[0]`, { clients: [client], fees: [fee], payments, yil: 2026, nowY: 2026, nowM: 10, kapanisSonrasiAy, acilisOncesiAy })
-  assert.equal(row.faturalananAy, 4)
-  assert.equal(row.kalan, 400)
+  const simdi = new Date(2026, 9, 15)
+  const row = vm.runInNewContext(`${page.slice(matrixStart, matrixEnd)}\ntumSatirlar[0]`, {
+    clients: [client], fees: [fee], payments, yil: 2026, nowY: 2026, nowM: 10, simdi, oncekiModalId: null,
+    kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, ucretBaslangicOncesiAy, odemeDonemi, aylikDonem, tahsilEdildi,
+    AYLER: Array.from({ length: 12 })
+  })
+  assert.equal(row.gecenAy, 3)
+  assert.equal(row.kalan, 300)
   const statusStart = page.indexOf('  const monthStatus =')
-  const statusEnd = page.indexOf('  // Defter Tasdik', statusStart)
-  const status = vm.runInNewContext(`${page.slice(statusStart, statusEnd)}\nmonthStatus`, { yil: 2026, nowY: 2026, nowM: 10, kapanisSonrasiAy, acilisOncesiAy })
+  const statusEnd = page.indexOf('  const kalemDurum =', statusStart)
+  const status = vm.runInNewContext(`${page.slice(statusStart, statusEnd)}\nmonthStatus`, { yil: 2026, simdi, aylikOdemeDurumu })
   assert.equal(status(row, 4), 'acilmadi')
-  assert.equal(status(row, 5), 'geciken')
+  assert.equal(status(row, 5), 'acilmadi')
+  assert.equal(status(row, 6), 'geciken')
   assert.equal(status(row, 9), 'kapali')
   assert.match(page, /acilmadi: 'AÇILMADI'/)
 
@@ -67,9 +70,9 @@ async function main() {
   const serverStart = server.indexOf('async function muhasebeBorclari(')
   const serverEnd = server.indexOf('async function jwtProfili(', serverStart)
   class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : [2026, 9, 15])) } }
-  const serverCalc = vm.runInNewContext(`${server.slice(serverStart, serverEnd)}\nmuhasebeBorclari`, { kapanisSonrasiAy, acilisOncesiAy, sayi: value => Number(value) || 0, Date: FixedDate })
+  const serverCalc = vm.runInNewContext(`${server.slice(serverStart, serverEnd)}\nmuhasebeBorclari`, { kapanisSonrasiAy, acilisOncesiAy, hesaplaBorcOzeti, sayi: value => Number(value) || 0, Date: FixedDate })
   const db = { from: table => ({ select: () => ({ in: async () => ({ data: table === 'accounting_fees' ? [fee] : payments }) }) }) }
-  assert.equal((await serverCalc(db, [client])).get('1').kalanBorc, 400)
+  assert.equal((await serverCalc(db, [client])).get('1').kalanBorc, 300)
   console.log('Açılış ayı, aylık ve üç aylık beyanlar, ücret borcu ve bildirim hesapları doğrulandı.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -12,7 +12,7 @@ import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdis
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
-import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy, acilisOncesiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 
@@ -312,6 +312,7 @@ export default function OdemeTakip() {
     return kayitlar.length ? 'bekliyor' : 'yok'
   }
 
+  const yillikTahsilat = tumSatirlar.reduce((s, r) => s + r.toplamBorc, 0)
   const donemBorcToplam = tumSatirlar.reduce((s, r) => s + r.donemBorc, 0)
   const kalanToplam = tumSatirlar.reduce((s, r) => s + r.kalan, 0)
   const odenenToplam = tumSatirlar.reduce((s, r) => s + r.odenen, 0)

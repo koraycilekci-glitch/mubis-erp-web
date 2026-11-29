@@ -278,7 +278,7 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
   // Defter tasdik: yıl yıl yazılır — geçmiş yıllar, güncel yıl ve gelecek yıl
   // (ör. 2027 ücreti 2026 mesajında) kalan tutarlarıyla ayrı satır olur.
   for (const kayit of (ozet?.tasdikYillari || [])) {
-    if (kayit.kalan > 0) satirlar.push(`Defter Tasdik ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
+    if (kayit.kalan > 0) satirlar.push(`Dijital Dönüşüm Katkı Payı ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
   }
   // Geçmiş yılların kalanı: aylık borçlar ve elle girilen toplamlar (tasdik
   // kalemleri yıl satırlarında ayrıca yazıldığı için mükerrer olmasın diye hariç).
@@ -294,6 +294,10 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
     satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiAylikKalan)} TL${dokum}`)
   }
   satirlar.push(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
+  if ((ozet?.tasdikYillari || []).some(kayit => Number(kayit.yil) === 2027 && Number(kayit.kalan) > 0)) {
+    satirlar.push('2027 yılı dijital dönüşüm katkı payının 31.12.2026 tarihine kadar ödenmesi gerekmektedir.')
+    satirlar.push('e-Defter ve beratların süresinde gönderilmemesi durumunda ceza uygulanabilir. 2026 yılı tutarlarıyla, birinci sınıf mükellefler için iki ayrı ihlalin her birine 35.000 TL ceza uygulanması halinde toplam ceza 70.000 TL olabilir. Ceza, somut duruma ve geçerli mevzuata göre belirlenir.')
+  }
   satirlar.push('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')
   // Coklu banka: tum hesaplar satir satir yazilir; eski tek bankInfo da desteklenir
   const hesaplar = (Array.isArray(bankAccounts) && bankAccounts.length)

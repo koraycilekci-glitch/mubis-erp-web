@@ -386,12 +386,15 @@ export default function OdemeTakip() {
     const bedel = yilKaydi ? yilKaydi.borc
       : kalem === 'Onceki Donem' ? row.oncekiDonemToplam
       : kalem === 'Defter Tasdik' ? row.defterTasdik
+      : kalem === tasdikDonemi(2027) && yil === 2026 ? row.aralik2027Tarife
       : row.aylikTutarlar[kalem] || 0
     const tahsilat = yilKaydi ? Math.round(yilKaydi.odenen * 100)
       : mevcut.filter(tahsilEdildi).reduce((toplam, p) => toplam + Math.round(Number(p.tutar) * 100), 0)
     const varsayilanTutar = typeof kalem === 'number' && row.ayKalemleri.some(kayit => kayit.ay === kalem)
       ? row.ayKalemleri.find(kayit => kayit.ay === kalem).kalan
-      : Math.max(0, Math.round(bedel * 100) - tahsilat) / 100
+      : kalem === tasdikDonemi(2027) && yil === 2026 && row.aralik2027Tasdik.borc > 0
+        ? row.aralik2027Tasdik.kalan
+        : Math.max(0, Math.round(bedel * 100) - tahsilat) / 100
     setOdemeForm({
       tutar: varsayilanTutar > 0 ? formatTurkishInput(varsayilanTutar.toFixed(2)) : '',
       odeme_tipi: 'nakit',
@@ -421,7 +424,7 @@ export default function OdemeTakip() {
   const kalemBaslik = (kalem) => typeof kalem === 'number' ? `${AYLER[kalem - 1]} ${yil}`
     : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : normalizeDonem(kalem).replace('Onceki Donem', 'Önceki Dönem')
   const kalemEtiket = (kalem) => /^Onceki Donem(?: [1-9]\d{3})?$/.test(kalem) ? 'Önceki Dönem Borcu'
-    : kalem === 'Defter Tasdik' ? 'Defter Tasdik' : 'Aylık Ücret'
+    : String(kalem).startsWith('Defter Tasdik') ? 'Defter Tasdik' : 'Aylık Ücret'
 
   const saveOdeme = async (event) => {
     event.preventDefault()
@@ -1062,6 +1065,13 @@ export default function OdemeTakip() {
                           </button>}
                           {r.aylikTutarlar[m] > 0 && <div className="mt-0.5 whitespace-nowrap text-[10px] text-gray-400">{fmt(r.aylikTutarlar[m])}</div>}
                           {r.pesinTahsilatlar[mi] > 0 && <div className="mt-0.5 whitespace-nowrap text-[10px] text-green-300" title="Gelecek dönem için alınan ödeme">Peşin {fmt(r.pesinTahsilatlar[mi])}</div>}
+                          {yil === 2026 && m === 12 && r.aralik2027Tarife > 0 && (
+                            <button type="button" onClick={() => openOdemeModal(r, tasdikDonemi(2027))}
+                              title="2027 defter tasdik ücreti — Aralık 2026 tahsilatı"
+                              className="mt-1 block mx-auto rounded px-1 py-0.5 text-[10px] whitespace-nowrap text-yellow-300 hover:bg-blue-700/40">
+                              2027 Tasdik {fmt(r.aralik2027Tarife)}
+                            </button>
+                          )}
                         </td>
                       )
                     })}
@@ -1170,6 +1180,10 @@ export default function OdemeTakip() {
                   <div>
                     <span className="text-white">{kayit.yil} {kayit.manuel && <span className="text-xs text-gray-400">(elle girildi)</span>}</span>
                     <p className="text-xs text-gray-400">Borç ₺ {fmt(kayit.borc)} • Ödenen ₺ {fmt(kayit.odenen)}</p>
+                    {kayit.manuel && <p className="text-xs text-gray-400">Elle girilen toplam borç; tasdik ayrıntısı belirtilmemiş.</p>}
+                    {kayit.tasdikKalemleri?.map(tasdik => (
+                      <p key={tasdik.donem} className="text-xs text-yellow-300">{tasdik.donem}: kalan ₺ {fmt(tasdik.kalan)}</p>
+                    ))}
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>

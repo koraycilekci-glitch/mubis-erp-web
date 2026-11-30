@@ -3,7 +3,7 @@ title MUBiS GIB Yardimci - EXE Olusturucu
 cd /d "%~dp0"
 
 rem Surum numarasi: index.js icindeki /ping "version" degeriyle ayni tutulmali
-set SURUM=2.8.347
+set SURUM=2.8.350
 
 echo ============================================
 echo  MUBiS GIB Yardimci - EXE olusturuluyor
@@ -59,6 +59,7 @@ if exist "dist\luca-kisayol.ico" (echo   luca-kisayol.ico hazir - exe icine gomu
 
 echo [2e/6] MUBiS ERP logosu (fatura PDF alt bandi) hazirlaniyor...
 set "MUBIS_LOGO_KAYNAK=%~dp0..\public\logo-text.png"
+if not exist "%MUBIS_LOGO_KAYNAK%" set "MUBIS_LOGO_KAYNAK=%~dp0mubis-logo.png"
 if exist "%MUBIS_LOGO_KAYNAK%" copy /y "%MUBIS_LOGO_KAYNAK%" "%~dp0mubis-logo.png" >nul
 if exist "%MUBIS_LOGO_KAYNAK%" copy /y "%MUBIS_LOGO_KAYNAK%" "dist\mubis-logo.png" >nul
 if exist "dist\mubis-logo.png" (echo   mubis-logo.png hazir - exe icine gomulecek) else (echo   UYARI: mubis-logo.png bulunamadi, fatura PDF alt bandi logosuz olur)

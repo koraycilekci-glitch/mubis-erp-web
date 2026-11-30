@@ -502,7 +502,8 @@ export default function OdemeTakip() {
       fee: row?.fee,
       ozet,
       bankInfo,
-      linkUrl: ''
+      linkUrl: '',
+      imza: false
     })
     setLinkMessage(`${mesaj}\nKredi Kartı ile ödeme yapmak için linke tıklayın:`)
     setShowLinkModal(true)

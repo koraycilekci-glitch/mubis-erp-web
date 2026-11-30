@@ -150,7 +150,7 @@ export async function buildDebtPayload(clientId, { settings = null, bankInfo = n
     }
 
     const linkUrl = await createClientPaymentLink(client, ozet)
-    const message = `${buildDebtText(client, ozet, fee, effBank, linkUrl, effHesaplar)}\n\nSaygılarımızla,\nSmmm Aziz Koray Çilekci\nMUBİS ERP`
+    const message = buildDebtText(client, ozet, fee, effBank, linkUrl, effHesaplar)
 
     const waNumbers = []
     if (client?.phone) waNumbers.push(client.phone)
@@ -230,7 +230,7 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
       
       if (waNumbers.length === 0) throw new Error('Telefon numarasi yok')
       
-      const message = `${buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)}\n\nSaygılarımızla,\nSmmm Aziz Koray Çilekci\nMUBİS ERP`
+      const message = buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)
 
       const waChannel = getWhatsAppChannel(effSettings)
       let gonderilen = 0
@@ -275,7 +275,7 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
       
       if (emailList.length === 0) throw new Error('E-posta adresi yok')
       
-      const html = `${buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)}\n\nSaygılarımızla,\nSmmm Aziz Koray Çilekci\nMUBİS ERP`
+      const html = buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)
       
       for (const to of emailList) {
         try {

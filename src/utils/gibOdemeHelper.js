@@ -93,6 +93,7 @@ export async function lucaProxyDurumu() {
 }
 
 import { supabase } from '../lib/supabase'
+import { faturaDosyasiniDogrula } from './faturaDosyaDogrulama'
 
 // Musterinin MUBiS'te kayitli kurum erisim bilgilerini getirir.
 // Yardimci program giris gerektiren islerde bunlari kullanir;
@@ -921,19 +922,49 @@ export async function gibDosyalariListele(kaynak = 'otomatik') {
 }
 
 // Belirtilen belgeyi Blob olarak getirir (once sunucu, sonra yerel yedek)
-export async function gibDosyaGetir(ad, kaynak = 'otomatik') {
-  if (kaynak !== 'yerel') {
+async function belgeGetirVeDogrula(url, ayarlar, ad, beklenen) {
+  let sonHata
+  for (let deneme = 1; deneme <= 3; deneme++) {
     try {
-      const rs = await yardimciFetch(`${sunucuProxyTaban()}/dosya?ad=${encodeURIComponent(ad)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(120000) })
-      if (rs.ok) return await rs.blob()
-      if (kaynak === 'sunucu') throw new Error(`HTTP ${rs.status}`)
-    } catch (err) {
-      if (kaynak === 'sunucu') throw new Error(`Belge sunucudan okunamadı: ${err?.message || err}`)
+      const r = await yardimciFetch(url, ayarlar)
+      if (!r.ok) {
+        const hata = new Error(`Belge okunamadı (HTTP ${r.status})`)
+        hata.tekrarDenenebilir = r.status === 408 || r.status === 429 || r.status >= 500
+        throw hata
+      }
+      const veri = await r.arrayBuffer()
+      try {
+        await faturaDosyasiniDogrula(veri, { ad, ...beklenen })
+      } catch (e) {
+        e.dosyaDogrulamaHatasi = true
+        throw e
+      }
+      return new Blob([veri], { type: r.headers.get('content-type') || 'application/octet-stream' })
+    } catch (e) {
+      sonHata = e
+      if (deneme === 3 || e.tekrarDenenebilir === false) break
+      await new Promise(resolve => setTimeout(resolve, deneme * 500))
     }
   }
-  const r = await yardimciFetch(`http://127.0.0.1:8765/dosya?ad=${encodeURIComponent(ad)}`, { headers: kaynak === 'yerel' ? {} : yardimciBasliklar(), signal: AbortSignal.timeout(60000) })
-  if (!r.ok) throw new Error('Belge yardimci programdan okunamadi')
-  return r.blob()
+  throw sonHata
+}
+export async function gibDosyaGetir(ad, kaynak = 'otomatik', beklenen = {}) {
+  if (kaynak !== 'yerel') {
+    try {
+      return await belgeGetirVeDogrula(`${sunucuProxyTaban()}/dosya?ad=${encodeURIComponent(ad)}`, {
+        headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(120000)
+      }, ad, beklenen)
+    } catch (err) {
+      if (kaynak === 'sunucu' || err.dosyaDogrulamaHatasi) throw new Error(`Belge sunucudan okunamadı: ${err?.message || err}`)
+    }
+  }
+  try {
+    return await belgeGetirVeDogrula(`http://127.0.0.1:8765/dosya?ad=${encodeURIComponent(ad)}`, {
+      headers: kaynak === 'yerel' ? {} : yardimciBasliklar(), signal: AbortSignal.timeout(60000)
+    }, ad, beklenen)
+  } catch (err) {
+    throw new Error(`Belge yardimci programdan okunamadı: ${err?.message || err}`)
+  }
 }
 
 function sunucuZorunluBasliklar(ek = {}) {

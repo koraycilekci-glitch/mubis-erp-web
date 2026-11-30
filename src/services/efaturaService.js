@@ -730,7 +730,7 @@ async function uttsExcelDosyalariniYukle({ client, yil, ay, dosyalar, kaynak, il
     const dosyaVerileri = []
     const tumAnahtarlar = new Set()
     for (const dosya of dosyalar) {
-      const blob = await gibDosyaGetir(dosya.ad, kaynak)
+      const blob = await gibDosyaGetir(dosya.ad, kaynak, dosya)
       const satirlar = await uttsOtomatikSatirlariniOku(await blob.arrayBuffer())
       for (const satir of satirlar) {
         const donem = String(yil || '') + (ay ? '-' + String(ay).padStart(2, '0') : '')
@@ -895,7 +895,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
     const mevcut = new Map((await gibDosyalariListele(etkilenenKaynak)).map(d => [d.ad, d]))
     for (const beklenen of beklenenDosyalar) {
       const dosya = mevcut.get(beklenen.ad)
-      if (!dosya || dosyaImzasi(dosya) !== dosyaImzasi(beklenen)) {
+      if (!dosya || dosyaImzasi(dosya) !== dosyaImzasi(beklenen) || (beklenen.sha256 && dosya.sha256 && beklenen.sha256 !== dosya.sha256)) {
         return { ok: false, sayi: 0, manifestGecersiz: true, not: 'VPS’teki indirme dosyası eksik veya değişmiş. Sorguyu değil, indirmeyi yeniden çalıştırın.' }
       }
       yeniDosyalar.push(dosya)
@@ -991,7 +991,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
       const ad = d.ad
       const ext = /\.html?$/i.test(ad) ? 'html' : (/\.xlsx?$/i.test(ad) ? 'xlsx' : (/\.xml$/i.test(ad) ? 'xml' : 'pdf'))
       kayit.tur = ext
-      const blob = await gibDosyaGetir(ad, etkilenenKaynak)
+      const blob = await gibDosyaGetir(ad, etkilenenKaynak, d)
       if (!blob?.size || (beklenenDosyalar && blob.size !== Number(d.boyut))) throw new Error('VPS dosya boyutu doğrulanamadı.')
       const temel = ad.replace(/\.(pdf|xml|xlsx|xls|html?)$/i, '')
 
@@ -1350,7 +1350,7 @@ export async function edefterTopluKopyala({ client, yil, ay, yon = 'alis', dosya
       if (typeof dosya === 'string' || !dosya?.url || !kalan.includes(dosya.ad)) continue
       try {
         const url = await getViewUrl(dosya.url)
-        if (url) urlDosyalari.push({ ad: dosya.ad, url })
+        if (url) urlDosyalari.push({ ad: dosya.ad, url, boyut: dosya.boyut })
       } catch {
         hata = hata || 'Belge için güvenli erişim bağlantısı oluşturulamadı.'
       }
@@ -1423,7 +1423,7 @@ export async function klasordekiFaturalariAktar({ client, yil, onDurum }) {
       // Dosya adindaki uuid (Luca "<uuid>#<vkn>.xml" / "<uuid>_f.html" yapisindan)
       const temelUuid = uuidAdlandan(temel)
       const ext = /\.html?$/i.test(ad) ? 'html' : (/\.xlsx?$/i.test(ad) ? 'xlsx' : (/\.xml$/i.test(ad) ? 'xml' : 'pdf'))
-      const blob = await gibDosyaGetir(ad)
+      const blob = await gibDosyaGetir(ad, 'otomatik', d)
 
       if (ext === 'html') {
         // Resmi e-Belge HTML'i: ayni uuid'li kayita html_url yaz

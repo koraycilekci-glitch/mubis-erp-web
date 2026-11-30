@@ -1246,6 +1246,39 @@ if (hatalar.length) ozet.push('Hatalar: ' + hatalar.join(' | '))
         </section>
       )}
 
+      {/* Mutabakat ozeti */}
+      {aktarimKayitlari.length > 0 && (
+        <div className="bg-blue-950/30 rounded-2xl border border-blue-800/30 mb-4 p-4">
+          <h3 className="text-sm font-semibold text-white mb-3">Mutabakat Özeti</h3>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-blue-900/30 rounded-xl p-3 text-center">
+              <p className="text-xs text-gray-400">Toplam Belge</p>
+              <p className="text-lg font-bold text-white">{aktarimKayitlari.length}</p>
+            </div>
+            <div className="bg-green-500/10 rounded-xl p-3 text-center border border-green-500/20">
+              <p className="text-xs text-gray-400">Luca'ya Kaydedilen</p>
+              <p className="text-lg font-bold text-green-400">{aktarimKayitlari.filter(k => k.luca).length}</p>
+            </div>
+            <div className="bg-blue-500/10 rounded-xl p-3 text-center border border-blue-500/20">
+              <p className="text-xs text-gray-400">MUBİS'e Aktarılan</p>
+              <p className="text-lg font-bold text-blue-400">{aktarimKayitlari.filter(k => k.mubis).length}</p>
+            </div>
+            <div className="bg-red-500/10 rounded-xl p-3 text-center border border-red-500/20">
+              <p className="text-xs text-gray-400">Hatalı / Eksik</p>
+              <p className="text-lg font-bold text-red-400">{aktarimKayitlari.filter(k => !k.mubis || k.hata).length}</p>
+            </div>
+          </div>
+          {aktarimKayitlari.filter(k => k.hata).length > 0 && (
+            <div className="mt-3 bg-red-500/10 border border-red-500/30 rounded-lg p-3">
+              <p className="text-xs text-red-300 font-semibold mb-1">Hatalı Kayıtlar:</p>
+              {aktarimKayitlari.filter(k => k.hata).map((k, i) => (
+                <p key={i} className="text-xs text-red-300">• {k.ad}: {k.hata}</p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {aktarimKayitlari.length > 0 && (
         <div className="bg-blue-950/30 rounded-2xl border border-blue-800/30 mb-6 overflow-hidden">
           <div className="flex items-center justify-between px-6 py-4 border-b border-blue-800/30">

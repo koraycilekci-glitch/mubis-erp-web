@@ -256,9 +256,10 @@ export async function updatePayment(id, updates = {}) {
 // Odeme linki aciklamasi ve toplu borc bildirimi icin ortak detayli mesaj
 const AY_ADLARI = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
-export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, bankAccounts = null, linkUrl = '' }) {
+export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, bankAccounts = null, linkUrl = '', imza = true }) {
   const fmtTL = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })
   const yil = ozet.yil ?? new Date().getFullYear()
+  const sonrakiYil = yil + 1
   const aylikKalan = Number(ozet?.aylikKalan) || 0
   const oncekiKalan = Number(ozet?.oncekiKalan) || 0
   const kalanBorc = Number(ozet?.kalanBorc) || 0
@@ -275,11 +276,6 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
     const ayListesi = odenmeyenAylar.map(m => AY_ADLARI[m - 1]).join(', ')
     satirlar.push(`${yil} Yılı Muhasebe Ücreti (Ödenmeyen Aylar: ${ayListesi}): ${fmtTL(aylikKalan)} TL`)
   }
-  // Defter tasdik: yıl yıl yazılır — geçmiş yıllar, güncel yıl ve gelecek yıl
-  // (ör. 2027 ücreti 2026 mesajında) kalan tutarlarıyla ayrı satır olur.
-  for (const kayit of (ozet?.tasdikYillari || [])) {
-    if (kayit.kalan > 0) satirlar.push(`Dijital Dönüşüm Katkı Payı ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
-  }
   // Geçmiş yılların kalanı: aylık borçlar ve elle girilen toplamlar (tasdik
   // kalemleri yıl satırlarında ayrıca yazıldığı için mükerrer olmasın diye hariç).
   const gecmisTasdikKalan = (ozet?.gecmisYillar || []).reduce((toplam, kayit) =>
@@ -293,10 +289,18 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
     const dokum = gecmisYillar.length ? ` (${gecmisYillar.map(kayit => `${kayit.yil}: ${fmtTL(kayit.kalan)} TL`).join(', ')})` : ''
     satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiAylikKalan)} TL${dokum}`)
   }
+  // Defter tasdik: yıl yıl yazılır — geçmiş yıllar, güncel yıl ve gelecek yıl
+  // (ör. 2027 ücreti 2026 mesajında) kalan tutarlarıyla ayrı satır olur.
+  for (const kayit of (ozet?.tasdikYillari || [])) {
+    if (kayit.kalan > 0) satirlar.push(`Dijital Dönüşüm Katkı Payı ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
+  }
   satirlar.push(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
-  if ((ozet?.tasdikYillari || []).some(kayit => Number(kayit.yil) === 2027 && Number(kayit.kalan) > 0)) {
-    satirlar.push('2027 yılı dijital dönüşüm katkı payının 31.12.2026 tarihine kadar ödenmesi gerekmektedir.')
-    satirlar.push('e-Defter ve beratların süresinde gönderilmemesi durumunda ceza uygulanabilir. 2026 yılı tutarlarıyla, birinci sınıf mükellefler için iki ayrı ihlalin her birine 35.000 TL ceza uygulanması halinde toplam ceza 70.000 TL olabilir. Ceza, somut duruma ve geçerli mevzuata göre belirlenir.')
+  // Sonraki yılın aylık ücreti (tarife girildiyse) toplam borçtan sonra duyurulur.
+  const sonrakiYilUcret = Number(ozet?.sonrakiYilAylikUcret) || 0
+  if (sonrakiYilUcret > 0) satirlar.push(`${sonrakiYil} yılı muhasebe ücretiniz aylık ${fmtTL(sonrakiYilUcret)} TL'dir.`)
+  if ((ozet?.tasdikYillari || []).some(kayit => Number(kayit.yil) === sonrakiYil && Number(kayit.kalan) > 0)) {
+    satirlar.push(`${sonrakiYil} yılı dijital dönüşüm katkı payının ve geçmiş dönem borçlarının 31.12.${yil} tarihine kadar ödenmesi gerekmektedir.`)
+    satirlar.push('Ödeme yapılmaması durumunda doğacak cezalardan mali müşavir sorumlu değildir.')
   }
   satirlar.push('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')
   // Coklu banka: tum hesaplar satir satir yazilir; eski tek bankInfo da desteklenir
@@ -310,6 +314,13 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
   if (linkUrl) {
     satirlar.push('Kredi Kartı ile ödeme yapmak için linke tıklayın:')
     satirlar.push(linkUrl)
+  }
+  if (imza) {
+    const imzaAdi = hesaplar[0]?.hesapSahibi || BANKA_BILGILERI.hesapSahibi
+    satirlar.push('')
+    satirlar.push('Saygılarımızla,')
+    satirlar.push(`Smmm ${imzaAdi}`)
+    satirlar.push('MUBİS ERP')
   }
   return satirlar.join('\n')
 }

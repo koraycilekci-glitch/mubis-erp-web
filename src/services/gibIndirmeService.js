@@ -109,7 +109,7 @@ export async function gibBelgeIndirVeYukle({
 
   // 5) Blob'u cek ve Storage'a yukle
   onDurum?.('yukleniyor')
-  const blob = await gibDosyaGetir(yeni.ad)
+  const blob = await gibDosyaGetir(yeni.ad, 'otomatik', yeni)
   const ext = /\.xlsx?$/i.test(yeni.ad) ? '.xlsx' : '.pdf'
   const file = new File([blob], yeni.ad || `belge${ext}`, { type: ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf' })
 
@@ -229,7 +229,7 @@ export async function etebligatlariGetirVeYukle({ clientId, client = null, kayna
   const bugun = new Date()
   const yuklenenler = []
   for (const f of yeniDosyalar) {
-    const blob = await gibDosyaGetir(f.ad)
+    const blob = await gibDosyaGetir(f.ad, 'otomatik', f)
     const file = new File([blob], f.ad, { type: 'application/pdf' })
     const r = await uploadClientDocument({
       client: musteri,

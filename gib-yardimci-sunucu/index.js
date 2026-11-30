@@ -21,6 +21,7 @@ const http = require('http')
 const https = require('https')
 const fs = require('fs')
 const path = require('path');
+const { arsiveGuvenliKopyala, indirVeDogrula, dosyaOzeti } = require('./dosya-guvenligi');
 const { loadDownloadProgress, recordStep, completedStep } = require('./download-progress');
 const { covered, latestSnapshot } = require('./query-coverage')
 const { guardedEval, guardedGoto } = require('./guarded-frame')
@@ -18555,7 +18556,7 @@ const ISLER = {
     try {
       const liste = (Array.isArray(p.files) ? p.files : [])
         .filter((f) => f && f.url && f.ad)
-        .map((f) => ({ ad: path.basename(String(f.ad)), url: String(f.url) }));
+        .map((f) => ({ ad: path.basename(String(f.ad)), url: String(f.url), boyut: Number(f.boyut) || 0 }));
       if (!liste.length) return { ok: false, error: "dosyalar bos" };
       const hedef = edefterHedefKlasor(p);
       if (!hedef) return { ok: false, error: "hedef klasor hesaplanamadi (edefterKok kapali mi?)" };
@@ -18565,10 +18566,16 @@ const ISLER = {
       const atlanan = [];
       for (const f of liste) {
         try {
-          const yanit = await fetch(f.url);
-          if (!yanit.ok) throw new Error("HTTP " + yanit.status);
-          const buf = Buffer.from(await yanit.arrayBuffer());
-          fs.writeFileSync(path.join(hedef, f.ad), buf);
+          const buf = await indirVeDogrula(f.url, { boyut: f.boyut });
+          const hedefYol = path.join(hedef, f.ad);
+          fs.mkdirSync(hedef, { recursive: true });
+          const gecici = hedefYol + "." + process.pid + ".tmp";
+          try {
+            fs.writeFileSync(gecici, buf, { flag: "wx" });
+            arsiveGuvenliKopyala(gecici, hedefYol);
+          } finally {
+            if (fs.existsSync(gecici)) fs.unlinkSync(gecici);
+          }
           bayt += buf.length;
           kopya++;
         } catch (e) {
@@ -22961,7 +22968,7 @@ function edtKopyaHedef(hedef, ad) {
 function edtKopyaYap(hedef, ad) {
   const hedefYol = edtKopyaHedef(hedef, ad);
   fs.mkdirSync(path.dirname(hedefYol), { recursive: true });
-  fs.copyFileSync(path.join(indirmeKlasoru, path.basename(ad)), hedefYol);
+  arsiveGuvenliKopyala(path.join(indirmeKlasoru, path.basename(ad)), hedefYol);
   return hedefYol;
 }
 function beyanTurKlasoru(tur) {
@@ -34739,7 +34746,8 @@ document.getElementById('gir').addEventListener('click', async () => {
     try {
       const dosyalar = fs.readdirSync(indirmeKlasoru).filter((f) => /\.(pdf|xlsx|xls|xml|html?)$/i.test(f)).map((f) => {
         const st = fs.statSync(path.join(indirmeKlasoru, f));
-        return { ad: f, boyut: st.size, tarih: st.mtimeMs };
+        const ozet = dosyaOzeti(path.join(indirmeKlasoru, f));
+        return { ad: f, boyut: ozet.boyut, tarih: st.mtimeMs, sha256: ozet.sha256 };
       }).sort((a, b) => b.tarih - a.tarih);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, dosyalar }));
@@ -34766,6 +34774,7 @@ document.getElementById('gir').addEventListener('click', async () => {
       }
       res.writeHead(200, {
         "Content-Type": /\.xlsx?$/i.test(ad) ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf",
+        "Content-Length": fs.statSync(tamYol).size,
         "Access-Control-Allow-Origin": "*"
       });
       fs.createReadStream(tamYol).pipe(res);

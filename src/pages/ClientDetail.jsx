@@ -2533,17 +2533,14 @@ export default function ClientDetail() {
                           />
                           WA
                         </label>
-                        {(editData.phoneNumbers || []).length > 1 && (
-                          <button
-                            onClick={() => {
-                              const next = (editData.phoneNumbers || []).filter((_, i) => i !== idx)
-                              setEditData(prev => ({ ...prev, phoneNumbers: next }))
-                            }}
-                            className="p-1 text-gray-500 hover:text-red-400"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditData(prev => ({ ...prev, phoneNumbers: (prev.phoneNumbers || []).filter((_, i) => i !== idx) }))}
+                          aria-label={`${item.name || 'İletişim numarası'} sil`}
+                          className="flex items-center gap-1 text-xs text-red-400 hover:text-red-300 whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3 h-3" /> Sil
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -2595,17 +2592,14 @@ export default function ClientDetail() {
                           }}
                           className="flex-1 bg-blue-900/30 border border-blue-700/50 rounded-lg py-1 px-2 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-yellow-400"
                         />
-                        {(editData.emails || []).length > 1 && (
-                          <button
-                            onClick={() => {
-                              const next = (editData.emails || []).filter((_, i) => i !== idx)
-                              setEditData(prev => ({ ...prev, emails: next }))
-                            }}
-                            className="p-1 text-gray-500 hover:text-red-400"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditData(prev => ({ ...prev, emails: (prev.emails || []).filter((_, i) => i !== idx) }))}
+                          aria-label={`${item.email || 'E-posta adresi'} sil`}
+                          className="flex items-center gap-1 text-xs text-red-400 hover:text-red-300 whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3 h-3" /> Sil
+                        </button>
                       </div>
                     ))}
                   </div>

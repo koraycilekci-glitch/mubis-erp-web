@@ -5,6 +5,33 @@ import { useClients } from '../hooks/useClients'
 import { supabase } from '../lib/supabase'
 import { ArrowLeft, ListChecks, CheckCircle, XCircle } from 'lucide-react'
 
+const UC_AYLIK_DONEM_AYLARI = [2, 5, 8, 11]
+const HIZLI_BEYAN_SECENEKLERI = [
+  { id: 'kdv2', label: 'KDV2', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
+  { id: 'muhtasar', label: 'Muhtasar', options: [{ value: 'aylik', label: 'Aylık' }, { value: '3aylik', label: '3 Aylık' }, { value: 'yok', label: 'Yok' }] },
+  { id: 'sgk', label: 'SGK', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
+]
+
+export function beyanSatiriOlustur(period) {
+  const satir = {}
+  for (let month = 0; month < 12; month++) {
+    const active = period === 'aylik' || (period === '3aylik' && UC_AYLIK_DONEM_AYLARI.includes(month))
+    satir[month] = { period: active ? period : 'yok', active }
+  }
+  return satir
+}
+
+export function beyanTopluSecim(satir) {
+  const aylar = Array.from({ length: 12 }, (_, month) => satir?.[month])
+  if (aylar.every(data => data?.active && data.period === 'aylik')) return 'aylik'
+  if (aylar.every((data, month) => {
+    const ucAylikAy = UC_AYLIK_DONEM_AYLARI.includes(month)
+    return ucAylikAy ? data?.active && data.period === '3aylik' : data && !data.active && data.period === 'yok'
+  })) return '3aylik'
+  if (aylar.every(data => data && !data.active)) return 'yok'
+  return ''
+}
+
 export default function ClientBeyanProfile() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -70,16 +97,16 @@ export default function ClientBeyanProfile() {
     // Musteri turune gore varsayilan olarak ACIK olacak beyanlar
     let varsayilanAcik = []
     if (type === 'dernek') {
-      varsayilanAcik = ['kdv', 'kdv2', 'muhtasar', 'sgk']
+      varsayilanAcik = ['kdv', 'muhtasar']
     } else if (type === 'apartman_yonetimi') {
-      varsayilanAcik = ['sgk']
+      varsayilanAcik = []
     } else if (type === 'adi_ortaklik') {
-      varsayilanAcik = ['kdv', 'kdv2', 'muhtasar', 'sgk']
+      varsayilanAcik = ['kdv', 'muhtasar']
     } else if (isPartner) {
       varsayilanAcik = ['gelir_vergi', 'gecici_vergi']
     } else {
       // Standart sirket/gercek kisi
-      varsayilanAcik = ['kdv', 'kdv2', 'muhtasar', 'sgk', 'gecici_vergi']
+      varsayilanAcik = ['kdv', 'muhtasar', 'gecici_vergi']
       const taxType = clientData?.taxType || ''
       if (taxType === 'Kurumlar Vergisi' || type === 'company') {
         varsayilanAcik.push('kurumlar_vergi')
@@ -128,6 +155,10 @@ export default function ClientBeyanProfile() {
             profile[beyan.id][month] = { period: period, active: true }
           }
         }
+      } else if (beyan.id === 'muhtasar') {
+        profile[beyan.id] = beyanSatiriOlustur(varsayilanAcikMi ? '3aylik' : 'yok')
+      } else if (beyan.id === 'kdv2' || beyan.id === 'sgk') {
+        profile[beyan.id] = beyanSatiriOlustur(varsayilanAcikMi ? 'aylik' : 'yok')
       } else {
         for (let month = 0; month < 12; month++) {
           profile[beyan.id][month] = { period: 'aylik', active: varsayilanAcikMi }
@@ -207,6 +238,10 @@ export default function ClientBeyanProfile() {
       }
       return newProfile
     })
+  }
+
+  const handleBulkPeriodChange = (beyanId, period) => {
+    setBeyanProfile(prev => ({ ...prev, [beyanId]: beyanSatiriOlustur(period) }))
   }
 
   // ✅ Periyot değiştirme fonksiyonu
@@ -449,6 +484,30 @@ export default function ClientBeyanProfile() {
               })}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div className="mt-6 rounded-2xl border border-blue-700/30 bg-blue-800/20 p-5">
+        <h2 className="text-lg font-semibold text-white">Hızlı Beyan Ayarları</h2>
+        <p className="mt-1 text-sm text-gray-400">Seçim ilgili satırın tüm aylarına uygulanır. Kalıcı olması için Profili Kaydet düğmesini kullanın.</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          {HIZLI_BEYAN_SECENEKLERI.map(secenek => {
+            const deger = beyanTopluSecim(beyanProfile[secenek.id])
+            return (
+              <label key={secenek.id} className="flex flex-col gap-2 text-sm font-medium text-gray-300">
+                {secenek.label}
+                <select
+                  aria-label={`${secenek.label} toplu seçim`}
+                  value={deger}
+                  onChange={(event) => handleBulkPeriodChange(secenek.id, event.target.value)}
+                  className="rounded-lg border border-blue-600/50 bg-blue-950/70 px-3 py-2 text-white focus:border-yellow-400 focus:outline-none"
+                >
+                  {deger === '' && <option value="" disabled>Karışık</option>}
+                  {secenek.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+            )
+          })}
         </div>
       </div>
 

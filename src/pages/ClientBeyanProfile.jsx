@@ -332,10 +332,10 @@ export default function ClientBeyanProfile() {
       } else {
         // Client state'ini de guncelle ki yeniden yuklemede kaybolmasin
         setClient(prev => prev ? { ...prev, beyanProfile: cleanProfile, beyan_profile: cleanProfile, lucaBilgileri: guncelLucaBilgileri, luca_bilgileri: guncelLucaBilgileri } : prev)
-        // Cache'i yenile ve navigate et
+        // Cache'i yenile ve musteri detay sayfasina don
         await refreshClients()
         alert('Beyan profili basariyla kaydedildi!')
-        navigate('/admin')
+        navigate(`/admin/client/${id}`)
       }
     } catch (err) {
       setSaving(false)

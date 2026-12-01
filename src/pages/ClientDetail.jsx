@@ -27,6 +27,10 @@ import { formatTurkishInput, parseTurkishNumber, parseMoneyInput, formatMoney, h
 import { formatDateTR } from '../utils/dateUtils'
 import { normalizeClientDate, normalizeRentalDates } from '../utils/clientForm'
 import { aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import {
+  musteriSinifiYil, sinifYiliniAyarla, edefterAktifYil, edefterPeriyotYil,
+  edefterYiliniAyarla, yilSecenekleri
+} from '../utils/musteriYilBilgileri'
 import { supabase } from '../lib/supabase'
 import KiraTalepOnay from '../components/KiraTalepOnay'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
@@ -58,6 +62,9 @@ export default function ClientDetail() {
   const [isEditing, setIsEditing] = useState(false)
   const [activeTab, setActiveTab] = useState('info')
   const [editData, setEditData] = useState({})
+  // Musteri sinifi ve e-Defter durumu yil bazinda tutulur.
+  const [sinifYili, setSinifYili] = useState(String(new Date().getFullYear()))
+  const [edefterYili, setEdefterYili] = useState(String(new Date().getFullYear()))
   // e-Devlet islemleri (e-Tebligat getir / SGK prim ode)
   const [edevletIslem, setEdevletIslem] = useState(null) // 'etebligat' | 'sgk' | null
   const [edevletDurum, setEdevletDurum] = useState('')
@@ -736,7 +743,7 @@ export default function ClientDetail() {
       'dvsUsername','dvsPassword','sgkUser','sgkIsyeriKodu','sgkSistemSifre','sgkIsyeriSifre',
       'earsivUser','earsivPass','edevletUser','edevletPass','ticaretSicilNo','beyanProfile',
       'status','username','password','tempPassword','officials','banks','services','documents',
-      'phoneNumbers','emails'
+      'phoneNumbers','emails','lucaBilgileri'
     ]
     const cleanData = {}
     allowedFields.forEach(key => {
@@ -1168,10 +1175,53 @@ export default function ClientDetail() {
     setShowNaceDropdown(false)
   }
 
-  // E-hizmet toggle
+  // E-hizmet toggle (e-Defter yil bazinda)
+  const eServiceAktif = (key) =>
+    key === 'edefter' ? edefterAktifYil(client, edefterYili) : !!client?.[key]
+
   const toggleEService = async (key) => {
+    if (!client) return
+    if (key === 'edefter') {
+      const yil = String(edefterYili)
+      const yeniAktif = !edefterAktifYil(client, yil)
+      const lucaBilgileri = edefterYiliniAyarla(client, yil, yeniAktif, edefterPeriyotYil(client, yil))
+      const yama = { ...client, lucaBilgileri }
+      if (yil === String(new Date().getFullYear())) yama.edefter = yeniAktif
+      await saveClient(yama)
+      return
+    }
     const updated = { ...client, [key]: !client[key] }
     await saveClient(updated)
+  }
+
+  const edefterPeriyotDegistir = async (periyot) => {
+    if (!client) return
+    const yil = String(edefterYili)
+    const lucaBilgileri = edefterYiliniAyarla(client, yil, edefterAktifYil(client, yil), periyot)
+    const yama = { ...client, lucaBilgileri }
+    if (yil === String(new Date().getFullYear())) yama.edefterPeriod = periyot
+    await saveClient(yama)
+  }
+
+  // Musteri sinifi yil bazli secim
+  const sinifYiliDegistir = (yeniYil) => {
+    setSinifYili(yeniYil)
+    if (!client) return
+    setEditData(prev => ({ ...prev, musteriSinifi: musteriSinifiYil(client, yeniYil) }))
+  }
+
+  const sinifSecildi = (deger) => {
+    if (!client) return
+    const yil = String(sinifYili)
+    setEditData(prev => {
+      const kaynak = { ...client, lucaBilgileri: prev.lucaBilgileri || client.lucaBilgileri }
+      const lucaBilgileri = sinifYiliniAyarla(kaynak, yil, deger)
+      return {
+        ...prev,
+        lucaBilgileri,
+        musteriSinifi: yil === String(new Date().getFullYear()) ? deger : prev.musteriSinifi
+      }
+    })
   }
 
   // E-imza bayraklari (efatura/earsiv/esmm icin) — app_settings'te JSON
@@ -1854,7 +1904,7 @@ export default function ClientDetail() {
                 <button onClick={() => { setIsEditing(false); setEditData(client) }} className="bg-red-500/20 border border-red-500/40 text-red-400 px-4 py-2.5 rounded-xl text-sm font-medium hover:bg-red-500/30 transition-all flex items-center gap-2"><X className="w-4 h-4" /><span>Iptal</span></button>
               </>
             ) : (
-              <button onClick={() => setIsEditing(true)} className="bg-gradient-to-r from-yellow-400 to-yellow-500 text-blue-950 px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-yellow-900/30 hover:brightness-110 transition-all flex items-center gap-2">
+              <button onClick={() => { setEditData({ ...client, musteriSinifi: musteriSinifiYil(client, sinifYili) }); setIsEditing(true) }} className="bg-gradient-to-r from-yellow-400 to-yellow-500 text-blue-950 px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-yellow-900/30 hover:brightness-110 transition-all flex items-center gap-2">
                 <Edit3 className="w-4 h-4" /><span>Duzenle</span>
               </button>
             )}
@@ -2057,22 +2107,30 @@ export default function ClientDetail() {
                   </div>
                   <InfoRow label="Vergi Dairesi" value={client.taxOffice} editKey="taxOffice" isEditing={isEditing} editData={editData} setEditData={setEditData} />
                   <InfoRow label="Sehir" value={client.city} editKey="city" isEditing={isEditing} editData={editData} setEditData={setEditData} />
-                  {/* Musteri Sinifi - Dropdown (sirket + adi ortaklik) */}
-                  <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                    <span className="text-gray-400 text-sm">Musteri Sinifi</span>
-                    {isEditing ? (
-                      <select value={editData.musteriSinifi || ''} onChange={(e) => setEditData({...editData, musteriSinifi: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
-                        <option value="">Seciniz</option>
-                        <option value="1. Sinif">1. Sinif (Bilanco)</option>
-                        <option value="2. Sinif">2. Sinif (Isletme)</option>
-                        <option value="Serbest Meslek">Serbest Meslek</option>
-                        <option value="Basit Usul">Basit Usul</option>
-                        <option value="Dernek">Dernek</option>
-                        <option value="Apartman Yonetimi">Apartman Yonetimi</option>
-                      </select>
-                    ) : (
-                      <span className="text-white text-sm font-medium">{client.musteriSinifi || '-'}</span>
-                    )}
+                  {/* Musteri Sinifi - Yil bazli (sirket + adi ortaklik) */}
+                  <div className="p-3 bg-blue-900/20 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-gray-400 text-sm">Musteri Sinifi</span>
+                      <div className="flex items-center gap-1.5">
+                        <select value={sinifYili} onChange={(e) => sinifYiliDegistir(e.target.value)} title="Sinifin gecerli oldugu yil" className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-2 py-1 text-white text-xs focus:outline-none focus:border-yellow-400">
+                          {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
+                        </select>
+                        {isEditing ? (
+                          <select value={editData.musteriSinifi || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                            <option value="">Seciniz</option>
+                            <option value="1. Sinif">1. Sinif (Bilanco)</option>
+                            <option value="2. Sinif">2. Sinif (Isletme)</option>
+                            <option value="Serbest Meslek">Serbest Meslek</option>
+                            <option value="Basit Usul">Basit Usul</option>
+                            <option value="Dernek">Dernek</option>
+                            <option value="Apartman Yonetimi">Apartman Yonetimi</option>
+                          </select>
+                        ) : (
+                          <span className="text-white text-sm font-medium">{musteriSinifiYil(client, sinifYili) || '-'}</span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-gray-500">{sinifYili} yili icin sinif. Yil secerek diger yillari ayarlayabilirsiniz.</p>
                   </div>
                   <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                     <span className="text-gray-400 text-sm">Musteri Turu</span>
@@ -2097,22 +2155,30 @@ export default function ClientDetail() {
                   <InfoRow label="Vergi No" value={client.taxNo} editKey="taxNo" isEditing={isEditing} editData={editData} setEditData={setEditData} />
                   <InfoRow label="Vergi Dairesi" value={client.taxOffice || client.tax_office} editKey="taxOffice" isEditing={isEditing} editData={editData} setEditData={setEditData} />
                   <InfoRow label="Sehir" value={client.city} editKey="city" isEditing={isEditing} editData={editData} setEditData={setEditData} />
-                  {/* Musteri Sinifi - Dropdown */}
-                  <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                    <span className="text-gray-400 text-sm">Musteri Sinifi</span>
-                    {isEditing ? (
-                      <select value={editData.musteriSinifi || ''} onChange={(e) => setEditData({...editData, musteriSinifi: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
-                        <option value="">Seciniz</option>
-                        <option value="1. Sinif">1. Sinif (Bilanco)</option>
-                        <option value="2. Sinif">2. Sinif (Isletme)</option>
-                        <option value="Serbest Meslek">Serbest Meslek</option>
-                        <option value="Basit Usul">Basit Usul</option>
-                        <option value="Dernek">Dernek</option>
-                        <option value="Apartman Yonetimi">Apartman Yonetimi</option>
-                      </select>
-                    ) : (
-                      <span className="text-white text-sm font-medium">{client.musteriSinifi || '-'}</span>
-                    )}
+                  {/* Musteri Sinifi - Yil bazli */}
+                  <div className="p-3 bg-blue-900/20 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-gray-400 text-sm">Musteri Sinifi</span>
+                      <div className="flex items-center gap-1.5">
+                        <select value={sinifYili} onChange={(e) => sinifYiliDegistir(e.target.value)} title="Sinifin gecerli oldugu yil" className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-2 py-1 text-white text-xs focus:outline-none focus:border-yellow-400">
+                          {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
+                        </select>
+                        {isEditing ? (
+                          <select value={editData.musteriSinifi || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                            <option value="">Seciniz</option>
+                            <option value="1. Sinif">1. Sinif (Bilanco)</option>
+                            <option value="2. Sinif">2. Sinif (Isletme)</option>
+                            <option value="Serbest Meslek">Serbest Meslek</option>
+                            <option value="Basit Usul">Basit Usul</option>
+                            <option value="Dernek">Dernek</option>
+                            <option value="Apartman Yonetimi">Apartman Yonetimi</option>
+                          </select>
+                        ) : (
+                          <span className="text-white text-sm font-medium">{musteriSinifiYil(client, sinifYili) || '-'}</span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-gray-500">{sinifYili} yili icin sinif. Yil secerek diger yillari ayarlayabilirsiniz.</p>
                   </div>
                   {/* Musteri Turu - Dropdown */}
                   <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
@@ -3055,7 +3121,7 @@ export default function ClientDetail() {
       {activeTab === 'services' && (
         <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
           <h3 className="text-lg font-semibold text-white mb-4">Elektronik Hizmetler</h3>
-          <p className="text-gray-500 text-xs mb-4">Tikla: Aktif/Pasif degistir</p>
+          <p className="text-gray-500 text-xs mb-4">Tikla: Aktif/Pasif degistir. e-Defter yil bazinda tutulur (asagidan yil secin).</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
               { key: 'efatura', label: 'e-Fatura' },
@@ -3063,11 +3129,11 @@ export default function ClientDetail() {
               { key: 'esmm', label: 'e-SMM' },
               { key: 'edefter', label: 'e-Defter' },
             ].map((item) => (
-              <div key={item.key} className={`p-4 rounded-xl border transition-all ${client[item.key] ? 'bg-green-500/10 border-green-500/30' : 'bg-blue-900/20 border-blue-700/20'}`}>
-                <button onClick={() => toggleEService(item.key)} className={`w-full flex items-center justify-between cursor-pointer ${client[item.key] ? 'hover:bg-green-500/10' : 'hover:bg-blue-800/30'} -m-1 p-1 rounded-lg`}>
-                  <span className="text-white text-sm font-medium">{item.label}</span>
-                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${client[item.key] ? 'bg-green-500/20 text-green-400' : 'bg-gray-500/20 text-gray-500'}`}>
-                    {client[item.key] ? 'Aktif' : 'Pasif'}
+              <div key={item.key} className={`p-4 rounded-xl border transition-all ${eServiceAktif(item.key) ? 'bg-green-500/10 border-green-500/30' : 'bg-blue-900/20 border-blue-700/20'}`}>
+                <button onClick={() => toggleEService(item.key)} className={`w-full flex items-center justify-between cursor-pointer ${eServiceAktif(item.key) ? 'hover:bg-green-500/10' : 'hover:bg-blue-800/30'} -m-1 p-1 rounded-lg`}>
+                  <span className="text-white text-sm font-medium">{item.label}{item.key === 'edefter' ? <span className="text-gray-400 text-xs"> · {edefterYili}</span> : ''}</span>
+                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${eServiceAktif(item.key) ? 'bg-green-500/20 text-green-400' : 'bg-gray-500/20 text-gray-500'}`}>
+                    {eServiceAktif(item.key) ? 'Aktif' : 'Pasif'}
                   </span>
                 </button>
                 {item.key !== 'edefter' && client[item.key] !== undefined && (
@@ -3083,15 +3149,27 @@ export default function ClientDetail() {
               </div>
             ))}
           </div>
-          {client.edefter && (
-            <div className="mt-3 p-3 bg-blue-900/20 rounded-xl flex items-center justify-between">
-              <span className="text-gray-400 text-sm">e-Defter Periyodu</span>
-              <select value={client.edefterPeriod || 'aylik'} onChange={(e) => saveClient({...client, edefterPeriod: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm focus:outline-none focus:border-yellow-400">
-                <option value="aylik">Aylik</option>
-                <option value="3aylik">3 Aylik</option>
+          <div className="mt-3 p-3 bg-blue-900/20 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-gray-400 text-sm">e-Defter Yili</span>
+              <select value={edefterYili} onChange={(e) => setEdefterYili(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm focus:outline-none focus:border-yellow-400">
+                {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
               </select>
             </div>
-          )}
+            <p className={`text-[11px] ${edefterAktifYil(client, edefterYili) ? 'text-green-400' : 'text-gray-500'}`}>
+              {edefterYili} yilinda e-Defter {edefterAktifYil(client, edefterYili) ? 'AKTIF' : 'PASIF'}.
+              Ornek: 2026 e-Defter, 2027 defter beyan mukellefi olabilir.
+            </p>
+            {edefterAktifYil(client, edefterYili) && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-gray-400 text-sm">e-Defter Periyodu ({edefterYili})</span>
+                <select value={edefterPeriyotYil(client, edefterYili)} onChange={(e) => edefterPeriyotDegistir(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm focus:outline-none focus:border-yellow-400">
+                  <option value="aylik">Aylik</option>
+                  <option value="3aylik">3 Aylik</option>
+                </select>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase'
 import { gibYardimciIs } from '../utils/gibOdemeHelper'
+import { vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 
 // ------------------------------------------------------------
 // GiB e-Beyan REST API entegrasyonu (2.7.543)
@@ -106,10 +107,18 @@ export const DURUMLAR = {
 export async function musterileriGetir() {
   const { data, error } = await supabase
     .from('clients')
-    .select('id, name, company, vkn, tc, type, email, phone, tax_office')
+    .select('id, name, company, vkn, tc, type, company_type, email, phone, tax_office, tax_type, musteri_sinifi, luca_bilgileri')
     .order('name', { ascending: true })
   if (error) throw error
-  return (data || []).map(m => ({ ...m, ad: (m.company || m.name || '').trim(), kimlikNo: m.vkn || m.tc || '' }))
+  return (data || []).map(m => ({
+    ...m,
+    ad: (m.company || m.name || '').trim(),
+    kimlikNo: m.vkn || m.tc || '',
+    // Yil bazli sinif / mukellef turu icin (frontend ile ayni alan adlari)
+    taxType: m.tax_type,
+    musteriSinifi: m.musteri_sinifi,
+    lucaBilgileri: m.luca_bilgileri || {},
+  }))
     .filter(m => m.ad)
 }
 
@@ -137,7 +146,9 @@ export async function hazirKayitlariOlustur({ musteriler, yil, ay, turId, secili
   const hedefler = musteriler.filter(m => !secim || secim.has(m.id))
   if (!hedefler.length) return 0
   // 0032 GGECICI: sirket (kurumlar vergisi mukellefi) → kurum-gecici, digerleri → gelir-gecici
-  const turSec = m => (turId === 'gecici' ? (m.type === 'company' ? 'kurum-gecici' : 'gelir-gecici') : turId)
+  const turSec = m => (turId === 'gecici'
+    ? (vergiMukellefTuru(m, yil) === 'kurumlar' ? 'kurum-gecici' : 'gelir-gecici')
+    : turId)
   const satirlar = hedefler.map(m => ({
     client_id: m.id,
     beyanname_tur: turSec(m),

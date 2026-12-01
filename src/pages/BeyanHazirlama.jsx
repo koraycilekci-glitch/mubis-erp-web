@@ -13,6 +13,7 @@ import {
   defterbeyanOrtakGec, ozetNormalize, karOraniylaHesapla
 } from '../services/beyanHazirlamaService'
 import { getPartners } from '../services/clientService'
+import { musteriSinifiYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 import {
   FileSpreadsheet, HelpCircle, CheckCircle2, XCircle, Loader2,
   Search, RefreshCw, Lock, ArrowRight, Calculator, Send, LogOut
@@ -109,17 +110,18 @@ export default function BeyanHazirlama() {
       .filter(c => {
         // Adi ortaklik: hesap özeti ortaklik dosyasinda yapilir (isletme akisi)
         if (c.type === 'adi_ortaklik') return gelirTipi === 'isletme'
-        const s = sinifNormal(c.musteriSinifi)
+        // Sinif ve mukellef turu SECILEN YIL icin degerlendirilir (yil bazli).
+        const s = sinifNormal(musteriSinifiYil(c, yil))
+        const tur = vergiMukellefTuru(c, yil)
         // 2.7.575: Bilanço (1. Sinif, gerçek kişi) — şirketler Kurum geçici listesinde
-        if (gelirTipi === 'bilanco') return s === '1. sinif' && c.type !== 'company'
-        if (gelirTipi === 'kurum') return c.type === 'company' ||
-          String(c.taxType || '').toLocaleLowerCase('tr').includes('kurum')
-        return s === '2. sinif' || s.includes('serbest meslek')
+        if (gelirTipi === 'bilanco') return tur === 'gelir' && s === '1. sinif'
+        if (gelirTipi === 'kurum') return tur === 'kurumlar'
+        return tur === 'gelir' && (s === '2. sinif' || s.includes('serbest meslek'))
       })
       .sort((a, b) => String(a.name || a.company || '').localeCompare(
         String(b.name || b.company || ''), 'tr', { sensitivity: 'base' }
       ))
-  , [clients, gelirTipi])
+  , [clients, gelirTipi, yil])
 
   // Tur degisince secili musteri yeni listede yoksa temizlenir
   useEffect(() => {
@@ -130,7 +132,7 @@ export default function BeyanHazirlama() {
 
   // 2.7.555: Serbest meslek hesap planinda devreden/emtia ve kar orani yok —
   // yalnizca gelir ve gider; donem sonu emtia hesabi yapilmaz.
-  const serbestMeslek = secilen ? sinifNormal(secilen.musteriSinifi).includes('serbest meslek') : false
+  const serbestMeslek = secilen ? sinifNormal(musteriSinifiYil(secilen, yil)).includes('serbest meslek') : false
 
   // 2.7.575: Bilanço esaslı akış (1. Sinif gerçek kişi + Kurum) — kar oranı ve
   // dönem sonu emtia hesabi YOK; ticari kazanç hesap özetinin gelir tablosundan
@@ -158,8 +160,8 @@ export default function BeyanHazirlama() {
     const tt = String(secilen.taxType || '').toLocaleLowerCase('tr')
     if (tt.includes('kurum')) return 25
     if (tt.includes('gelir')) return 15
-    return secilen.type === 'company' ? 25 : 15
-  }, [secilen])
+    return vergiMukellefTuru(secilen, yil) === 'kurumlar' ? 25 : 15
+  }, [secilen, yil])
   const vergiTurAdi = vergiOrani === 25 ? 'Kurumlar Vergisi' : 'Gelir Vergisi'
   const odenecekVergi = hesap && hesap.netKar > 0 ? Math.round(hesap.netKar * vergiOrani) / 100 : 0
 

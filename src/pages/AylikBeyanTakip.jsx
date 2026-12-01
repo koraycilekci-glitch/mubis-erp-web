@@ -30,6 +30,7 @@ import { gibBelgeIndirVeYukle, beyanOnayOtomatikIndir, tahakkuklariGonder } from
 import { beyannameKayitlariGetir, donemKapsiyor } from '../services/beyannameService'
 import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari } from '../utils/beyanKapanis'
 import { sgkBeyanHesabiGetir, sgkBeyanTipleri, sgkTuruMu } from '../utils/sgkIsyerleri'
+import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 
 // 2.7.497: Beyanname Kontrol Listesi'nde GİB'de "onaylı" görünen (Gönderildi)
 // beyannameler aylık takipte de "Onaylandı" işaretlenir. GİB kaydındaki `tur`
@@ -129,7 +130,7 @@ export default function AylikBeyanTakip() {
     // listeler artik belirli beyan turu secilince gosterilir.
     { id: 'kdv', label: 'KDV', icon: '📄' },
     { id: 'kdv2', label: 'KDV2', icon: '📄' },
-    { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
+    { id: 'muhtasar', label: 'Muhtasar (Aylık)', icon: '📄' },
     { id: 'sgk', label: 'SGK', icon: '🏥' },
     { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
     { id: 'poset', label: 'Poşet', icon: '🛍️' },
@@ -373,7 +374,7 @@ export default function AylikBeyanTakip() {
     // Muhtasar (Aylik) - sonraki ayin 26'si; hafta sonu/tatilde ertelenir
     const muhtCheck = checkProfile('muhtasar', M)
     if ((muhtCheck.active && muhtCheck.period === 'aylik') || kapanmisBeyanGoster('muhtasar', [M], Y, 'muhtasar', 'aylik')) {
-      addResult('muhtasar', 'Muhtasar', '📄', [M], Y,
+      addResult('muhtasar', 'Muhtasar (Aylık)', '📄', [M], Y,
         getFormattedBeyanDeadline(filingY, filingM, 26),
         `${getMonthName(filingM)} ${filingY}`,
         // Muhtasar odeme gunu de beyan gunuyle ayni (26); tatil/hafta sonuna
@@ -433,17 +434,16 @@ export default function AylikBeyanTakip() {
     // Edefter bayragi eski kayitlarda metin ("false"/"true") veya 1/0 olabilir;
     // sadece gercek pozitif degerler mukellef sayilir.
     // Ayrica beyan profilinde edefter 'yok' / pasif ise liste disinda tutulur.
-    const edefterRaw = client.edefter
-    const edefterBayrakAktif = edefterRaw === true || edefterRaw === 1 ||
-      (typeof edefterRaw === 'string' && edefterRaw.trim().toLowerCase() === 'true')
-    const edefterAktif = edefterBayrakAktif && checkProfile('edefter', M).active
+    // Yil bazli: 2026 e-Defter mukellefi olan musteri 2027'de defter beyan
+    // mukellefi olabilir. Yil kaydi yoksa eski (legacy) bayraga dusulur.
+    const edefterAktif = edefterAktifYil(client, Y) && checkProfile('edefter', M).active
     if (edefterAktif) {
-      const rawPeriod = String(
-        client.edefterPeriod ?? profile.edefter?.[0]?.period ?? 'aylik'
-      ).toLowerCase().replace(/[\s_-]/g, '')
-      const uc3Aylik = rawPeriod === '3aylik' || rawPeriod === 'ucaylik' || rawPeriod === '3ay'
+      const yilPeriyot = edefterPeriyotYil(client, Y)
+      const profilPeriyot = String(profile.edefter?.[0]?.period || '').toLowerCase()
+      const uc3Aylik = yilPeriyot === '3aylik' ||
+        (!client.edefterPeriod && (profilPeriyot === '3aylik' || profilPeriyot === 'ucaylik'))
 
-      const sahis = client.type === 'individual'
+      const sahis = vergiMukellefTuru(client, Y) === 'gelir'
       const edDeadlineDay = sahis ? 10 : 14
       const edTypeLabel = sahis ? 'Şahıs' : 'Şirket'
 
@@ -478,13 +478,17 @@ export default function AylikBeyanTakip() {
 
     // ========== YILLIK BEYANLAR (Aralik ayinda gosterilir) ==========
     if (M === 11) {
-      if (client.type === 'company' && checkProfile('kurumlar_vergi', 0).active) {
+      // Mukellef turu: tax_type (Vergi Turu) esas alinir; boylece Kurumlar
+      // listesinde yalnizca kurumlar, Gelir listesinde yalnizca gelir
+      // mukellefleri gorunur (sinif yili yedek kaynak).
+      const mukellefTuru = vergiMukellefTuru(client, Y)
+      if (mukellefTuru === 'kurumlar' && checkProfile('kurumlar_vergi', 0).active) {
         addResult('kurumlar_vergi', 'Kurumlar Vergisi', '🏢',
           [0,1,2,3,4,5,6,7,8,9,10,11], Y,
           getFormattedBeyanDeadline(Y + 1, 3, 30),
           `Nisan ${Y + 1}`)
       }
-      if (client.type === 'individual' && checkProfile('gelir_vergi', 0).active) {
+      if (mukellefTuru === 'gelir' && checkProfile('gelir_vergi', 0).active) {
         addResult('gelir_vergi', 'Gelir Vergisi', '👤',
           [0,1,2,3,4,5,6,7,8,9,10,11], Y,
           getFormattedBeyanDeadline(Y + 1, 2, 31),
@@ -1840,12 +1844,9 @@ export default function AylikBeyanTakip() {
           return { liste, toplam: liste.length, yapilan }
         }
         const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === tur)?.label || tur
-        // e-Defter mukellefi mi? (bayrak true/1/"true" VE profilinde en az bir ay aktif)
+        // e-Defter mukellefi mi? (secili yilda aktif VE profilinde en az bir ay acik)
         const edefterMukellef = (c) => {
-          const raw = c.edefter
-          const bayrak = raw === true || raw === 1 ||
-            (typeof raw === 'string' && raw.trim().toLowerCase() === 'true')
-          if (!bayrak) return false
+          if (!edefterAktifYil(c, selectedYear)) return false
           const prof = c.beyanProfile?.edefter
           if (!prof) return true
           return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {
@@ -1882,6 +1883,9 @@ export default function AylikBeyanTakip() {
         const matrisRows = clients.filter(c => {
           if (sgkTuruMu(mType) && !sgkBeyanTipleri(c).some(tip => tip.id === mType)) return false
           if (mType === 'edefter' && !edefterMukellef(c)) return false
+          // Kurumlar/Gelir: mukellef turu (tax_type, yedek sinif yili) eslesmeli
+          if (mType === 'kurumlar_vergi' && vergiMukellefTuru(c, selectedYear) !== 'kurumlar') return false
+          if (mType === 'gelir_vergi' && vergiMukellefTuru(c, selectedYear) !== 'gelir') return false
           // Poset: yalniz profilde en az bir ay acik olan musteriler listelenir
           if (mType === 'poset') {
             const posetVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {

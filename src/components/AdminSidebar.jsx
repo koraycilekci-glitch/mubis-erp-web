@@ -23,7 +23,7 @@ export const MENU = [
     id: 'beyan-takip', icon: CalendarDays, label: 'Beyan Takip',
     children: [
       { to: '/admin/aylik-beyan-takip', icon: CalendarDays, label: 'Aylık Beyan Takip' },
-      { to: '/admin/edefter-gonderim-listesi', icon: FileCheck, label: 'e-Defter Gönderim Listesi' },
+      { to: '/admin/edefter-gonderim-listesi', icon: FileCheck, label: 'e-Defter Kontrol' },
       { to: '/admin/beyanname-kontrol', icon: ClipboardCheck, label: 'Beyanname Kontrol Listesi' },
       { to: '/admin/kontrol-merkezi', icon: TableProperties, label: 'Kontrol Merkezi' },
       { to: '/admin/defter-turu-gecisi', icon: BarChart3, label: 'Defter Türü Geçişi' }
@@ -231,6 +231,9 @@ export default function AdminSidebar() {
   const izinVar = (anahtar) => {
     if (!personel) return true
     if (anahtar === '/admin') return true
+    if (anahtar === '/admin/edefter-gonderim-listesi') {
+      return !yetkiKayitli || !!(yetkiler[anahtar] || yetkiler['beyan-takip'])
+    }
     // 2.7.575: Gönderim grubu personelde her zaman açık — Mesaj Merkezi
     // (müşteri fatura güncelleme talepleri) + Gönderim ve Duyuru Merkezi.
     if (anahtar === 'gonderim' || anahtar === '/admin/mesaj-merkezi' || anahtar === '/admin/gonderim-merkezi' || anahtar === '/admin/duyuru-merkezi') return true

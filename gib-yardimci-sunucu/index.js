@@ -27,6 +27,7 @@ const { covered, latestSnapshot } = require('./query-coverage')
 const { guardedEval, guardedGoto } = require('./guarded-frame')
 const { ofisAktifPeriyotlari, companyInActivePeriod, day } = require('./company-activity')
 const { exclusionKey, saveExclusion, loadExclusions, isExcluded, exclusionReason } = require('./local-exclusions')
+const { edefterVpsSorgula } = require('./edefter-vps-sorgu')
 const os = require('os')
 const { exec, execSync, execFileSync, spawn } = require('child_process')
 const puppeteer = require('puppeteer-core')
@@ -20521,6 +20522,22 @@ const ISLER = {
       kontrol: doldurma.kontrol,
       not: doldurma.ok ? "e-SMM makbuzu dolduruldu. GIB ekraninda (Olustur) tusuna basarak tamamlayin." : "e-SMM form doldurulamadi: " + (doldurma.hata || "bilinmeyen") + ". GIB ekrani acik; elle tamamlayabilirsiniz."
     };
+  },
+  "edefter-sorgula": async (p) => {
+    if (!SUNUCU_MODU) throw new Error('e-Defter paket sorgusu müşteri kimlik bilgileriyle yalnızca VPS üzerinde çalıştırılır.')
+    LUCA_GETIR_IPTAL = false
+    return edefterVpsSorgula(p, {
+      tarayiciAl,
+      iptalKontrol: () => TUM_ISLER_DURDUR || LUCA_GETIR_IPTAL,
+      ilerleme: p._ilerleme,
+      dvsGirisYap: async (sayfa, kullaniciKodu, parola) => {
+        const giris = await efaturaPortalGirisYap(sayfa, kullaniciKodu, parola, 'edefter-sorgula', /dijital\.gib\.gov\.tr/)
+        if (!giris?.ok) throw new Error(giris?.hata || 'Dijital Vergi Dairesi girişi tamamlanamadı.')
+        const kimlik = String(p.musteri?.vkn || p.musteri?.taxNo || p.musteri?.tc || '').trim()
+        if (!/^\d{10,11}$/.test(kimlik)) throw new Error('Seçilen müşterinin VKN veya TCKN bilgisi doğrulanamadı.')
+        return kimlik
+      },
+    })
   }
 };
 async function genelPortalDoldurma(page, { kull: kull, parola: parola, uyeNo }, etiket) {
@@ -34866,7 +34883,7 @@ document.getElementById('gir').addEventListener('click', async () => {
           }, 60 * 60 * 1000);
           const isParams = Object.assign({}, p);
           delete isParams.asenkron;
-          if (p.is === "efatura-sorgula" || p.is === "toplu-belge-duzenle" || p.is === "fis-tarama" || p.is === "fis-bol") {
+          if (p.is === "efatura-sorgula" || p.is === "toplu-belge-duzenle" || p.is === "fis-tarama" || p.is === "fis-bol" || p.is === "edefter-sorgula") {
             isParams._ilerleme = (adim, yuzde) => {
               const kayit = IS_SONUCLARI.get(isId);
               if (kayit?.durum !== "calisiyor") return;
@@ -34877,7 +34894,7 @@ document.getElementById('gir').addEventListener('click', async () => {
                 kayit.adimZamani = Date.now();
               }
             };
-            isParams._ilerleme("luca-girisi", 3);
+            isParams._ilerleme(p.is === "edefter-sorgula" ? "dvs-girisi" : "luca-girisi", 3);
           }
           (async () => {
             try {

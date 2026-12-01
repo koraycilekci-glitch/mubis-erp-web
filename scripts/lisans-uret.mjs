@@ -25,7 +25,7 @@ const al = (ad) => {
   return i >= 0 ? args[i + 1] : null
 }
 
-const PRIVATE_PATH = 'keys/lisans-private.pem'
+const PRIVATE_PATH = process.env.LISANS_PRIVATE_KEY_PATH || 'keys/lisans-private.pem'
 if (!existsSync(PRIVATE_PATH)) {
   console.error('HATA: ' + PRIVATE_PATH + ' yok. Anahtar yedekten geri yükleyin.')
   process.exit(1)

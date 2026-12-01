@@ -281,7 +281,73 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
   return { records: allowed, page: refreshed };
 }
 
+function faturaIndirmeKapsami({ action, menu, bas, bit }) {
+  if (String(window.menu_tur || '') !== menu) throw Error('Luca indirme kaynak ekranı doğrulanamadı.')
+  const alanlar = {}
+  for (const ad of ['baslangic', 'bitis', 'sayfaNo', 'muhasebelesmis', 'belgeTuru', 'vkn', 'belgeNo', 'unvan']) {
+    const bulunan = Array.from(document.querySelectorAll('#arama-window-div [name="' + ad + '"]'))
+    if (bulunan.length !== 1) throw Error('Luca indirme liste filtresi doğrulanamadı: ' + ad)
+    alanlar[ad] = bulunan[0]
+  }
+  if (action === 'filter') {
+    const jq = window.$j || window.jQuery
+    if (typeof jq !== 'function' || typeof window.ara !== 'function') throw Error('Luca kayıtlı fatura listeleme işlevi hazır değil.')
+    const durum = window.__mubisFaturaIndirmeKapsami = { menu, bas, bit, tamam: false, adet: null }
+    const eslesme = ayar => {
+      try {
+        const veri = JSON.parse(ayar.data || '{}')
+        return /(?:^|\/)gib530\/fatura_list\.jq(?:[?]|$)/.test(ayar.url || '') && veri.tur === menu &&
+          veri.baslangic === bas && veri.bitis === bit && Number(veri.sayfaNo || 1) === 1 &&
+          String(veri.muhasebelesmis) === '-1' && ['belgeTuru', 'vkn', 'belgeNo', 'unvan'].every(ad => !veri[ad])
+      } catch { return false }
+    }
+    jq(document).off('.mubisFaturaIndirmeKapsami')
+      .on('ajaxSend.mubisFaturaIndirmeKapsami', (_olay, xhr, ayar) => { if (eslesme(ayar)) durum.istek = xhr })
+      .on('ajaxComplete.mubisFaturaIndirmeKapsami', (_olay, xhr, ayar) => {
+        if (window.__mubisFaturaIndirmeKapsami !== durum || durum.istek !== xhr || !eslesme(ayar)) return
+        if (xhr.status < 200 || xhr.status >= 300 || !Array.isArray(xhr.responseJSON)) {
+          durum.hata = 'Luca kayıtlı fatura listesinin yanıtı doğrulanamadı.'
+          return
+        }
+        durum.tamam = true
+        durum.adet = xhr.responseJSON.length
+      })
+    for (const [ad, deger] of Object.entries({ baslangic: bas, bitis: bit, sayfaNo: '1', muhasebelesmis: '-1', belgeTuru: '', vkn: '', belgeNo: '', unvan: '' })) {
+      alanlar[ad].value = deger
+      alanlar[ad].dispatchEvent(new Event('input', { bubbles: true }))
+      alanlar[ad].dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    window.ara()
+    return { hazir: false }
+  }
+  const durum = window.__mubisFaturaIndirmeKapsami
+  if (durum?.hata) throw Error(durum.hata)
+  if (alanlar.baslangic.value !== bas || alanlar.bitis.value !== bit || alanlar.muhasebelesmis.value !== '-1' ||
+    ['belgeTuru', 'vkn', 'belgeNo', 'unvan'].some(ad => alanlar[ad].value)) throw Error('Luca indirme liste filtresi değişti; eski liste kullanılmadı.')
+  if (!durum?.tamam || durum.menu !== menu || durum.bas !== bas || durum.bit !== bit) return { hazir: false }
+  const adet = Array.from(document.querySelectorAll('.sec')).filter(kutu => kutu.closest('tr')?.getAttribute('fatura')).length
+  return { hazir: adet === durum.adet, adet: durum.adet }
+}
+
+async function faturaListelemeKapsaminiAyarla(frame, { menu, bas, bit, log = () => {}, zamanAsimi = 45000 }) {
+  if (!frame) throw Error('Luca indirme listesi için doğrulanmış çerçeve yok.')
+  const cagir = action => guardedFrame(frame, `(${faturaIndirmeKapsami.toString()})(${JSON.stringify({ action, menu, bas, bit })})`, 15000)
+  log('Luca indirme listesi seçilen dönem ve tüm faturalar için yeniden listeleniyor.')
+  await cagir('filter')
+  const son = Date.now() + zamanAsimi
+  while (Date.now() < son) {
+    const sonuc = await cagir('verify')
+    if (sonuc?.hazir) {
+      log(`Luca indirme listesi doğrulandı: ${bas}–${bit}, ${sonuc.adet} satır.`)
+      return sonuc
+    }
+    await new Promise(r => setTimeout(r, 300))
+  }
+  throw Error('Luca indirme listesinin seçilen dönemle yüklendiği doğrulanamadı.')
+}
+
 async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerleme }) {
+  await faturaListelemeKapsaminiAyarla(frame, { menu, bas, bit, log });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const read = async (previous) => {
     const deadline = Date.now() + 30000;

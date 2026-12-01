@@ -118,11 +118,11 @@ export async function getClientPortalCredentials(clientId) {
     .eq('id', clientId)
     .single()
   if (error) throw error
-  return decryptCredentials(data?.portal_credentials || {})
+  return decryptCredentials(data?.portal_credentials || {}, clientId)
 }
 
 export async function saveClientPortalCredentials(clientId, creds) {
-  const encrypted = await encryptCredentials(creds)
+  const encrypted = await encryptCredentials(creds, clientId)
   const { error } = await supabase
     .from('clients')
     .update({ portal_credentials: encrypted })

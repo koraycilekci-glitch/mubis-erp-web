@@ -100,7 +100,7 @@ export async function onRequestGet({ request, env }) {
         }
       } catch { /* yoksay */ }
 
-      const hedefKimlik = String(env?.GA_MEASUREMENT_ID || 'G-JQY5VG50Z0').trim()
+      const hedefKimlik = String(env?.GA_MEASUREMENT_ID || '').trim()
       const adaylar = []
       try {
         const hdr = { Authorization: 'Bearer ' + access }
@@ -234,7 +234,7 @@ export async function onRequestGet({ request, env }) {
         if (ga4Hata) return json({ ok: false, error: 'Analytics token kaydedilemedi: ' + ga4Hata.message }, 500)
 
         // Olcum kimligi (G-...) ile eslesen mulku Admin API'den bul.
-        const hedefKimlik = String(env?.GA_MEASUREMENT_ID || 'G-JQY5VG50Z0').trim()
+        const hedefKimlik = String(env?.GA_MEASUREMENT_ID || '').trim()
         let bulunanMulk = ''
         let bulunanAd = ''
         try {

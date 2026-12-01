@@ -125,10 +125,14 @@ export default function BeyanHazirlama() {
 
   // Tur degisince secili musteri yeni listede yoksa temizlenir
   useEffect(() => {
-    if (secilen && !isletmeMusterileri.some(c => c.id === secilen.id)) {
+    if (!secilen) return
+    const guncelMusteri = isletmeMusterileri.find(c => c.id === secilen.id)
+    if (!guncelMusteri) {
       setSecilen(null); setOzet(null); setDonemSonuElle(null)
+    } else if (guncelMusteri !== secilen) {
+      setSecilen(guncelMusteri)
     }
-  }, [gelirTipi])
+  }, [isletmeMusterileri, secilen])
 
   // 2.7.555: Serbest meslek hesap planinda devreden/emtia ve kar orani yok —
   // yalnizca gelir ve gider; donem sonu emtia hesabi yapilmaz.

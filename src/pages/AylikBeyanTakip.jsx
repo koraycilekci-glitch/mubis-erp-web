@@ -31,6 +31,7 @@ import { beyannameKayitlariGetir, donemKapsiyor } from '../services/beyannameSer
 import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari } from '../utils/beyanKapanis'
 import { sgkBeyanHesabiGetir, sgkBeyanTipleri, sgkTuruMu } from '../utils/sgkIsyerleri'
 import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
+import { tevkifatMi } from '../services/tevkifatService'
 
 // 2.7.497: Beyanname Kontrol Listesi'nde GİB'de "onaylı" görünen (Gönderildi)
 // beyannameler aylık takipte de "Onaylandı" işaretlenir. GİB kaydındaki `tur`
@@ -48,6 +49,44 @@ const GIB_TUR_TESTLERI = {
   kurumlar_vergi: t => /kurumlar/.test(t),
   gelir_vergi: t => /gelir/.test(t),
   poset: t => /po[şs]et/.test(t)
+}
+
+// KDV2 otomatik acilma: secili yilda TEVKIFATLI ALIS faturasi olan musteri
+// icin ilgili ay KDV2 beyan satiri, beyan profilinde secili olmasa da acilir.
+// Donus: Map<clientId, Set<ayIndex(0-11)>>. Hata durumunda bos Map doner;
+// takip ekrani calismaya devam eder.
+async function kdv2TevkifatAylariniGetir(yil) {
+  const harita = new Map()
+  try {
+    for (let i = 0; i < 100; i++) {
+      const { data, error } = await supabase
+        .from('efatura_faturalar')
+        .select('id, client_id, yon, fatura_turu, tarih')
+        .gte('tarih', `${yil}-01-01`)
+        .lte('tarih', `${yil}-12-31`)
+        // TEVKIFAT / TEVKİFAT ve turevlerini yakala (Türkçe harf toleransı
+        // icin iki kalip; kesin ayrimi tevkifatMi yapar).
+        .or('fatura_turu.ilike.%TEVKIFAT%,fatura_turu.ilike.%TEVKİFAT%')
+        .order('id', { ascending: true })
+        .range(i * 1000, i * 1000 + 999)
+      if (error) throw error
+      const parti = data || []
+      for (const f of parti) {
+        const yon = String(f.yon || '').toLocaleLowerCase('tr')
+        const alis = yon === 'gelen' || yon === 'alis' || yon === 'alinan' || yon === ''
+        if (!alis || !tevkifatMi(f.fatura_turu)) continue
+        const cid = Number(f.client_id)
+        const ay = parseInt(String(f.tarih || '').slice(5, 7), 10) - 1
+        if (!Number.isFinite(cid) || cid <= 0 || !(ay >= 0 && ay <= 11)) continue
+        if (!harita.has(cid)) harita.set(cid, new Set())
+        harita.get(cid).add(ay)
+      }
+      if (parti.length < 1000) break
+    }
+  } catch (e) {
+    console.warn('[kdv2] tevkifatli alis faturalari okunamadi:', e?.message || e)
+  }
+  return harita
 }
 
 // Bir beyan hücresi için GİB onaylı kayıt var mı? belongMonths 0-tabanlıdır;
@@ -104,6 +143,24 @@ export default function AylikBeyanTakip() {
   const bildiriZamanRef = useRef(0)
   // Arka plan GIB yuklemeleri: key -> 'yukleniyor' (hucrede donen yildiz)
   const [yuklemeDurumlari, setYuklemeDurumlari] = useState({})
+  // KDV2: tevkifatli alis faturasi olan musteri/ay kombinasyonlari.
+  // State render icin, ref loadData/generate icin (bayat closure olmadan).
+  const [kdv2FaturaAylar, setKdv2FaturaAylar] = useState(() => new Map())
+  const kdv2FaturaRef = useRef(new Map())
+  const kdv2FaturaYilRef = useRef(null)
+
+  // KDV2 beyani: ay profilinde seciliyse VEYA o ay tevkifatli alis faturasi
+  // varsa aktiftir. Profil kaydinda o ay yoksa (kismi/eski kayit) secili
+  // sayilmaz; boylece KDV2 secili olmayan aylarda musteri listeye dusmez.
+  const kdv2ProfilAktifMi = (c, m) => {
+    const md = c.beyanProfile?.kdv2?.[m]
+    return !!(md && md.active !== false && md.period !== 'yok')
+  }
+  const kdv2AktifMi = (c, m) => {
+    if (kdv2ProfilAktifMi(c, m)) return true
+    const set = kdv2FaturaAylar.get(Number(c.id))
+    return !!(set && set.has(m))
+  }
   const bildiriGoster = (mesaj, tur = 'success', sureMs = 7000) => {
     bildiriZamanRef.current = Date.now()
     setBildiri({ mesaj, tur, ts: bildiriZamanRef.current })
@@ -186,6 +243,15 @@ export default function AylikBeyanTakip() {
         gibKayitlar = [...gibKayitlar, ...(ekMart || []), ...(ekNisan || [])]
       }
     } catch { /* GIB kayitlari okunamazsa takip oldugu gibi kalir */ }
+
+    // KDV2: secili yilin tevkifatli ALIS faturalari (profil secili olmasa da
+    // o ay KDV2 beyan onayi acilsin). Yil basina bir kez okunur.
+    if (kdv2FaturaYilRef.current !== selectedYear) {
+      const harita = await kdv2TevkifatAylariniGetir(selectedYear)
+      kdv2FaturaYilRef.current = selectedYear
+      kdv2FaturaRef.current = harita
+      setKdv2FaturaAylar(harita)
+    }
 
     const data = freshClients.map(client => {
       const kimlikler = [client.vkn, client.tc].filter(v => /^\d{10,11}$/.test(String(v || ''))).map(String)
@@ -343,7 +409,12 @@ export default function AylikBeyanTakip() {
     }
 
     // KDV2 - sonraki ayin 25'i
-    if (checkProfile('kdv2', M).active || kapanmisBeyanGoster('kdv2', [M], Y)) {
+    // Profilde o ay KDV2 secili degilse beyan listesine girmez; ancak ayni
+    // ay tevkifatli ALIS faturasi varsa beyan onayi otomatik acilir.
+    const kdv2Profil = profile.kdv2
+    const kdv2ProfilAktif = !!(kdv2Profil?.[M] && kdv2Profil[M].active !== false && kdv2Profil[M].period !== 'yok')
+    const kdv2FaturaAktif = !!(kdv2FaturaRef.current.get(Number(client.id))?.has(M))
+    if (kdv2ProfilAktif || kdv2FaturaAktif || kapanmisBeyanGoster('kdv2', [M], Y)) {
       addResult('kdv2', 'KDV2', '📄', [M], Y,
         getFormattedBeyanDeadline(filingY, filingM, 25),
         `${getMonthName(filingM)} ${filingY}`)
@@ -1823,6 +1894,13 @@ export default function AylikBeyanTakip() {
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
+            // KDV2: yalniz profilde o ay seciliyse veya o ay tevkifatli alis
+            // faturasi varsa gorunur (diger turlerden farkli olarak opt-in).
+            if (tur === 'kdv2') {
+              if (!kdv2AktifMi(c, m)) continue
+              liste.push({ tur, key: tumKey(tur, m) })
+              continue
+            }
             // Poset beyani yalniz profilde ACILMIS musterilerde gorunur
             // (profil anahtari hic yoksa beyan yok sayilir — opt-in tur)
             if (tur === 'poset') {
@@ -1875,6 +1953,7 @@ export default function AylikBeyanTakip() {
             return !mdAy || (mdAy.active !== false && (mdAy.period || 'aylik') === 'aylik')
           }
           const md = c.beyanProfile?.[mType]?.[m]
+          if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false
           // Poset: profil anahtari hic yoksa da PASIF sayilir (opt-in tur)
           if (mType === 'poset' && !md) return false
@@ -1894,6 +1973,12 @@ export default function AylikBeyanTakip() {
             })
             if (!posetVar) return false
           }
+          // KDV2: yalniz en az bir ay profilde secili veya o ay tevkifatli alis
+          // faturasi olan musteriler listelenir (opt-in tur).
+          if (mType === 'kdv2') {
+            const kdv2Var = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => kdv2AktifMi(c, m))
+            if (!kdv2Var) return false
+          }
           // 2.7.578/579: Beyan profilinde secili beyan tipi hicbir ay icin acik
           // degilse musteri bu listede gorunmez (orn. KDV mukellefi olmayan
           // musteri KDV listesinde cikmaz). Profilde kayit hic yoksa (eski
@@ -1901,7 +1986,7 @@ export default function AylikBeyanTakip() {
           // desteklenir: AYLIK liste en az bir 'aylik' ayi olan musterileri,
           // 3 AYLIK liste ceyreginden en az biri '3aylik' olan musterileri
           // gosterir — ayni musteri her iki listede de yer alabilir.
-          if (!tumModu && mType !== 'edefter' && mType !== 'poset') {
+          if (!tumModu && mType !== 'edefter' && mType !== 'poset' && mType !== 'kdv2') {
             const tp = c.beyanProfile?.[mType]
             if (tp && Object.keys(tp).length > 0) {
               let aktifAyVar

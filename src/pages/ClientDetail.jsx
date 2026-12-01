@@ -1206,8 +1206,6 @@ export default function ClientDetail() {
   // Musteri sinifi yil bazli secim
   const sinifYiliDegistir = (yeniYil) => {
     setSinifYili(yeniYil)
-    if (!client) return
-    setEditData(prev => ({ ...prev, musteriSinifi: musteriSinifiYil(client, yeniYil) }))
   }
 
   const sinifSecildi = (deger) => {
@@ -1846,7 +1844,7 @@ export default function ClientDetail() {
     { id: 'kurumlar', label: 'Kurum Erisimi', icon: Landmark },
     { id: 'services', label: 'E-Hizmetler', icon: Shield },
     { id: 'documents', label: 'Evraklar', icon: FileText },
-    ...((client.musteriSinifi === '1. Sinif' || isCompany) ? [{ id: 'hesapkodlari', label: 'Hesap Kodlari', icon: Hash }] : []),
+    ...((musteriSinifiYil(client, sinifYili) === '1. Sinif' || isCompany) ? [{ id: 'hesapkodlari', label: 'Hesap Kodlari', icon: Hash }] : []),
     { id: 'personel', label: 'Personel', icon: Users },
     { id: 'muhasebe', label: 'Muhasebe Ucreti', icon: DollarSign },
   ]
@@ -1886,7 +1884,7 @@ export default function ClientDetail() {
                   <span className={`w-1.5 h-1.5 rounded-full ${client.status === 'active' ? 'bg-emerald-400' : 'bg-red-400'}`} />
                   {client.status === 'active' ? 'Aktif' : 'Pasif'}
                 </span>
-                {client.musteriSinifi && <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-yellow-500/15 text-yellow-400">{client.musteriSinifi}</span>}
+                {musteriSinifiYil(client, sinifYili) && <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-yellow-500/15 text-yellow-400">{musteriSinifiYil(client, sinifYili)}</span>}
               </div>
             </div>
           </div>
@@ -1904,7 +1902,7 @@ export default function ClientDetail() {
                 <button onClick={() => { setIsEditing(false); setEditData(client) }} className="bg-red-500/20 border border-red-500/40 text-red-400 px-4 py-2.5 rounded-xl text-sm font-medium hover:bg-red-500/30 transition-all flex items-center gap-2"><X className="w-4 h-4" /><span>Iptal</span></button>
               </>
             ) : (
-              <button onClick={() => { setEditData({ ...client, musteriSinifi: musteriSinifiYil(client, sinifYili) }); setIsEditing(true) }} className="bg-gradient-to-r from-yellow-400 to-yellow-500 text-blue-950 px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-yellow-900/30 hover:brightness-110 transition-all flex items-center gap-2">
+              <button onClick={() => { setEditData({ ...client }); setIsEditing(true) }} className="bg-gradient-to-r from-yellow-400 to-yellow-500 text-blue-950 px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-yellow-900/30 hover:brightness-110 transition-all flex items-center gap-2">
                 <Edit3 className="w-4 h-4" /><span>Duzenle</span>
               </button>
             )}
@@ -2116,7 +2114,7 @@ export default function ClientDetail() {
                           {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         {isEditing ? (
-                          <select value={editData.musteriSinifi || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                          <select value={musteriSinifiYil(editData, sinifYili) || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
                             <option value="">Seciniz</option>
                             <option value="1. Sinif">1. Sinif (Bilanco)</option>
                             <option value="2. Sinif">2. Sinif (Isletme)</option>
@@ -2164,7 +2162,7 @@ export default function ClientDetail() {
                           {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         {isEditing ? (
-                          <select value={editData.musteriSinifi || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                          <select value={musteriSinifiYil(editData, sinifYili) || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
                             <option value="">Seciniz</option>
                             <option value="1. Sinif">1. Sinif (Bilanco)</option>
                             <option value="2. Sinif">2. Sinif (Isletme)</option>
@@ -3761,7 +3759,7 @@ export default function ClientDetail() {
       )}
 
       {/* ==================== HESAP KODLARI TAB ==================== */}
-      {activeTab === 'hesapkodlari' && (client.musteriSinifi === '1. Sinif' || isCompany) && (
+      {activeTab === 'hesapkodlari' && (musteriSinifiYil(client, sinifYili) === '1. Sinif' || isCompany) && (
         <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
           <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
             <div>

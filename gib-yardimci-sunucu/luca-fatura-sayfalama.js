@@ -281,6 +281,21 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
   return { records: allowed, page: refreshed };
 }
 
+async function guardedFrame(frame, expression, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => frame.evaluate(expression)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Luca fatura listesi çerçevesi zamanında yanıt vermedi.")), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function faturaIndirmeKapsami({ action, menu, bas, bit }) {
   if (String(window.menu_tur || '') !== menu) throw Error('Luca indirme kaynak ekranı doğrulanamadı.')
   const alanlar = {}

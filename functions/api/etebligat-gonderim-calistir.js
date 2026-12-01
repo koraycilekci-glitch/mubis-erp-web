@@ -7,7 +7,7 @@ function anahtarUydu(env, request) {
   return Boolean(beklenen) && request.headers.get('x-mubis-key') === beklenen
 }
 
-const PLAN_KEY = 'etebligat_gonderim_v1'
+const ETEBLIGAT_PLAN = 'etebligat_gonderim_v1'
 
 // WhatsApp Web/Masaustu kanali: VPS yardimcisinda gonderimi calistir ve
 // sonucu bekle. (Cloudflare Functions tarayici acamaz; is VPS'te yapilir.)
@@ -53,7 +53,7 @@ export async function onRequestGet({ env, request }) {
   // Plan oku
   let plan = null
   try {
-    const { data } = await supabase.from('app_settings').select('value').eq('key', PLAN_KEY).limit(1).maybeSingle()
+    const { data } = await supabase.from('app_settings').select('value').eq('key', ETEBLIGAT_PLAN).limit(1).maybeSingle()
     if (data?.value) plan = typeof data.value === 'string' ? JSON.parse(data.value) : data.value
   } catch { plan = null }
   if (!plan || plan.aktif !== true) return json({ ok: true, vadesi: false, reason: 'plan-pasif' })
@@ -182,7 +182,7 @@ export async function onRequestGet({ env, request }) {
   if (!kalan) {
     plan.son_calisma = new Date().toISOString()
     try {
-      await supabase.from('app_settings').upsert({ key: PLAN_KEY, value: JSON.stringify(plan), office_id: 1 }, { onConflict: 'office_id,key' })
+      await supabase.from('app_settings').upsert({ key: ETEBLIGAT_PLAN, value: JSON.stringify(plan), office_id: 1 }, { onConflict: 'office_id,key' })
     } catch { /* yoksay */ }
   }
 

@@ -23,11 +23,11 @@ async function jwtProfili(supabase, request) {
 
 const adminMi = (p) => p && ['admin', 'personel', 'super_admin'].includes(String(p.role || ''))
 
-const PLAN_KEY = 'etebligat_gonderim_v1'
+const ETEBLIGAT_PLAN = 'etebligat_gonderim_v1'
 
 async function planOku(supabase) {
   try {
-    const { data } = await supabase.from('app_settings').select('value').eq('key', PLAN_KEY).limit(1).maybeSingle()
+    const { data } = await supabase.from('app_settings').select('value').eq('key', ETEBLIGAT_PLAN).limit(1).maybeSingle()
     if (!data?.value) return null
     return typeof data.value === 'string' ? JSON.parse(data.value) : data.value
   } catch { return null }
@@ -64,9 +64,9 @@ export async function onRequestPost({ env, request }) {
   if (!saat) return json({ ok: false, error: 'saat-gecersiz' }, 400)
 
   const plan = { aktif: govde.aktif !== false, gunler, saat, kanal, musteriler, guncelleme: new Date().toISOString() }
-  const { error } = await supabase.from('app_settings').upsert({ key: PLAN_KEY, value: JSON.stringify(plan), office_id: 1 }, { onConflict: 'office_id,key' })
+  const { error } = await supabase.from('app_settings').upsert({ key: ETEBLIGAT_PLAN, value: JSON.stringify(plan), office_id: 1 }, { onConflict: 'office_id,key' })
   if (error) {
-    const { error: e2 } = await supabase.from('app_settings').insert({ key: PLAN_KEY, value: JSON.stringify(plan) })
+    const { error: e2 } = await supabase.from('app_settings').insert({ key: ETEBLIGAT_PLAN, value: JSON.stringify(plan) })
     if (e2) return json({ ok: false, error: e2.message }, 500)
   }
   return json({ ok: true, plan })
@@ -77,6 +77,6 @@ export async function onRequestDelete({ env, request }) {
   if (!supabase) return json({ error: 'Supabase credentials missing' }, 500)
   const prof = await jwtProfili(supabase, request)
   if (!adminMi(prof)) return json({ ok: false, error: 'yetkisiz' }, 401)
-  await supabase.from('app_settings').delete().eq('key', PLAN_KEY)
+  await supabase.from('app_settings').delete().eq('key', ETEBLIGAT_PLAN)
   return json({ ok: true })
 }

@@ -18,6 +18,7 @@
 import { CORS, json } from './_lib.js'
 
 const SB_URL = 'https://gxuqrxmpgoeyykoolmwv.supabase.co'
+const ETEBLIGAT_PLAN = 'etebligat_gonderim_v1'
 const BUCKET = 'client-documents'
 
 function svcHeaders(env) {
@@ -90,7 +91,7 @@ export async function onRequestPost({ request, env }) {
   const panelCalistirici = Boolean(env?.MUBIS_SUNUCU_ANAHTARI) &&
     request.headers.get('x-mubis-key') === env.MUBIS_SUNUCU_ANAHTARI
   try {
-    const { data: p } = await supabase.from('app_settings').select('value').eq('key', 'etebligat_gonderim_v1').limit(1).maybeSingle()
+    const { data: p } = await supabase.from('app_settings').select('value').eq('key', ETEBLIGAT_PLAN).limit(1).maybeSingle()
     const plan = p?.value ? (typeof p.value === 'string' ? JSON.parse(p.value) : p.value) : null
     if (plan?.aktif === true && !panelCalistirici) {
       return json({ ok: true, belge_no: belgeNo, atlandi: true, reason: 'panel-aktif' })

@@ -9,8 +9,11 @@
 
 import { CORS, json, supabaseAdmin, dogrulaKullanici, accessTokenAl } from './_driveCommon.js'
 
-const STATE_KEY = 'google_drive_oauth_state'
-const TOKEN_KEY = 'google_drive_refresh_token'
+const DRIVE_STATE_SETTING = 'google_drive_oauth_state'
+const DRIVE_REFRESH_SETTING = 'google_drive_refresh_token'
+const GA4_REFRESH_SETTING = GA4_REFRESH_SETTING
+const GA4_PROPERTY_SETTING = GA4_PROPERTY_SETTING
+const GA4_NAME_SETTING = GA4_NAME_SETTING
 const SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive'
 
 // app_settings yardimcilari (GA4 anahtarlari)
@@ -53,7 +56,7 @@ export async function onRequestGet({ request, env }) {
     if (action === 'status') {
       const kontrol = await dogrulaKullanici(request, env)
       if (!kontrol.ok) return json({ ok: false, error: kontrol.hata }, kontrol.kod)
-      const { data } = await admin.from('app_settings').select('value').eq('office_id', 1).eq('key', TOKEN_KEY).maybeSingle()
+      const { data } = await admin.from('app_settings').select('value').eq('office_id', 1).eq('key', DRIVE_REFRESH_SETTING).maybeSingle()
       const kadro = await accessTokenAl(admin, env)
       return json({
         ok: true,
@@ -72,9 +75,9 @@ export async function onRequestGet({ request, env }) {
       if (!['super_admin', 'admin'].includes(String(kontrol.profil?.role || ''))) {
         return json({ ok: false, error: 'Bu islem icin yonetici yetkisi gerekir' }, 403)
       }
-      const token = await ayarGetir(admin, 'ga4_refresh_token')
-      const mulk = await ayarGetir(admin, 'ga4_property_id')
-      const mulkAd = await ayarGetir(admin, 'ga4_property_name')
+      const token = await ayarGetir(admin, GA4_REFRESH_SETTING)
+      const mulk = await ayarGetir(admin, GA4_PROPERTY_SETTING)
+      const mulkAd = await ayarGetir(admin, GA4_NAME_SETTING)
       if (!token) return json({ ok: true, bagli: false, mulk: '', mulkAd: '', adaylar: [] })
 
       // Token'i tazele
@@ -121,8 +124,8 @@ export async function onRequestGet({ request, env }) {
       if (!mulk) {
         const eslesen = adaylar.find(a => a.eslesir)
         if (eslesen) {
-          await ayarYaz(admin, 'ga4_property_id', eslesen.id)
-          await ayarYaz(admin, 'ga4_property_name', eslesen.ad)
+          await ayarYaz(admin, GA4_PROPERTY_SETTING, eslesen.id)
+          await ayarYaz(admin, GA4_NAME_SETTING, eslesen.ad)
           return json({ ok: true, bagli: true, mulk: eslesen.id, mulkAd: eslesen.ad, adaylar, otomatik: true })
         }
       }
@@ -143,7 +146,7 @@ export async function onRequestGet({ request, env }) {
       const state = crypto.randomUUID()
       // app_settings'in unique kısıtı (office_id, key) — onConflict ona göre olmalı
       const { error: stateHata } = await admin.from('app_settings').upsert(
-        { key: STATE_KEY, value: state, updated_at: new Date().toISOString(), office_id: 1 },
+        { key: DRIVE_STATE_SETTING, value: state, updated_at: new Date().toISOString(), office_id: 1 },
         { onConflict: 'office_id,key' }
       )
       if (stateHata) {
@@ -177,7 +180,7 @@ export async function onRequestGet({ request, env }) {
       }
       const state = 'ga4:' + crypto.randomUUID()
       const { error: stateHata } = await admin.from('app_settings').upsert(
-        { key: STATE_KEY, value: state, updated_at: new Date().toISOString(), office_id: 1 },
+        { key: DRIVE_STATE_SETTING, value: state, updated_at: new Date().toISOString(), office_id: 1 },
         { onConflict: 'office_id,key' }
       )
       if (stateHata) return json({ ok: false, error: 'Yetkilendirme hazirlanamadi: ' + stateHata.message }, 500)
@@ -196,13 +199,13 @@ export async function onRequestGet({ request, env }) {
     const code = url.searchParams.get('code')
     if (code) {
       const state = url.searchParams.get('state') || ''
-      const { data: kayitli } = await admin.from('app_settings').select('value,updated_at').eq('office_id', 1).eq('key', STATE_KEY).maybeSingle()
+      const { data: kayitli } = await admin.from('app_settings').select('value,updated_at').eq('office_id', 1).eq('key', DRIVE_STATE_SETTING).maybeSingle()
       const age = Date.now() - Date.parse(kayitli?.updated_at || '')
       if (!kayitli?.value || kayitli.value !== String(state) || !Number.isFinite(age) || age < 0 || age > 10 * 60 * 1000) {
         return json({ ok: false, error: 'Gecersiz veya suresi gecmis yetkilendirme istegi (state uyusmuyor).' }, 400)
       }
 
-      const consumed = await admin.from('app_settings').delete().eq('office_id', 1).eq('key', STATE_KEY).eq('value', state).select('key')
+      const consumed = await admin.from('app_settings').delete().eq('office_id', 1).eq('key', DRIVE_STATE_SETTING).eq('value', state).select('key')
       if (consumed.error || consumed.data?.length !== 1) return json({ ok: false, error: 'Yetkilendirme istegi daha once kullanilmis' }, 400)
       const govde = new URLSearchParams({
         code,
@@ -228,7 +231,7 @@ export async function onRequestGet({ request, env }) {
       // 2.8.356: GA4 izin akisi — token'i ayri sakla, mulku olcum kimliginden bul.
       if (String(state).startsWith('ga4:')) {
         const { error: ga4Hata } = await admin.from('app_settings').upsert(
-          { key: 'ga4_refresh_token', value: j.refresh_token, updated_at: new Date().toISOString(), office_id: 1 },
+          { key: GA4_REFRESH_SETTING, value: j.refresh_token, updated_at: new Date().toISOString(), office_id: 1 },
           { onConflict: 'office_id,key' }
         )
         if (ga4Hata) return json({ ok: false, error: 'Analytics token kaydedilemedi: ' + ga4Hata.message }, 500)
@@ -255,13 +258,13 @@ export async function onRequestGet({ request, env }) {
 
         if (bulunanMulk) {
           await admin.from('app_settings').upsert(
-            { key: 'ga4_property_id', value: bulunanMulk, updated_at: new Date().toISOString(), office_id: 1 },
+            { key: GA4_PROPERTY_SETTING, value: bulunanMulk, updated_at: new Date().toISOString(), office_id: 1 },
             { onConflict: 'office_id,key' }
           )
           if (bulunanAd) {
             try {
               await admin.from('app_settings').upsert(
-                { key: 'ga4_property_name', value: bulunanAd, updated_at: new Date().toISOString(), office_id: 1 },
+                { key: GA4_NAME_SETTING, value: bulunanAd, updated_at: new Date().toISOString(), office_id: 1 },
                 { onConflict: 'office_id,key' }
               )
             } catch { /* yoksay */ }
@@ -276,7 +279,7 @@ export async function onRequestGet({ request, env }) {
       }
 
       const { error: tokenHata } = await admin.from('app_settings').upsert(
-        { key: TOKEN_KEY, value: j.refresh_token, updated_at: new Date().toISOString(), office_id: 1 },
+        { key: DRIVE_REFRESH_SETTING, value: j.refresh_token, updated_at: new Date().toISOString(), office_id: 1 },
         { onConflict: 'office_id,key' }
       )
       if (tokenHata) {
@@ -318,14 +321,14 @@ export async function onRequestPost({ request, env }) {
       if (!yonetici) return json({ ok: false, error: 'Bu islem icin yonetici yetkisi gerekir' }, 403)
       const id = String(body.mulk || '').replace(/^properties\//, '').trim()
       if (!/^\d{4,20}$/.test(id)) return json({ ok: false, error: 'Gecersiz mulk numarasi' }, 400)
-      const ok1 = await ayarYaz(admin, 'ga4_property_id', id)
-      const ok2 = await ayarYaz(admin, 'ga4_property_name', String(body.ad || '').slice(0, 200))
+      const ok1 = await ayarYaz(admin, GA4_PROPERTY_SETTING, id)
+      const ok2 = await ayarYaz(admin, GA4_NAME_SETTING, String(body.ad || '').slice(0, 200))
       if (!ok1) return json({ ok: false, error: 'Mulk numarasi kaydedilemedi' }, 503)
       return json({ ok: true, mulk: id })
     }
     if (body?.action === 'analytics-disconnect') {
       if (!yonetici) return json({ ok: false, error: 'Bu islem icin yonetici yetkisi gerekir' }, 403)
-      await admin.from('app_settings').delete().eq('office_id', 1).in('key', ['ga4_refresh_token', 'ga4_property_id', 'ga4_property_name'])
+      await admin.from('app_settings').delete().eq('office_id', 1).in('key', [GA4_REFRESH_SETTING, GA4_PROPERTY_SETTING, GA4_NAME_SETTING])
       return json({ ok: true, mesaj: 'Analytics baglantisi kaldirildi.' })
     }
 
@@ -336,7 +339,7 @@ export async function onRequestPost({ request, env }) {
       return json({ ok: false, error: "action 'disconnect' bekleniyor" }, 400)
     }
     if (env.GOOGLE_REFRESH_TOKEN) return json({ ok: false, error: 'Baglanti ortam ayariyla yonetiliyor; sistem yoneticisi ortamdaki Drive yetkisini kaldirmali' }, 409)
-    const removed = await admin.from('app_settings').delete().eq('office_id', 1).eq('key', TOKEN_KEY)
+    const removed = await admin.from('app_settings').delete().eq('office_id', 1).eq('key', DRIVE_REFRESH_SETTING)
     if (removed.error) return json({ ok: false, error: 'Drive baglantisi kaldirilamadi' }, 503)
     return json({ ok: true, mesaj: 'Google Drive baglantisi kaldirildi.' })
   } catch (e) {

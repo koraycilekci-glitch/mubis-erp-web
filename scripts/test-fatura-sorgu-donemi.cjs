@@ -96,8 +96,9 @@ async function tracking() {
   let now = 0
   let text = ''
   let clicked = false
+  let tamamlanmaZamani = null
   const button = { getClientRects: () => [1], innerText: 'Kapat', click: () => { clicked = true } }
-  const panel = { getClientRects: () => [1], get innerText() { return text }, querySelectorAll: () => [button] }
+  const panel = { getClientRects: () => [1], get innerText() { return tamamlanmaZamani !== null && now >= tamamlanmaZamani ? 'İŞLEM TAKİP\nBelirtilen tarih aralığında sorgulamalar tamamlandı' : text }, querySelectorAll: () => [button] }
   const sandbox = vm.createContext({ console, LUCA_GETIR_IPTAL: false, Date: { now: () => now }, setTimeout: callback => { now += 1000; callback() }, document: { querySelector: () => panel }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) })
   vm.runInContext(source.slice(start, end), sandbox)
   const browser = { pages: async () => [{ frames: () => [{ evaluate: async callback => vm.runInContext('(' + callback.toString() + ')()', sandbox) }] }] }
@@ -107,7 +108,13 @@ async function tracking() {
   text = 'İŞLEM TAKİP\nTarih aralığı en fazla 7 gün olabilir\nİşlem devam ediyor\nKapat'
   now = 0; clicked = false
   await assert.rejects(sandbox.lucaGibIslemTakibiniBekle(browser, 'test'), /suresinde tamamlanmadi/)
+  assert.equal(now, 10 * 60 * 1000)
   assert.equal(clicked, false)
+  text = 'İŞLEM TAKİP\nİşlem devam ediyor'
+  now = 0; clicked = false; tamamlanmaZamani = 5 * 60 * 1000
+  assert.equal(await sandbox.lucaGibIslemTakibiniBekle(browser, 'test'), 'tamamlandi')
+  assert.equal(now, tamamlanmaZamani)
+  assert.equal(clicked, true)
 }
 
 async function servicePropagation() {

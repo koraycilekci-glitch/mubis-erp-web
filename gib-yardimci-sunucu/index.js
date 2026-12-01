@@ -11747,11 +11747,13 @@ const ISLER = {
                 continue;
               }
               const hedefYol = path.join(indirmeKlasoru, onek + ".pdf");
-              try {
-                if (fs.existsSync(hedefYol)) fs.unlinkSync(hedefYol);
-              } catch (e) {
+              if (yeniPdf !== onek + ".pdf") {
+                try {
+                  if (fs.existsSync(hedefYol)) fs.unlinkSync(hedefYol);
+                } catch (e) {
+                }
+                fs.renameSync(path.join(indirmeKlasoru, yeniPdf), hedefYol);
               }
-              if (yeniPdf !== onek + ".pdf") fs.renameSync(path.join(indirmeKlasoru, yeniPdf), hedefYol);
               if (pdfListeCiktisiMi(hedefYol)) {
                 try {
                   fs.unlinkSync(hedefYol);
@@ -12084,11 +12086,13 @@ const ISLER = {
         if (yeniPdf) break;
       }
       if (!yeniPdf) throw new Error("PDF indirme dogrulanamadi (60 sn icinde yeni dosya gelmedi).");
-      try {
-        if (fs.existsSync(hedefYol)) fs.unlinkSync(hedefYol);
-      } catch (e) {
+      if (yeniPdf !== dosyaOneki + ".pdf") {
+        try {
+          if (fs.existsSync(hedefYol)) fs.unlinkSync(hedefYol);
+        } catch (e) {
+        }
+        fs.renameSync(path.join(indirmeKlasoru, yeniPdf), hedefYol);
       }
-      if (yeniPdf !== dosyaOneki + ".pdf") fs.renameSync(path.join(indirmeKlasoru, yeniPdf), hedefYol);
       if (pdfListeCiktisiMi(hedefYol)) {
         try {
           fs.unlinkSync(hedefYol);
@@ -25607,7 +25611,7 @@ async function lucaListeBilgisi(page, hedefMenu = null) {
 async function lucaGibIslemTakibiniBekle(browser, etiket) {
   const baslangic = Date.now();
   let goruldu = false;
-  while (Date.now() - baslangic < 240000) {
+  while (Date.now() - baslangic < 10 * 60 * 1000) {
     if (LUCA_GETIR_IPTAL) throw new Error("KULLANICI_DURDURDU");
     let acik = false;
     let kapatildi = false;
@@ -25656,6 +25660,7 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
     }
     await new Promise((r) => setTimeout(r, 500));
   }
+  console.log(`[${etiket}] Luca GIB islem takibi 10 dakika icinde tamamlanmadi; panel goruldu: ${goruldu}`);
   throw new Error("Luca GIB islem takibi suresinde tamamlanmadi; sonraki asamaya gecilmedi.");
 }
 

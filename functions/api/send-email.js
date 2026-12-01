@@ -3,6 +3,7 @@
 // nodejs_compat bayragi ile nodemailer SMTP kullanir.
 import nodemailer from 'nodemailer'
 import { createClient } from '@supabase/supabase-js'
+import { createAnnouncementEmailHtml } from '../../src/utils/announcementEmail.js'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -18,7 +19,7 @@ export async function onRequestOptions() {
 
 export async function onRequestPost({ request, env }) {
   try {
-    const { toEmail, toName, subject, message, documentUrl, documents, clientId, beyanType, year, month, documentType } = await request.json().catch(() => ({}))
+    const { toEmail, toName, subject, message, documentUrl, documents, clientId, beyanType, year, month, documentType, emailStyle } = await request.json().catch(() => ({}))
 
     if (!toEmail || !subject) {
       return json({ error: 'toEmail and subject are required' }, 400)
@@ -115,7 +116,7 @@ export async function onRequestPost({ request, env }) {
       to: toEmail,
       subject,
       text: `${message || ''}${linkText}${signatureText}`,
-      html: htmlBody,
+      html: emailStyle === 'announcement' ? createAnnouncementEmailHtml({ subject, message: `${message || ''}${linkText}${signatureText}` }) : htmlBody,
       attachments
     })
 

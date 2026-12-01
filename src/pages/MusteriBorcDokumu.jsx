@@ -478,55 +478,47 @@ export default function MusteriBorcDokumu() {
 
     if (secili === 'whatsapp' || secili === 'ikisi') {
       const tel = telefonlar(client)
-      if (!tel.length) {
-        if (secili === 'whatsapp') throw new Error('Telefon numarası yok')
+      if (client?.whatsappOptOut || client?.whatsapp_opt_out) {
+        hatalar.push('müşteri WhatsApp mesajı almak istemiyor')
+      } else if (!tel.length) {
         hatalar.push('telefon yok')
       } else {
-        const durumlar = []
         for (const t of tel) {
-          const r = await openWhatsAppWeb({ phone: t, message: mesaj })
-          if (r?.ok === false) {
-            const msg = r?.not || r?.reason || 'WhatsApp gönderilemedi'
-            if (secili === 'whatsapp') throw new Error(msg)
-            hatalar.push(msg)
-            durumlar.push(`${t}: ${msg}`)
-          } else {
-            const detay = r?.otomatik
-              ? `otomatik gönderildi (${r?.kaynak || 'VPS'})`
-              : (r?.sekmeAcildi
-                ? 'hazır mesaj açıldı — GÖNDER tuşuna siz basın'
-                : (r?.not || 'mesaj açıldı'))
-            durumlar.push(`${t}: ${detay}`)
+          try {
+            const sonuc = await openWhatsAppWeb({ phone: t, message: mesaj })
+            if (sonuc?.ok !== true) throw new Error(sonuc?.not || sonuc?.reason || 'WhatsApp işlemi başlatılamadı')
+            yapilan.push(`WhatsApp ${t}: işlem başlatıldı, gönderimi kontrol edin`)
+          } catch (error) {
+            hatalar.push(`WhatsApp ${t}: ${error?.message || 'hata'}`)
           }
         }
-        yapilan.push(`WhatsApp (${tel.length})`)
-        yapilan._whatsappDetay = durumlar.join(' | ')
       }
     }
 
     if (secili === 'email' || secili === 'ikisi') {
       const adresler = epostalar(client)
       if (!adresler.length) {
-        if (secili === 'email') throw new Error('E-posta adresi yok')
         hatalar.push('e-posta yok')
       } else {
         for (const to of adresler) {
-          await sendEmail({
-            toEmail: to,
-            toName: musteriAdi(client),
-            subject: `${bugunTR()} Tarihli Borç Bilgilendirmesi - MUBiS`,
-            message: mesaj,
-            clientId: client.id
-          })
+          try {
+            await sendEmail({
+              toEmail: to,
+              toName: musteriAdi(client),
+              subject: `${bugunTR()} Tarihli Borç Bilgilendirmesi - MUBiS`,
+              message: mesaj,
+              clientId: client.id
+            })
+            yapilan.push(`e-posta ${to}: gönderildi`)
+          } catch (error) {
+            hatalar.push(`e-posta ${to}: ${error?.message || 'hata'}`)
+          }
         }
-        yapilan.push(`e-posta (${adresler.length})`)
       }
     }
 
-    if (!yapilan.length) throw new Error(hatalar.join(', ') || 'Gönderim yapılamadı')
-    const ozet = yapilan.join(' + ')
-    const detay = yapilan._whatsappDetay
-    return detay ? `${ozet} — ${detay}` : ozet
+    if (!yapilan.length) throw new Error(hatalar.join(' · ') || 'Gönderim yapılamadı')
+    return { ozet: [...yapilan, ...hatalar.map(hata => `Hata: ${hata}`), ...(hatalar.length ? ['Tekrar göndermeden önce başarılı işlemleri kontrol edin.'] : [])].join(' · '), kismi: hatalar.length > 0 }
   }
 
   const kanalEtiket = (k) => k === 'tercih' ? 'Müşteri tercihi' : k === 'email' ? 'E-posta' : k === 'ikisi' ? 'WhatsApp + E-posta' : 'WhatsApp'
@@ -540,8 +532,8 @@ export default function MusteriBorcDokumu() {
     setGonderenId(String(client.id))
     setGonderimSonuc('')
     try {
-      const ozet = await kanalGonder(kanal, client, mesaj)
-      setGonderimSonuc(`${musteriAdi(client)}: ${ozet === 'gönderim tercihi yok' ? 'gönderim tercihi "yok" olduğu için gönderilmedi.' : `gönderildi — ${ozet}.`}`)
+      const sonuc = await kanalGonder(kanal, client, mesaj)
+      setGonderimSonuc(`${musteriAdi(client)}: ${sonuc === 'gönderim tercihi yok' ? 'gönderim tercihi "yok" olduğu için gönderilmedi.' : sonuc.ozet}`)
     } catch (e) {
       setGonderimSonuc(`${musteriAdi(client)}: ${e?.message || 'gönderilemedi'}`)
     } finally {
@@ -557,7 +549,8 @@ export default function MusteriBorcDokumu() {
     if (!window.confirm(`${hedefler.length} müşteriye ${kanalEtiket(kanal)} ile borç bilgisi gönderilsin mi?`)) return
     setTopluGonderiyor(true)
     setGonderimSonuc('')
-    let basarili = 0
+    let islenen = 0
+    let kismi = 0
     let atlanan = 0
     const hatalar = []
     const detaylar = []
@@ -566,20 +559,22 @@ export default function MusteriBorcDokumu() {
       const muh = muhasebeDahil ? muhasebeBorc[String(client.id)] : null
       const mesaj = borcMesaji(client, sgk, vergi, muh)
       try {
-        const ozet = await kanalGonder(kanal, client, mesaj)
-        if (ozet === 'gönderim tercihi yok') { atlanan++; continue }
-        basarili++
-        detaylar.push(`${musteriAdi(client)}: ${ozet}`)
-        setGonderimSonuc(`${basarili}/${hedefler.length} gönderildi…\n${detaylar.join('\n')}`)
+        const sonuc = await kanalGonder(kanal, client, mesaj)
+        if (sonuc === 'gönderim tercihi yok') { atlanan++; continue }
+        islenen++
+        if (sonuc.kismi) kismi++
+        detaylar.push(`${musteriAdi(client)}: ${sonuc.ozet}`)
+        setGonderimSonuc(`${islenen}/${hedefler.length} müşteri işlendi…\n${detaylar.join('\n')}`)
       } catch (e) {
         hatalar.push(`${musteriAdi(client)}: ${e?.message || 'hata'}`)
         detaylar.push(`${musteriAdi(client)}: ${e?.message || 'hata'}`)
-        setGonderimSonuc(`${basarili}/${hedefler.length} gönderildi…\n${detaylar.join('\n')}`)
+        setGonderimSonuc(`${islenen}/${hedefler.length} müşteri işlendi…\n${detaylar.join('\n')}`)
       }
     }
     setTopluGonderiyor(false)
     setGonderimSonuc(
-      `Toplu gönderim tamamlandı: ${basarili} başarılı` +
+      `Toplu işlem tamamlandı: ${islenen} müşteri işlendi` +
+      (kismi ? `, ${kismi} kısmi hata` : '') +
       (atlanan ? `, ${atlanan} tercih "yok" (atlandı)` : '') +
       (hatalar.length ? `, ${hatalar.length} hata (${hatalar.slice(0, 3).join(' · ')})` : '') + '.' +
       (detaylar.length ? '\n' + detaylar.join('\n') : '')

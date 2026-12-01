@@ -1300,7 +1300,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
           message: waMessage,
           settings: shareSettings
         })
-        if (waSonuc?.ok === false) {
+        if (waSonuc?.ok === false || (getWhatsAppChannel(shareSettings) === 'web' && waSonuc?.ok !== true)) {
           throw new Error(waSonuc?.not || waSonuc?.reason || 'WhatsApp gonderilemedi')
         }
         const waWeb = getWhatsAppChannel(shareSettings) === 'web'
@@ -1308,14 +1308,16 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
           await logWhatsAppWebSend({
             clientId,
             target: shareForm.recipientPhone.trim(),
-            status: waSonuc?.otomatik ? 'sent' : 'pending'
+            status: 'pending'
           })
         }
         setShareResult({
           ok: true,
           text: waWeb
-            ? (waSonuc?.otomatik ? 'WhatsApp mesaji gonderildi.' : 'WhatsApp mesaji hazirlandi; gonderimi kontrol edin.')
-            : 'WhatsApp mesaji gonderildi.'
+            ? 'WhatsApp işlemi başlatıldı; mesajın gönderildiğini kontrol edin.'
+            : getWhatsAppChannel(shareSettings) === 'api'
+              ? 'Mesaj WhatsApp API tarafından kabul edildi; teslim durumu ayrıca doğrulanmalıdır.'
+              : 'WhatsApp işlemi başlatıldı; mesajın gönderildiğini kontrol edin.'
         })
       }
       clearDocSelection()

@@ -3,15 +3,16 @@ import { useClients } from '../hooks/useClients'
 import {
   Megaphone, Send, MessageCircle, Mail, CheckSquare, Square,
   Search, RefreshCw, CheckCircle, XCircle, Clock, Trash2,
-  ChevronDown, ChevronUp, Bell, FileText, Users, AlertTriangle
+  ChevronDown, ChevronUp, Bell, FileText, AlertTriangle
 } from 'lucide-react'
 import {
   createAnnouncement, getAnnouncements, deleteAnnouncement,
   getRecipientsByAnnouncement, sendAnnouncementToRecipients,
-  getAnnouncementTemplates, formatAnnouncementMessage, addRecipients,
-  addCustomTemplate, deleteCustomTemplate
+  getAnnouncementTemplates, addRecipients,
+  addCustomTemplate, deleteCustomTemplate, updateAnnouncementTemplate
 } from '../services/announcementService'
 import { getSettings } from '../services/settingsService'
+import { clientDisplayName, sortClients } from '../utils/clientDisplay'
 
 export default function DuyuruMerkezi() {
   const { clients, loading: clientsLoading } = useClients()
@@ -39,6 +40,32 @@ export default function DuyuruMerkezi() {
   const [showNewTemplate, setShowNewTemplate] = useState(false)
   const [newTemplateTitle, setNewTemplateTitle] = useState('')
   const [newTemplateMessage, setNewTemplateMessage] = useState('')
+  const [editingTemplate, setEditingTemplate] = useState(null)
+  const [copyStatus, setCopyStatus] = useState('')
+
+  const copyClientPlaceholder = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Pano kullanılamıyor')
+      await navigator.clipboard.writeText('{musteri_adi}')
+      setCopyStatus('Kopyalandı')
+    } catch {
+      setCopyStatus('Kopyalanamadı; metni elle seçip kopyalayın.')
+    }
+  }
+
+  const handleSaveTemplateEdit = () => {
+    if (!editingTemplate.title.trim() || !editingTemplate.message.trim()) {
+      alert('Lütfen başlık ve mesaj girin')
+      return
+    }
+    try {
+      updateAnnouncementTemplate(editingTemplate.id, editingTemplate)
+      setEditingTemplate(null)
+      loadTemplates()
+    } catch (error) {
+      alert('Şablon kaydedilemedi: ' + error.message)
+    }
+  }
 
   useEffect(() => {
     loadSettings()
@@ -93,13 +120,13 @@ export default function DuyuruMerkezi() {
     }
   }
 
-  const filteredClients = clients.filter(c => {
+  const filteredClients = sortClients(clients.filter(c => {
     if (!searchTerm) return true
-    const s = searchTerm.toLowerCase()
-    return (c.name || '').toLowerCase().includes(s) ||
-           (c.company || '').toLowerCase().includes(s) ||
+    const s = searchTerm.toLocaleLowerCase('tr-TR')
+    return clientDisplayName(c).toLocaleLowerCase('tr-TR').includes(s) ||
+           (c.company || '').toLocaleLowerCase('tr-TR').includes(s) ||
            (c.phone || '').includes(s)
-  })
+  }))
 
   const handleSelectAll = () => {
     if (selectAll) {
@@ -303,7 +330,9 @@ export default function DuyuruMerkezi() {
                 rows={5}
                 className="w-full bg-blue-950/50 border border-blue-700/50 rounded-lg py-2 px-3 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-400 resize-none"
               />
-              <p className="text-xs text-gray-500 mt-1">Ipucu: {'{musteri_adi}'} yazarak musteri ismini otomatik ekleyebilirsiniz.</p>
+              <p className="text-xs text-gray-400 mt-1">
+                İpucu: <button type="button" onClick={copyClientPlaceholder} className="text-yellow-400 underline hover:text-yellow-300" title="Kopyalamak için tıklayın">{'{musteri_adi}'}</button> yazarak müşteri ismini otomatik ekleyebilirsiniz. <span role="status">{copyStatus}</span>
+              </p>
             </div>
           </div>
 
@@ -357,7 +386,7 @@ export default function DuyuruMerkezi() {
                       <Square className="w-4 h-4 text-gray-500 shrink-0" />
                     )}
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm text-white truncate">{client.company || client.name}</div>
+                      <div className="text-sm text-white truncate">{clientDisplayName(client)}</div>
                       <div className="text-xs text-gray-500">
                         {client.phone || 'Telefon yok'} • {client.email || 'E-posta yok'}
                       </div>
@@ -401,7 +430,7 @@ export default function DuyuruMerkezi() {
                 ) : (
                   <>
                     <AlertTriangle className="w-5 h-5 text-yellow-400" />
-                    <span className="text-yellow-400 font-medium">Gonderim Kismen Tamamlandi</span>
+                    <span className="text-yellow-400 font-medium">{sendResult.sent > 0 ? 'Gönderim Kısmen Tamamlandı' : 'Gönderim Başarısız'}</span>
                   </>
                 )}
               </div>
@@ -410,6 +439,13 @@ export default function DuyuruMerkezi() {
                 Basarisiz: <span className="text-red-400 font-medium">{sendResult.failed}</span> |
                 Toplam: <span className="text-white font-medium">{sendResult.total}</span>
               </div>
+              {sendResult.errors?.length > 0 && (
+                <ul className="mt-3 space-y-1 text-sm text-red-300">
+                  {sendResult.errors.map((error, index) => (
+                    <li key={index}>{error.client} ({error.channel}): {error.message}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -548,7 +584,9 @@ export default function DuyuruMerkezi() {
                   rows={4}
                   className="w-full bg-blue-950/50 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-yellow-400 resize-none"
                 />
-                <p className="text-xs text-gray-500 mt-1">Ipucu: {'{musteri_adi}'} yazarak musteri ismini otomatik ekleyebilirsiniz.</p>
+                <p className="text-xs text-gray-400 mt-1">
+                İpucu: <button type="button" onClick={copyClientPlaceholder} className="text-yellow-400 underline hover:text-yellow-300" title="Kopyalamak için tıklayın">{'{musteri_adi}'}</button> yazarak müşteri ismini otomatik ekleyebilirsiniz. <span role="status">{copyStatus}</span>
+              </p>
               </div>
               <button
                 onClick={handleAddTemplate}
@@ -559,6 +597,21 @@ export default function DuyuruMerkezi() {
             </div>
           )}
 
+          <p className="text-xs text-gray-400">Şablonlar bu tarayıcıda saklanır; diğer cihazlarla paylaşılmaz.</p>
+          {editingTemplate && (
+            <div className="bg-blue-900/20 rounded-xl p-4 border border-blue-800/30 space-y-3">
+              <label className="text-sm text-white block">Şablon Başlığı
+                <input value={editingTemplate.title} onChange={e => setEditingTemplate({ ...editingTemplate, title: e.target.value })} className="w-full mt-1 bg-blue-950/50 border border-blue-700/50 rounded-lg py-2 px-3 text-white" />
+              </label>
+              <label className="text-sm text-white block">Mesaj İçeriği
+                <textarea value={editingTemplate.message} onChange={e => setEditingTemplate({ ...editingTemplate, message: e.target.value })} rows={5} className="w-full mt-1 bg-blue-950/50 border border-blue-700/50 rounded-lg py-2 px-3 text-white resize-y" />
+              </label>
+              <div className="flex gap-3">
+                <button type="button" onClick={handleSaveTemplateEdit} className="btn-primary px-4 py-2 rounded-lg text-sm">Değişiklikleri Kaydet</button>
+                <button type="button" onClick={() => setEditingTemplate(null)} className="px-4 py-2 text-sm text-gray-300 hover:text-white">İptal</button>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {templates.map(t => (
               <div
@@ -583,15 +636,20 @@ export default function DuyuruMerkezi() {
                   )}
                 </div>
                 <p className="text-xs text-gray-400 line-clamp-3 mb-3">{t.message}</p>
-                <button
-                  onClick={() => {
-                    handleTemplateSelect(t)
-                    setActiveTab('yeni')
-                  }}
-                  className="text-xs text-blue-400 hover:text-blue-300"
-                >
-                  Kullanmak icin tiklayin →
-                </button>
+                <div className="flex gap-4">
+                  <button
+                    onClick={() => {
+                      handleTemplateSelect(t)
+                      setActiveTab('yeni')
+                    }}
+                    className="text-xs text-blue-400 hover:text-blue-300"
+                  >
+                    Kullanmak için tıklayın →
+                  </button>
+                  <button type="button" onClick={() => setEditingTemplate({ ...t })} className="text-xs text-yellow-400 hover:text-yellow-300">
+                    Düzenle
+                  </button>
+                </div>
               </div>
             ))}
           </div>

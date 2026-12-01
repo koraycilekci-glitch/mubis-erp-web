@@ -15,6 +15,7 @@ import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNot
 import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretBaslangicOncesiAy, ucretTarifeleri } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
+import { validateTamiPaymentLink } from '../utils/tamiPaymentLink'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
@@ -278,6 +279,8 @@ export default function OdemeTakip() {
   const [linkProvider, setLinkProvider] = useState('paytr')
   const [linkLoading, setLinkLoading] = useState(false)
   const [linkUrl, setLinkUrl] = useState('')
+  const [manualTamiLink, setManualTamiLink] = useState('')
+  const [manualTamiSelected, setManualTamiSelected] = useState(false)
   const [linkError, setLinkError] = useState('')
   const [linkMessage, setLinkMessage] = useState('')
   const [linkSending, setLinkSending] = useState('') // 'mail' | 'whatsapp' | ''
@@ -494,6 +497,8 @@ export default function OdemeTakip() {
     const tutar = ozet.kalanBorc > 0 ? Math.round(ozet.kalanBorc) : 0
     setLinkAmount(tutar > 0 ? String(tutar) : '')
     setLinkUrl('')
+    setManualTamiLink('')
+    setManualTamiSelected(false)
     setLinkError('')
     let bankInfo = null
     try { bankInfo = await getBankInfo() } catch { /* banka satiri atlanir */ }
@@ -535,6 +540,10 @@ export default function OdemeTakip() {
 
   const sendLinkViaWhatsApp = async () => {
     if (!linkUrl) return
+    if (selectedClient?.whatsappOptOut || selectedClient?.whatsapp_opt_out) {
+      alert('Müşteri WhatsApp mesajı almak istemiyor; gönderim yapılmadı.')
+      return
+    }
     const phone = selectedClient?.phone || selectedClient?.telefon || ''
     if (!phone) {
       alert('Musterinin telefon numarasi kayitli degil. Musteri kartindan telefon girin.')
@@ -547,7 +556,7 @@ export default function OdemeTakip() {
       const channel = getWhatsAppChannel(settings)
       if (channel === 'web') {
         const waSonuc = await openWhatsAppWeb({ phone, message: fullMessage })
-        if (waSonuc?.ok === false) {
+        if (waSonuc?.ok !== true) {
           await logWhatsAppWebSend({
             clientId: selectedClient.id,
             target: phone,
@@ -559,12 +568,13 @@ export default function OdemeTakip() {
         await logWhatsAppWebSend({
           clientId: selectedClient.id,
           target: phone,
-          status: waSonuc?.otomatik ? 'sent' : 'pending'
+          status: 'pending'
         })
+        alert('WhatsApp işlemi başlatıldı; mesajın gönderildiğini WhatsApp üzerinden kontrol edin.')
       } else {
         await sendShareDocumentsViaWhatsApp({ phone, message: fullMessage, settings })
+        alert(channel === 'api' ? 'Mesaj WhatsApp API tarafından kabul edildi. Teslim durumu ayrıca doğrulanmalıdır.' : 'WhatsApp işlemi başlatıldı; mesajın gönderildiğini kontrol edin.')
       }
-      alert('Odeme linki WhatsApp ile gonderildi.')
     } catch (err) {
       alert('WhatsApp gonderilemedi: ' + (err.message || 'Bilinmeyen hata'))
     } finally {
@@ -572,9 +582,24 @@ export default function OdemeTakip() {
     }
   }
 
+  const useManualTamiLink = () => {
+    try {
+      const url = validateTamiPaymentLink(manualTamiLink)
+      setLinkUrl(url)
+      setManualTamiSelected(true)
+      setLinkError('')
+    } catch (err) {
+      setLinkUrl('')
+      setManualTamiSelected(false)
+      setLinkError(err.message)
+    }
+  }
+
   const createPaymentLink = async (event) => {
     event.preventDefault()
     if (!selectedClient?.id) return
+    setLinkUrl('')
+    setManualTamiSelected(false)
     const tutar = parseTurkishNumber(linkAmount)
     if (!tutar || tutar <= 0) {
       setLinkError('Gecerli bir tutar girin. Orn: 5.000,00')
@@ -1007,12 +1032,10 @@ export default function OdemeTakip() {
                         <input type="checkbox" checked={selectedIds.includes(r.id)} onChange={() => toggleSecim(r.id)}
                           className="accent-yellow-400 w-3.5 h-3.5 cursor-pointer shrink-0" />
                         <span className="text-white font-medium" title={r.name || r.company || ''}>{kisaAd(r.name || r.company || '-')}</span>
-                        {linkProvider !== 'eft' && (
-                          <button onClick={() => openLinkForm(r)} title="Online Ödeme Linki Gönder"
-                            className="p-1 rounded text-purple-400 hover:bg-purple-500/20 transition-colors">
-                            <CreditCard className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button onClick={() => openLinkForm(r)} title="Online Ödeme Linki Gönder"
+                          className="p-1 rounded text-purple-400 hover:bg-purple-500/20 transition-colors">
+                          <CreditCard className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </td>
                     <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-gray-300 whitespace-nowrap min-w-[110px]" style={{ left: 228 }}>
@@ -1435,7 +1458,7 @@ export default function OdemeTakip() {
           <div className="bg-blue-900 rounded-2xl border border-purple-700/50 shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
               <div>
-                <h3 className="text-lg font-bold text-white flex items-center gap-2"><CreditCard className="w-5 h-5 text-purple-400" /> Online Ödeme Linki ({linkProvider === 'odeal' ? 'Odeal' : 'PayTR'})</h3>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2"><CreditCard className="w-5 h-5 text-purple-400" /> Online Ödeme Linki</h3>
                 <p className="text-gray-400 text-sm">{selectedClient.name || selectedClient.company}</p>
               </div>
               <button onClick={() => setShowLinkModal(false)} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
@@ -1456,10 +1479,22 @@ export default function OdemeTakip() {
                   </button>
                 </div>
               </div>
+              <div className="rounded-lg bg-blue-900/40 border border-blue-700/50 p-3 space-y-2">
+                <label className="text-gray-300 text-xs block" htmlFor="tami-manual-link">Tami portalında oluşturulan Linkli Ödeme bağlantısı</label>
+                <div className="flex gap-2">
+                  <input id="tami-manual-link" type="url" value={manualTamiLink}
+                    onChange={(event) => { setManualTamiLink(event.target.value); if (manualTamiSelected) { setLinkUrl(''); setManualTamiSelected(false) } }}
+                    placeholder="https://...tami.com.tr/..."
+                    className="flex-1 min-w-0 bg-blue-950/50 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-xs" />
+                  <button type="button" onClick={useManualTamiLink} className="px-3 py-2 bg-blue-600 text-white rounded-lg text-xs font-medium">Bağlantıyı kullan</button>
+                </div>
+                <p className="text-yellow-300 text-xs">Göndermeden önce bağlantının kendi Tami hesabınıza ve bu müşteriye ait doğru tutara yönlendiğini kontrol edin. Bağlantıyı kullanmak ödeme kaydı oluşturmaz; tahsilatı Tami portalından kontrol edin. Bağlantı bu ekranda kalıcı olarak saklanmaz.</p>
+                <p className="text-gray-400 text-xs">Tami Linkli Ödeme için otomatik bağlantı oluşturma desteği doğrulanmadığından bu bağlantıyı Tami portalında oluşturun.</p>
+              </div>
               {linkError && <p className="text-red-400 text-xs">{linkError}</p>}
               {linkUrl && (
                 <div className="rounded-lg bg-blue-900/40 border border-purple-500/30 p-3 space-y-3">
-                  <p className="text-green-400 text-xs font-medium">Link oluşturuldu ve panoya kopyalandı:</p>
+                  <p className="text-green-400 text-xs font-medium">{manualTamiSelected ? 'Tami bağlantısı paylaşım için hazır:' : 'Link oluşturuldu:'}</p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input type="text" readOnly value={linkUrl} className="flex-1 min-w-[180px] bg-blue-950/50 border border-purple-500/30 rounded-lg px-3 py-2 text-white text-xs" />
                     <button type="button" onClick={() => { navigator.clipboard.writeText(linkUrl); alert('Link panoya kopyalandi.') }} className="px-3 py-2 bg-purple-500 text-white rounded-lg text-xs font-medium hover:bg-purple-400 flex items-center gap-1">

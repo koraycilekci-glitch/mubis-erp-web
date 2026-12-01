@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer'
 import { createClient } from '@supabase/supabase-js'
+import { createAnnouncementEmailHtml } from '../src/utils/announcementEmail.js'
 
 // CORS headers
 const corsHeaders = {
@@ -23,7 +24,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { toEmail, toName, subject, message, documentUrl, documents, clientId, beyanType, year, month, documentType } = req.body || {}
+    const { toEmail, toName, subject, message, documentUrl, documents, clientId, beyanType, year, month, documentType, emailStyle } = req.body || {}
 
     if (!toEmail || !subject) {
       res.status(400).setHeader('Content-Type', 'application/json')
@@ -127,7 +128,7 @@ export default async function handler(req, res) {
       to: toEmail,
       subject,
       text: `${message || ''}${linkText}${signatureText}`,
-      html: htmlBody,
+      html: emailStyle === 'announcement' ? createAnnouncementEmailHtml({ subject, message: `${message || ''}${linkText}${signatureText}` }) : htmlBody,
       attachments
     })
 

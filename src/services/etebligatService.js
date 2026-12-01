@@ -110,6 +110,8 @@ export async function etebligatlariSorgula(client, giris = null, { belgeleriIndi
       .select('belge_no')
       .eq('client_id', client.id)
       .not('belge_no', 'is', null)
+      .not('file_url', 'is', null)
+      .neq('file_url', '')
     if (kayitli && kayitli.length) kayitliBelgeler = kayitli.map(k => String(k.belge_no).trim()).filter(Boolean)
   } catch { /* tablo yok — tum belgeler indirilir */ }
 
@@ -255,6 +257,9 @@ export async function sgkEtebligatlariSorgula(client, onDurum = null) {
     tc,
     edevletSifre: edevletPass,
     kaynak: 'sgk'
+  }, 10 * 60 * 1000, null, {
+    yerelYedek: false,
+    yerelYedekKapaliMesaj: 'İstanbul sunucusuna (VPS) ulaşılamadı; SGK e-Tebligat sorgusu yerel bilgisayardan yapılmaz. Lütfen birkaç dakika sonra tekrar deneyin.'
   })
   if (!res?.ok) return res
 
@@ -504,6 +509,9 @@ export async function etebligatBelgesiAl(client, satir, giris = null) {
     parola: bilgiler.dvs_password,
     belgeNo: satir.belge_no,
     dosyaOneki: onek
+  }, undefined, undefined, {
+    yerelYedek: false,
+    yerelYedekKapaliMesaj: 'İstanbul sunucusuna (VPS) ulaşılamadı; e-Tebligat belgesi yerel bilgisayardan indirilmez.'
   })
   if (!res.ok) return res
 

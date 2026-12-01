@@ -23,6 +23,7 @@ export const MENU = [
     id: 'beyan-takip', icon: CalendarDays, label: 'Beyan Takip',
     children: [
       { to: '/admin/aylik-beyan-takip', icon: CalendarDays, label: 'Aylık Beyan Takip' },
+      { to: '/admin/edefter-gonderim-listesi', icon: FileCheck, label: 'e-Defter Gönderim Listesi' },
       { to: '/admin/beyanname-kontrol', icon: ClipboardCheck, label: 'Beyanname Kontrol Listesi' },
       { to: '/admin/kontrol-merkezi', icon: TableProperties, label: 'Kontrol Merkezi' },
       { to: '/admin/defter-turu-gecisi', icon: BarChart3, label: 'Defter Türü Geçişi' }

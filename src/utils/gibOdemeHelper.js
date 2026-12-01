@@ -972,16 +972,16 @@ function sunucuZorunluBasliklar(ek = {}) {
 }
 
 export async function sunucuDosyaGetir(ad) {
-  const r = await yardimciFetch(`${YARDIMCI_BASE()}/dosya?ad=${encodeURIComponent(ad)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(120000) })
+  const r = await yardimciFetch(`${sunucuProxyTaban()}/dosya?ad=${encodeURIComponent(ad)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(120000) })
   if (!r.ok) throw new Error('Belge sunucudan okunamadi')
   return r.blob()
 }
 
 export async function sunucuDosyalariListele() {
-  const r = await yardimciFetch(`${YARDIMCI_BASE()}/dosyalar`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(20000) })
+  const r = await yardimciFetch(`${sunucuProxyTaban()}/dosyalar?sunucu=0`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(20000) })
   const j = await r.json()
   if (!j?.ok) throw new Error(j?.error || 'Dosya listesi alinamadi')
-  return j.dosyalar || []
+  return (j.dosyalar || []).map(dosya => ({ ...dosya, kaynak: 'sunucu' }))
 }
 
 // 2.7.442: Son Luca sorgusunda EDEFTER (Luca aktarim) klasorune kopyalanan

@@ -6,7 +6,7 @@ import {
   Inbox, RefreshCw, Search, Download, Eye, EyeOff,
   MessageCircle, Mail, AlertTriangle, Loader2, Trash2, Users, Clock, X
 } from 'lucide-react'
-import { gibYardimciDurumu } from '../utils/gibOdemeHelper'
+import { sunucuYardimciDurumu } from '../utils/gibOdemeHelper'
 import {
   etebligatlariGetir, etebligatlariSorgula, etebligatlariTopluBelgeIndir, sgkEtebligatlariSorgula,
   etebligatBelgesiAl, okunduAyarla, kullaniciOkunduSeti, gonderimKaydet, etebligatSil, tebligatPdfGetir, yeniTebligatlariTemizle
@@ -50,7 +50,7 @@ export default function Tebligatlar() {
     if (uyariMusteriId) setSeciliId(String(uyariMusteriId))
   }, [uyariMusteriId])
   const [satirlar, setSatirlar] = useState([])
-  const [durum, setDurum] = useState('') // yardimci durumu: ok | kurulu-degil | ...
+  const [durum, setDurum] = useState('')
   const [kaynakSecim, setKaynakSecim] = useState('vergi') // 'vergi' | 'sgk'
   const [sgkAsama, setSgkAsama] = useState('') // SGK sorgu asamasi metni
   const [filtreOkundu, setFiltreOkundu] = useState('') // '' | false | true
@@ -167,7 +167,7 @@ export default function Tebligatlar() {
   }
 
   useEffect(() => {
-    gibYardimciDurumu().then(setDurum).catch(() => setDurum('kurulu-degil'))
+    sunucuYardimciDurumu().then(setDurum).catch(() => setDurum('kapali'))
     getSettings().then(setSettings).catch(() => {})
     gonderimYukle().catch(() => {})
   }, [])
@@ -250,11 +250,11 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       // SGK: e-Devlet uzerinden (yardimci e-Tebligatlarim sayfasini acar,
       // kullanici guvenlik kodunu girer, PDF'ler otomatik iner)
       if (kaynakSecim === 'sgk') {
-        setMesaj({ tip: 'ok', metin: 'e-Devlet penceresi açılıyor — TC, şifre ve güvenlik kodu otomatik doldurulacak, tebligatlar otomatik indirilecek. Sayfayı kapatmayın.' })
+        setMesaj({ tip: 'ok', metin: 'SGK e-Tebligat sorgusu VPS üzerinden başlatılıyor. e-Devlet güvenlik kodu otomatik doldurulacak; bu sayfayı açık tutun.' })
         const res = await sgkEtebligatlariSorgula(seciliMusteri, (asama) => {
           const asamalar = {
             'edevlet-aciliyor': 'e-Devlet giriş ekranı açılıyor…',
-            'captcha-bekleniyor': 'Güvenlik kodu otomatik dolduruluyor; gerekirse yardımcı programın penceresinde elle girip GİRİŞ\'e basın…',
+            'captcha-bekleniyor': 'VPS e-Devlet güvenlik kodunu otomatik dolduruyor…',
             'dosya-bekleniyor': 'Giriş yapıldı — SGK tebligatları indiriliyor, bekleyin…'
           }
           setSgkAsama(asamalar[asama] || '')
@@ -262,10 +262,10 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         if (!res.ok) {
           const nedenler = {
             'edevlet-bilgi-eksik': 'Müşteri kaydında e-Devlet TC + şifresi eksik (veya işaretli ortak yok).',
-            'kurulu-degil': 'Yardımcı program çalışmıyor. Bilgisayarınızdan mubis-gib-yardimci.exe ile başlatın.',
-            'erisim-engelli': 'Yardımcı programın eski bir sürümü çalışıyor. Güncelleyin.',
-            'servis-yanit-vermedi': 'Yardımcı program yanıt vermedi, tekrar deneyin.',
-            'sgk-belge-yok': res.not || 'Yeni SGK tebligatı inmedi. Yardımcı programın penceresinde e-Devlet girişi tamamlandı mı?'
+            'kurulu-degil': 'VPS yardımcısına ulaşılamadı. Lütfen daha sonra tekrar deneyin.',
+            'erisim-engelli': 'VPS yardımcısının sürümü uyumlu değil. Sunucu yöneticisine bildirin.',
+            'servis-yanit-vermedi': 'VPS yardımcısı yanıt vermedi, tekrar deneyin.',
+            'sgk-belge-yok': res.not || 'Yeni SGK tebligatı inmedi. VPS e-Devlet girişini tamamlayamadıysa daha sonra tekrar deneyin.'
           }
           setMesaj({ tip: 'hata', metin: nedenler[res.reason] || 'Sorgu başarısız: ' + (res.reason || res.hata || 'bilinmeyen') })
         } else {
@@ -800,19 +800,19 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
             Otomatik Sorgu
           </button>
           <span className={`text-xs px-2 py-1 rounded-full ${yardimciTamam ? 'bg-green-600/20 text-green-300' : 'bg-red-600/20 text-red-300'}`}>
-            {yardimciTamam ? 'Yardımcı program çalışıyor' : 'Yardımcı program kapalı'}
+            {durum === '' ? 'VPS bağlantısı kontrol ediliyor' : yardimciTamam ? 'VPS yardımcısı çalışıyor' : durum === 'yetki' ? 'VPS erişim yetkisi yok' : 'VPS yardımcısına ulaşılamıyor'}
           </span>
         </div>
         {!yardimciTamam && (
           <p className="text-xs text-gray-400 mt-2 flex items-center gap-1">
             <AlertTriangle className="w-3.5 h-3.5 text-yellow-400" />
-            Sorgulama ve indirme için bilgisayarınızda MUBiS GIB Yardımcı Programı çalışmalı.
+            {kaynakSecim === 'sgk' ? 'SGK e-Tebligat sorgusu VPS üzerinden yapılır; bağlantıyı veya oturum yetkisini kontrol edin.' : 'Vergi e-Tebligat sorgusu VPS üzerinden yapılır; bağlantıyı veya oturum yetkisini kontrol edin.'}
           </p>
         )}
         {kaynakSecim === 'sgk' && yardimciTamam && (
           <p className="text-xs text-gray-400 mt-2 flex items-center gap-1">
             <AlertTriangle className="w-3.5 h-3.5 text-yellow-400" />
-            SGK tebligatları e-Devlet üzerinden alınır: güvenlik kodu otomatik doldurulur; gerekirse pencerede elle girebilirsiniz.
+            SGK tebligatları VPS üzerinden e-Devlet ile alınır; güvenlik kodu otomatik doldurulur. Bu sayfayı açık tutun.
           </p>
         )}
         {sgkAsama && (

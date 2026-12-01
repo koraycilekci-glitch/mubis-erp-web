@@ -37,6 +37,7 @@ const DocumentCenter = lazy(() => import('./pages/DocumentCenter'))
 const SmartImport = lazy(() => import('./pages/SmartImport'))
 const ClientBeyanProfile = lazy(() => import('./pages/ClientBeyanProfile'))
 const AylikBeyanTakip = lazy(() => import('./pages/AylikBeyanTakip'))
+const EDefterGonderimListesi = lazy(() => import('./pages/EDefterGonderimListesi'))
 const ClientBeyanTakip = lazy(() => import('./pages/ClientBeyanTakip'))
 const MusteriListesi = lazy(() => import('./pages/MusteriListesi'))
 const SetupPage = lazy(() => import('./pages/SetupPage'))
@@ -270,6 +271,7 @@ function AppContent() {
           <Route path="/admin/client/:id/beyan-profile" element={<ClientBeyanProfile />} />
           <Route path="/admin/beyan-takip" element={<Navigate to="/admin/aylik-beyan-takip" replace />} />
           <Route path="/admin/aylik-beyan-takip" element={<AylikBeyanTakip />} />
+          <Route path="/admin/edefter-gonderim-listesi" element={<EDefterGonderimListesi />} />
           <Route path="/admin/client/:id/beyan-takip" element={<ClientBeyanTakip />} />
           <Route path="/admin/ayarlar" element={<Settings />} />
           <Route path="/admin/hesaplamalar" element={<PratikHesaplamalar />} />

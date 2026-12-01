@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase'
 import { getWhatsAppConfig, getSMTPConfig, getSettings } from './settingsService'
 import { gibYardimciIs, yardimciIsSunucu, yerelYardimciUygunMu } from '../utils/gibOdemeHelper'
+import { createAnnouncementEmailHtml } from '../utils/announcementEmail'
 
 const WHATSAPP_API_VERSION = 'v18.0'
 
@@ -215,7 +216,8 @@ export async function sendEmail({
   year,
   month,
   documentType,
-  settings = null
+  settings = null,
+  emailStyle = null
 }) {
   // Ayarlar parametre gelmediyse veya eksikse ayarlardan yukle
   let smtpSettings = settings
@@ -245,6 +247,7 @@ export async function sendEmail({
       toName,
       subject,
       mesaj: message,
+      html: emailStyle === 'announcement' ? createAnnouncementEmailHtml({ subject, message }) : undefined,
       documents: documents || (documentUrl ? [{ url: documentUrl, name: 'belge.pdf' }] : [])
     }, 120000)
     if (res?.ok) {
@@ -270,6 +273,7 @@ export async function sendEmail({
     toName,
     subject,
     message,
+    emailStyle,
     documentUrl,
     documents,
     clientId,
@@ -503,67 +507,22 @@ export async function sendShareDocumentsViaWhatsApp({ phone, message, settings =
     return openWhatsAppWeb({ phone, message })
   }
 
+  const to = normalizePhone(phone)
+  if (!to) throw new Error('Gecerli telefon numarasi bulunamadi')
+
+  if (channel === 'masaustu') {
+    const result = await gibYardimciIs('whatsapp-desktop-gonder', { telefon: to, mesaj: message })
+    if (result?.ok !== true || result?.gonderildi !== true) {
+      throw new Error(result?.not || result?.reason || 'WhatsApp masaüstü gönderimi doğrulanamadı')
+    }
+    return result
+  }
+
   const config = getWhatsAppConfig(settings)
   if (!config.phoneNumberId || !config.accessToken) {
     throw new Error('WhatsApp API ayarlari eksik')
   }
 
-  const to = normalizePhone(phone)
-  if (!to) throw new Error('Gecerli telefon numarasi bulunamadi')
-
-  // Once sablon ile gondermeyi dene (24 saat kurali icin)
-  try {
-    const templateBody = {
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to,
-      type: 'template',
-      template: {
-        name: 'hello_world',
-        language: { code: 'en_US' }
-      }
-    }
-
-    const templateRes = await fetch(getWhatsAppApiUrl(config.phoneNumberId), {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.accessToken}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(templateBody)
-    })
-
-    const templateData = await templateRes.json()
-    if (templateRes.ok) {
-      // Sablon basarili, simdi asil mesaji gonder
-      const textBody = {
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to,
-        type: 'text',
-        text: { body: message }
-      }
-
-      const textRes = await fetch(getWhatsAppApiUrl(config.phoneNumberId), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${config.accessToken}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(textBody)
-      })
-
-      const textData = await textRes.json()
-      if (textRes.ok) return textData
-      // Text basarisiz olsa bile sablon gitti, hata verme
-      return templateData
-    }
-    // Sablon basarisizsa direkt text dene
-  } catch (templateErr) {
-    console.log('Sablon gonderimi basarisiz, direkt text deneniyor:', templateErr.message)
-  }
-
-  // Direkt text mesaji gonder
   const body = {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
@@ -581,11 +540,12 @@ export async function sendShareDocumentsViaWhatsApp({ phone, message, settings =
     body: JSON.stringify(body)
   })
 
-  const data = await res.json()
-  if (!res.ok) {
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.error) {
     const msg = data.error?.message || data.error?.error_user_msg || 'WhatsApp mesaji gonderilemedi'
     throw new Error(msg)
   }
+  if (!data.messages?.[0]?.id) throw new Error('WhatsApp API mesajı kabul ettiğini doğrulamadı')
   return data
 }
 

@@ -15,7 +15,7 @@ const simdikiYil = () => new Date().getFullYear()
 
 export function sayiYil(deger) {
   const y = parseInt(String(deger ?? ''), 10)
-  return Number.isFinite(y) && y > 1900 && y < 2200 ? y : null
+  return Number.isFinite(y) && y >= 1901 && y <= 2199 ? y : null
 }
 
 export function lucaBilgileri(client) {

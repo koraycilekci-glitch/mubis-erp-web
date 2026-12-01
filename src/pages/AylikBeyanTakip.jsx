@@ -29,6 +29,7 @@ import { getTahakkukList, getBeyanList, sumTahakkukTutar, oluTahakkukTemizle } f
 import { gibBelgeIndirVeYukle, beyanOnayOtomatikIndir, tahakkuklariGonder } from '../services/gibIndirmeService'
 import { beyannameKayitlariGetir, donemKapsiyor } from '../services/beyannameService'
 import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari } from '../utils/beyanKapanis'
+import { sgkBeyanHesabiGetir, sgkBeyanTipleri, sgkTuruMu } from '../utils/sgkIsyerleri'
 
 // 2.7.497: Beyanname Kontrol Listesi'nde GİB'de "onaylı" görünen (Gönderildi)
 // beyannameler aylık takipte de "Onaylandı" işaretlenir. GİB kaydındaki `tur`
@@ -137,6 +138,8 @@ export default function AylikBeyanTakip() {
     { id: 'edefter', label: 'e-Defter', icon: '📓' },
     { id: 'muhtasar_3aylik', label: 'Muhtasar (3 Aylık)', icon: '📄' },
   ]
+  const sgkFiltreTipleri = [...new Map(clients.flatMap(c => sgkBeyanTipleri(c)).map(tip => [tip.id, tip])).values()]
+  const beyanSecenekleri = [...beyanTipleri.filter(tip => tip.id !== 'sgk'), ...sgkFiltreTipleri]
 
   const statusOptions = [
     { id: 'all', label: 'Tüm Durumlar', color: 'gray' },
@@ -358,11 +361,13 @@ export default function AylikBeyanTakip() {
     // en gec 26'si (tatil/hafta sonunda ilk is gunu); ODEME zamanı ayin son
     // gunudur — hafta sonu/tatile denk gelirse TAKIP EDEN ilk is gunune
     // ILERI ertelenir (Ekim 2026: 31 Cumartesi -> 2 Kasim Pazartesi)
-    if (checkProfile('sgk', M).active || kapanmisBeyanGoster('sgk', [M], Y)) {
-      addResult('sgk', 'SGK', '🏥', [M], Y,
-        getFormattedBeyanDeadline(filingY, filingM, 26),
-        `${getMonthName(filingM)} ${filingY}`,
-        getFormattedSgkOdemeGunu(filingY, filingM))
+    for (const sgkTip of sgkBeyanTipleri(client)) {
+      if (checkProfile(sgkTip.id, M).active || kapanmisBeyanGoster(sgkTip.id, [M], Y)) {
+        addResult(sgkTip.id, sgkTip.label, '🏥', [M], Y,
+          getFormattedBeyanDeadline(filingY, filingM, 26),
+          `${getMonthName(filingM)} ${filingY}`,
+          getFormattedSgkOdemeGunu(filingY, filingM))
+      }
     }
 
     // Muhtasar (Aylik) - sonraki ayin 26'si; hafta sonu/tatilde ertelenir
@@ -793,7 +798,7 @@ export default function AylikBeyanTakip() {
             // sonra yazılır. Belge inmediyse/yüklenmeden asla gönderildi
             // işaretlenmez; durum "Onaylandı"da kalır.
             if (newStatus === 'onaylandi' && r?.sayi > 0) {
-              if (beyan.type === 'sgk') {
+              if (sgkTuruMu(beyan.type)) {
                 const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: beyan.label && /muhtasar/i.test(beyan.label) ? beyan.label : 'Muhtasar' }
                 const okM = await persistStatus(clientId, muhtasarBeyan, 'onaylandi')
                 if (okM) bildiriGoster(`${onaylananMusteri.name}: SGK belgeleri yüklendi — Aylık Muhtasar beyanı "Onaylandı" olarak işaretlendi.`, 'success')
@@ -809,7 +814,7 @@ export default function AylikBeyanTakip() {
                   if (g?.ok && !g?.atlandi) {
                     console.log('[tahakkuk-gonderim] gonderildi (teyit):', onaylananMusteri.name)
                     // 2.7.157: SGK gonderiminde SGK + Aylık Muhtasar birlikte "Gönderildi"
-                    if (beyan.type === 'sgk') {
+                    if (sgkTuruMu(beyan.type)) {
                       const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: beyan.label && /muhtasar/i.test(beyan.label) ? beyan.label : 'Muhtasar' }
                       await persistStatus(clientId, beyan, 'tahakkuk_gonderildi')
                       await persistStatus(clientId, muhtasarBeyan, 'tahakkuk_gonderildi')
@@ -1103,7 +1108,7 @@ export default function AylikBeyanTakip() {
     try {
       await gibBelgeIndirVeYukle({
         clientId,
-        client,
+        client: sgkTuruMu(beyan.type) ? { ...client, sgkHesap: sgkBeyanHesabiGetir(client, beyan.type) } : client,
         statusKey: `${beyan.belongYear}_${beyan.belongMonths[0]}_${beyan.type}`,
         year: beyan.belongYear,
         month: beyan.belongMonths[0],
@@ -1564,7 +1569,7 @@ export default function AylikBeyanTakip() {
   const exportToExcel = () => {
     const rows = []
     const beyanLabel = selectedBeyan !== 'all' 
-      ? beyanTipleri.find(b => b.id === selectedBeyan)?.label || '' 
+      ? beyanSecenekleri.find(b => b.id === selectedBeyan)?.label || ''
       : 'Tum Beyanlar'
     filteredData.forEach(client => {
       client.beyanlar?.forEach(b => {
@@ -1593,7 +1598,7 @@ export default function AylikBeyanTakip() {
 
   const exportToPdf = () => {
     const beyanLabel = selectedBeyan !== 'all' 
-      ? beyanTipleri.find(b => b.id === selectedBeyan)?.label || '' 
+      ? beyanSecenekleri.find(b => b.id === selectedBeyan)?.label || ''
       : 'Tum Beyanlar'
     let html = `<html><head><meta charset="utf-8"><title>Beyan Takip - ${beyanLabel} - ${months[selectedMonth]} ${selectedYear}</title>
     <style>body{font-family:Arial,sans-serif;padding:20px}h1{font-size:18px;margin-bottom:5px}
@@ -1733,7 +1738,7 @@ export default function AylikBeyanTakip() {
               // e-Defter gorunumunde baska bir beyan tipi secilirse liste görünümüne dön
               if (viewMode === 'edefter' && v !== 'all' && v !== 'edefter') setViewMode('table')
             }} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
-              {beyanTipleri.map(b => (
+              {beyanSecenekleri.map(b => (
                 <option key={b.id} value={b.id}>{b.icon} {b.label}</option>
               ))}
             </select>
@@ -1785,7 +1790,7 @@ export default function AylikBeyanTakip() {
         const ucAylikSecili = selectedBeyan === 'muhtasar_3aylik'
         const tumModu = selectedBeyan === 'all'
         const mType = selectedBeyan !== 'all' ? (ucAylikSecili ? 'muhtasar' : selectedBeyan) : 'kdv'
-        const mLabel = tumModu ? 'Tüm Beyanlar' : ucAylikSecili ? 'Muhtasar (3 Aylık)' : beyanTipleri.find(b => b.id === mType)?.label || mType
+        const mLabel = tumModu ? 'Tüm Beyanlar' : ucAylikSecili ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === mType)?.label || mType
         // Liste gorunumuyle ayni anahtar: 3aylik -> ceyrek basi ay + muhtasar_3aylik; aylik -> ay + muhtasar
         const matrisTuru = ucAylikSecili ? 'muhtasar_3aylik' : mType
         const mKey = (m) => ucAylikSecili ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${mType}`
@@ -1796,11 +1801,12 @@ export default function AylikBeyanTakip() {
         }
         const hucreKapandi = (c, m) => hucreDurumu(c, m) !== null
         // "Tüm Beyanlar" modu: her hücre o ayın aktif beyan turlarının toplu durumunu gösterir
-        const TUM_TURLER = ['kdv', 'kdv2', 'sgk', 'muhtasar', 'gecici_vergi', 'poset', 'muhtasar_3aylik']
+        const TUM_TURLER = ['kdv', 'kdv2', 'muhtasar', 'gecici_vergi', 'poset', 'muhtasar_3aylik']
+        const tumTurListesi = c => [...TUM_TURLER, ...sgkBeyanTipleri(c).map(tip => tip.id)]
         const tumKey = (tur, m) => tur === 'muhtasar_3aylik' ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${tur}`
         const tumAktifTurlar = (c, m) => {
           const liste = []
-          for (const tur of TUM_TURLER) {
+          for (const tur of tumTurListesi(c)) {
             if ((tur === 'gecici_vergi' || tur === 'muhtasar_3aylik') && ![2, 5, 8, 11].includes(m)) continue
             if (beyanDonemiAcilmadi(c, selectedYear, matrisBeyanAylari(tur, m)) || beyanDonemiKapandi(c, tur, selectedYear, matrisBeyanAylari(tur, m))) continue
             if (tur === 'muhtasar_3aylik') {
@@ -1833,7 +1839,7 @@ export default function AylikBeyanTakip() {
           const yapilan = liste.filter(t => ['yapildi', 'onaylandi', 'tahakkuk_gonderildi'].includes(c.beyanDurumlari?.[t.key] || 'yapilamadi')).length
           return { liste, toplam: liste.length, yapilan }
         }
-        const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanTipleri.find(b => b.id === tur)?.label || tur
+        const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === tur)?.label || tur
         // e-Defter mukellefi mi? (bayrak true/1/"true" VE profilinde en az bir ay aktif)
         const edefterMukellef = (c) => {
           const raw = c.edefter
@@ -1874,6 +1880,7 @@ export default function AylikBeyanTakip() {
           return true
         }
         const matrisRows = clients.filter(c => {
+          if (sgkTuruMu(mType) && !sgkBeyanTipleri(c).some(tip => tip.id === mType)) return false
           if (mType === 'edefter' && !edefterMukellef(c)) return false
           // Poset: yalniz profilde en az bir ay acik olan musteriler listelenir
           if (mType === 'poset') {
@@ -1938,7 +1945,7 @@ export default function AylikBeyanTakip() {
             (c.tc || '').includes(searchTerm)
         }).sort((a, b) => (a.name || a.company || '').localeCompare(b.name || b.company || '', 'tr'))
         // Beyan bazinda yillik ozet: her tur icin Yapilan/Hazir/Gonderilen/Kalan (Tum Beyanlar modu)
-        const turOzetleri = tumModu ? TUM_TURLER.map(tur => {
+        const turOzetleri = tumModu ? [...new Set(clients.flatMap(tumTurListesi))].map(tur => {
           let yapilan = 0, hazir = 0, gonderilen = 0, kalan = 0
           matrisRows.forEach(c => {
             for (let m = 0; m < 12; m++) {
@@ -2108,7 +2115,7 @@ export default function AylikBeyanTakip() {
               const c = clients.find(x => x.id === matrisCell.clientId)
               const liste = c ? tumAktifTurlar(c, matrisCell.month0) : []
               const dm = c?.beyanDurumlari || {}
-              const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanTipleri.find(b => b.id === tur)?.label || tur
+              const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === tur)?.label || tur
               return (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setMatrisCell(null)}>
                   <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -2214,7 +2221,7 @@ export default function AylikBeyanTakip() {
                         <p className="text-xs text-gray-400 mb-2">Yükleme (birden fazla dosya eklenebilir)</p>
                         <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                           <label className="cursor-pointer bg-blue-800/40 hover:bg-blue-800/60 border border-blue-700/40 rounded-lg px-3 py-2 text-center text-xs text-white font-medium transition-colors">
-                            {mType === 'sgk' ? '📋 Hizmet Listesi Yükle' : mType === 'edefter' ? '📓 Berat Yükle' : '📄 Beyanname Yükle'}
+                            {sgkTuruMu(mType) ? '📋 Hizmet Listesi Yükle' : mType === 'edefter' ? '📓 Berat Yükle' : '📄 Beyanname Yükle'}
                             <input type="file" accept=".pdf,.png,.jpg,.jpeg" className="hidden"
                               onChange={e => handleDocumentUpload(matrisCell.clientId, beyanObj, 'beyanname', e.target.files?.[0])} />
                           </label>
@@ -2225,7 +2232,7 @@ export default function AylikBeyanTakip() {
                                 onChange={e => handleDocumentUpload(matrisCell.clientId, beyanObj, 'tahakkuk', e.target.files?.[0])} />
                             </label>
                           )}
-                          {mType === 'sgk' && (
+                          {sgkTuruMu(mType) && (
                             <label className="cursor-pointer bg-green-800/40 hover:bg-green-800/60 border border-green-700/40 rounded-lg px-3 py-2 text-center text-xs text-white font-medium transition-colors">
                               👥 Bordro Yükle
                               <input type="file" accept=".pdf,.xlsx,.xls,.png,.jpg,.jpeg" className="hidden"
@@ -2307,7 +2314,7 @@ export default function AylikBeyanTakip() {
                                   <button onClick={() => handleDeleteTahakkuk(matrisCell.clientId, beyanObj, t.url)} className="text-red-400 hover:text-red-300 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
                                 </div>
                               ))}
-                              {mType === 'sgk' && (dm[`${key}_bordrolar`] || []).length > 0 && dm[`${key}_bordrolar`].map((bd, i) => (
+                              {sgkTuruMu(mType) && (dm[`${key}_bordrolar`] || []).length > 0 && dm[`${key}_bordrolar`].map((bd, i) => (
                                 <div key={`bd${i}`} className="flex items-center justify-between gap-2 text-xs">
                                   <a href={bd.url} target="_blank" rel="noreferrer" className="text-green-400 hover:underline truncate">
                                     👥 Bordro #{i + 1}{bd.tarih ? ` (${bd.tarih.slice(0, 10)})` : ''}
@@ -2677,7 +2684,7 @@ export default function AylikBeyanTakip() {
                           <td className="px-4 py-3">
                             {beyan.type === 'edefter' ? (
                               <span className="text-gray-500 text-xs">—</span>
-                            ) : beyan.type === 'sgk' ? (
+                            ) : sgkTuruMu(beyan.type) ? (
                                 <button
                                   onClick={() => openSgkModal(selectedClient, beyan)}
                                   className="text-blue-400 hover:text-blue-300 text-xs flex items-center gap-1 bg-blue-500/10 hover:bg-blue-500/20 px-2 py-1 rounded-lg"
@@ -2763,7 +2770,7 @@ export default function AylikBeyanTakip() {
                                           <RefreshCw className="w-4 h-4" />
                                         </button>
                                         <button
-                                          onClick={() => beyan.type === 'sgk'
+                                          onClick={() => sgkTuruMu(beyan.type)
                                             ? handleDeleteSgkDoc({ url: t.url, name: t.name, category: 'sigorta_tahakkuk' }, baseKey)
                                             : handleDeleteTahakkuk(selectedClient.id, beyan, t.url)}
                                           className="text-red-400 hover:text-red-300 p-1.5 rounded-lg hover:bg-red-500/20"
@@ -2789,7 +2796,7 @@ export default function AylikBeyanTakip() {
                                       onChange={(e) => {
                                         const file = e.target.files?.[0]
                                         if (file) {
-                                          if (beyan.type === 'sgk') {
+                                          if (sgkTuruMu(beyan.type)) {
                                             uploadSgkDocument(selectedClient.id, beyan, file, 'sigorta_tahakkuk', file.name, e)
                                           } else {
                                             handleDocumentUpload(selectedClient.id, beyan, 'tahakkuk', file)
@@ -2863,7 +2870,7 @@ export default function AylikBeyanTakip() {
             <div className="sticky top-0 bg-blue-950 border-b border-blue-700/50 p-6 flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold text-white">
-                  {sgkBeyan.beyan.belongYear} {months[sgkBeyan.beyan.belongMonths[0]]} SGK Evraklari
+                  {sgkBeyan.beyan.belongYear} {months[sgkBeyan.beyan.belongMonths[0]]} {sgkBeyan.beyan.label || 'SGK'} Evraklari
                 </h2>
                 <p className="text-gray-400 text-sm">Sigorta tahakkuk, hizmet listesi, bordro vb. evraklari yukleyin.</p>
               </div>

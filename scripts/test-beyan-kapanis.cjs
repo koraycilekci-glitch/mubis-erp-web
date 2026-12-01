@@ -4,6 +4,7 @@ const vm = require('node:vm')
 
 async function main() {
   const { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari } = await import('../src/utils/beyanKapanis.js')
+  const { sgkBeyanTipleri } = await import('../src/utils/sgkIsyerleri.js')
   const closed = { closeDate: '2026-05-15' }
   for (const type of ['kdv', 'kdv2', 'muhtasar', 'sgk', 'poset']) {
     assert.equal(beyanDonemiKapandi(closed, type, 2026, [3]), false)
@@ -31,7 +32,7 @@ async function main() {
   const end = page.indexOf('  const getBeyanSummary =', start)
   assert.ok(start >= 0 && end > start)
   const generate = (year, month, client) => vm.runInNewContext(`${page.slice(start, end)}\ngenerateMonthlyBeyanlar(client)`, {
-    client, selectedYear: year, selectedMonth: month, beyanDonemiKapandi, beyanDonemiAcilmadi,
+    client, selectedYear: year, selectedMonth: month, beyanDonemiKapandi, beyanDonemiAcilmadi, sgkBeyanTipleri,
     getMonthName: value => String(value), getFormattedBeyanDeadline: () => '', getFormattedSgkOdemeGunu: () => ''
   })
   const profile = {

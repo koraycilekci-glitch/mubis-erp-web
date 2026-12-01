@@ -44,7 +44,7 @@ export function kapanisSonrasiAy(client, year, month) {
 }
 
 export function beyanDonemiKapandi(client, type, year, months) {
-  if (!KAPANIS_UYGULANAN_TURLER.has(type) || !Number.isInteger(year) || !Array.isArray(months) || !months.length) return false
+  if ((!KAPANIS_UYGULANAN_TURLER.has(type) && !String(type || '').startsWith('sgk_')) || !Number.isInteger(year) || !Array.isArray(months) || !months.length) return false
   if (!months.every(month => Number.isInteger(month) && month >= 0 && month <= 11)) return false
   const closedMonth = kapanisAyi(client)
   return closedMonth !== null && year * 12 + Math.min(...months) > closedMonth

@@ -3,7 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
 import { supabase } from '../lib/supabase'
-import { ArrowLeft, ListChecks, CheckCircle, XCircle } from 'lucide-react'
+import { ArrowLeft, ListChecks, CheckCircle, XCircle, Plus, Trash2 } from 'lucide-react'
+import { sgkBeyanTipleri, sgkHesaplariniKaydet, sgkIsyerleriniGetir, sgkProfiliniNormalizeEt, yeniSgkIsyeri } from '../utils/sgkIsyerleri'
 
 const UC_AYLIK_DONEM_AYLARI = [2, 5, 8, 11]
 const HIZLI_BEYAN_SECENEKLERI = [
@@ -41,6 +42,7 @@ export default function ClientBeyanProfile() {
   const [saving, setSaving] = useState(false)
   const [client, setClient] = useState(null)
   const [beyanProfile, setBeyanProfile] = useState({})
+  const [sgkIsyerleri, setSgkIsyerleri] = useState([])
 
   const months = [
     'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
@@ -56,13 +58,13 @@ export default function ClientBeyanProfile() {
     { id: 'sgk', label: 'SGK', icon: '🏥' },
   ]
 
-  const getBeyanTipleri = useCallback((clientData) => {
+  const getBeyanTipleri = useCallback((clientData, kayitliIsyerleri) => {
     // Artik tum beyan tipleri listede gorunecek (varsayilan profil kapalilari pasif yapar)
     const tipler = [
       { id: 'kdv', label: 'KDV', icon: '📄' },
       { id: 'kdv2', label: 'KDV2', icon: '📄' },
       { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
-      { id: 'sgk', label: 'SGK', icon: '🏥' },
+      ...sgkBeyanTipleri(clientData || {}, kayitliIsyerleri),
       { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
       { id: 'poset', label: 'Poşet', icon: '🛍️' },
       { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
@@ -84,7 +86,7 @@ export default function ClientBeyanProfile() {
       { id: 'kdv', label: 'KDV', icon: '📄' },
       { id: 'kdv2', label: 'KDV2', icon: '📄' },
       { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
-      { id: 'sgk', label: 'SGK', icon: '🏥' },
+      ...sgkBeyanTipleri(clientData || {}),
       { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
       { id: 'poset', label: 'Poşet', icon: '🛍️' },
       { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
@@ -165,7 +167,7 @@ export default function ClientBeyanProfile() {
         }
       }
     })
-    return profile
+    return sgkProfiliniNormalizeEt(profile, clientData)
   }, [])
 
   useEffect(() => {
@@ -177,7 +179,7 @@ export default function ClientBeyanProfile() {
       try {
         const { data, error } = await supabase
           .from('clients')
-          .select('id, name, type, company, vkn, tc, taxType, tax_type, edefter, edefter_period, parent_client_id, beyan_profile')
+          .select('id, name, type, company, vkn, tc, taxType, tax_type, edefter, edefter_period, parent_client_id, beyan_profile, luca_bilgileri, sgk_user, sgk_isyeri_kodu, sgk_sistem_sifre, sgk_isyeri_sifre')
           .eq('id', parseInt(id))
           .single()
         if (!error && data) {
@@ -194,10 +196,17 @@ export default function ClientBeyanProfile() {
           taxType: found.taxType || found.tax_type || '',
           edefterPeriod: found.edefterPeriod || found.edefter_period || 'aylik',
           parentClientId: found.parentClientId || found.parent_client_id || null,
+          lucaBilgileri: found.lucaBilgileri || found.luca_bilgileri || {},
+          sgkUser: found.sgkUser || found.sgk_user || '',
+          sgkIsyeriKodu: found.sgkIsyeriKodu || found.sgk_isyeri_kodu || '',
+          sgkSistemSifre: found.sgkSistemSifre || found.sgk_sistem_sifre || '',
+          sgkIsyeriSifre: found.sgkIsyeriSifre || found.sgk_isyeri_sifre || '',
         }
         setClient(normalized)
-        const hasProfile = found.beyan_profile && Object.keys(found.beyan_profile).length > 0
-        let profile = hasProfile ? found.beyan_profile : generateDefaultProfile(normalized)
+        setSgkIsyerleri(sgkIsyerleriniGetir(normalized))
+        const kayitliProfil = found.beyan_profile || found.beyanProfile
+        const hasProfile = kayitliProfil && Object.keys(kayitliProfil).length > 0
+        let profile = hasProfile ? kayitliProfil : generateDefaultProfile(normalized)
 
         // e-Defter periyodunu musteri kartindaki secimle senkronla
         // (musteri kartinda 3 aylik secildiyse profilde de 3 aylik gorunmeli)
@@ -214,7 +223,7 @@ export default function ClientBeyanProfile() {
           profile = { ...profile, edefter: edefterSatiri }
         }
 
-        setBeyanProfile(profile)
+        setBeyanProfile(sgkProfiliniNormalizeEt(profile, normalized))
       }
       setLoading(false)
     }
@@ -224,14 +233,8 @@ export default function ClientBeyanProfile() {
   // ✅ Aktif/Pasif değiştirme fonksiyonu
   const toggleActive = (beyanId, month) => {
     setBeyanProfile(prev => {
-      const newProfile = { ...prev }
-      // Beyan yoksa oluştur
-      if (!newProfile[beyanId]) {
-        newProfile[beyanId] = {}
-      }
-      // Mevcut durumu al, yoksa varsayılan oluştur
+      const newProfile = { ...prev, [beyanId]: { ...(prev[beyanId] || {}) } }
       const current = newProfile[beyanId][month] || { period: 'aylik', active: true }
-      // Aktif/Pasif değiştir
       newProfile[beyanId][month] = {
         ...current,
         active: !current.active
@@ -241,16 +244,18 @@ export default function ClientBeyanProfile() {
   }
 
   const handleBulkPeriodChange = (beyanId, period) => {
-    setBeyanProfile(prev => ({ ...prev, [beyanId]: beyanSatiriOlustur(period) }))
+    setBeyanProfile(prev => {
+      const yeni = { ...prev }
+      const idler = beyanId === 'sgk' ? sgkBeyanTipleri(client, sgkIsyerleri).map(isyeri => isyeri.id) : [beyanId]
+      idler.forEach(id => { yeni[id] = beyanSatiriOlustur(period) })
+      return yeni
+    })
   }
 
   // ✅ Periyot değiştirme fonksiyonu
   const handlePeriodChange = (beyanId, month, period) => {
     setBeyanProfile(prev => {
-      const newProfile = { ...prev }
-      if (!newProfile[beyanId]) {
-        newProfile[beyanId] = {}
-      }
+      const newProfile = { ...prev, [beyanId]: { ...(prev[beyanId] || {}) } }
       newProfile[beyanId][month] = {
         ...newProfile[beyanId][month],
         period: period,
@@ -260,7 +265,39 @@ export default function ClientBeyanProfile() {
     })
   }
 
+  const sgkIsyeriAdiniDegistir = (isyeriId, kisaAd) => {
+    setSgkIsyerleri(onceki => onceki.map(isyeri => isyeri.id === isyeriId ? { ...isyeri, kisaAd } : isyeri))
+  }
+
+  const sgkListeyeDahilEtmeDegistir = (isyeriId, listeyeDahilEtme) => {
+    setSgkIsyerleri(onceki => onceki.map(isyeri => isyeri.id === isyeriId ? { ...isyeri, listeyeDahilEtme } : isyeri))
+  }
+
+  const sgkIsyeriEkle = () => {
+    const yeni = yeniSgkIsyeri(sgkIsyerleri)
+    setSgkIsyerleri(onceki => [...onceki, yeni])
+    setBeyanProfile(onceki => ({
+      ...onceki,
+      [yeni.id]: beyanSatiriOlustur(beyanTopluSecim(onceki.sgk) === 'yok' ? 'yok' : 'aylik'),
+    }))
+  }
+
+  const sgkIsyeriSil = isyeriId => {
+    if (isyeriId === 'sgk' || !window.confirm('Bu SGK işyeri listeden kaldırılsın mı? Daha önce yüklenen evraklar silinmez.')) return
+    setSgkIsyerleri(onceki => onceki.filter(isyeri => isyeri.id !== isyeriId))
+    setBeyanProfile(onceki => {
+      const yeni = { ...onceki }
+      delete yeni[isyeriId]
+      return yeni
+    })
+  }
+
   const handleSave = async () => {
+    const adlar = sgkIsyerleri.map(isyeri => isyeri.kisaAd.trim().toLocaleLowerCase('tr'))
+    if (adlar.some(ad => !ad) || new Set(adlar).size !== adlar.length) {
+      alert('Her SGK işyeri için farklı bir kısa ad girin.')
+      return
+    }
     setSaving(true)
     try {
       const cleanProfile = {}
@@ -278,10 +315,13 @@ export default function ClientBeyanProfile() {
 
       console.log('Gonderilen profil:', cleanProfile)
 
+      const guncelSgkHesaplar = sgkHesaplariniKaydet(sgkIsyerleri)
+      const guncelLucaBilgileri = { ...(client.lucaBilgileri || {}), sgkHesaplar: guncelSgkHesaplar }
+
       // Dogrudan Supabase uzerinden guncelle
       const { error } = await supabase
         .from('clients')
-        .update({ beyan_profile: cleanProfile })
+        .update({ beyan_profile: cleanProfile, luca_bilgileri: guncelLucaBilgileri })
         .eq('id', parseInt(id))
 
       setSaving(false)
@@ -291,7 +331,7 @@ export default function ClientBeyanProfile() {
         alert('Kaydetme sirasinda hata olustu: ' + error.message)
       } else {
         // Client state'ini de guncelle ki yeniden yuklemede kaybolmasin
-        setClient(prev => prev ? { ...prev, beyanProfile: cleanProfile } : prev)
+        setClient(prev => prev ? { ...prev, beyanProfile: cleanProfile, beyan_profile: cleanProfile, lucaBilgileri: guncelLucaBilgileri, luca_bilgileri: guncelLucaBilgileri } : prev)
         // Cache'i yenile ve navigate et
         await refreshClients()
         alert('Beyan profili basariyla kaydedildi!')
@@ -358,14 +398,14 @@ export default function ClientBeyanProfile() {
     )
   }
 
-  const beyanTipleri = getBeyanTipleri(client)
+  const beyanTipleri = getBeyanTipleri(client, sgkIsyerleri)
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-8">
         <div className="flex items-center space-x-4">
-          <button onClick={() => navigate('/admin')} className="text-gray-400 hover:text-white transition-colors">
+          <button onClick={() => navigate(`/admin/client/${id}`)} className="text-gray-400 hover:text-white transition-colors" title="Müşteri detayına dön">
             <ArrowLeft className="w-6 h-6" />
           </button>
           <div>
@@ -390,6 +430,51 @@ export default function ClientBeyanProfile() {
         >
           {saving ? 'Kaydediliyor...' : 'Profili Kaydet'}
         </button>
+      </div>
+
+      {/* SGK işyerleri */}
+      <div className="mb-6 rounded-2xl border border-orange-500/30 bg-orange-500/5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-white">SGK İşyerleri</h2>
+            <p className="mt-1 text-sm text-gray-400">Birden fazla SGK işyeri varsa her birine farklı bir kısa ad verin. Aylık beyan takibinde durum ve evrakları ayrı izlenir.</p>
+          </div>
+          <button type="button" onClick={sgkIsyeriEkle} className="flex items-center gap-2 rounded-lg bg-orange-500/20 px-4 py-2 text-sm font-medium text-orange-300 hover:bg-orange-500/30">
+            <Plus className="h-4 w-4" /> SGK İşyeri Ekle
+          </button>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {sgkIsyerleri.map((isyeri, indeks) => (
+            <div key={isyeri.id} className="flex items-end gap-2 rounded-xl border border-blue-700/30 bg-blue-900/30 p-3">
+              <label className="min-w-0 flex-1 text-xs text-gray-400">
+                SGK işyeri {indeks + 1} · Kısa ad
+                <input
+                  value={isyeri.kisaAd}
+                  maxLength={40}
+                  onChange={event => sgkIsyeriAdiniDegistir(isyeri.id, event.target.value)}
+                  placeholder={indeks === 0 ? 'Merkez' : 'Örn. Depo, Şube'}
+                  aria-label={`SGK işyeri ${indeks + 1} kısa adı`}
+                  className="mt-1 w-full rounded-lg border border-blue-600/50 bg-blue-950/70 px-3 py-2 text-sm text-white focus:border-yellow-400 focus:outline-none"
+                />
+                {isyeri.isyeriKodu && <span className="mt-1 block truncate text-[11px] text-gray-500">İşyeri no: {isyeri.isyeriKodu}</span>}
+              </label>
+              <label className="flex max-w-28 cursor-pointer items-center gap-1.5 pb-2 text-[11px] leading-tight text-gray-300" title="İşaretlenirse beyan profili ve aylık beyan takip listelerinde gösterilmez">
+                <input
+                  type="checkbox"
+                  checked={!!isyeri.listeyeDahilEtme}
+                  onChange={event => sgkListeyeDahilEtmeDegistir(isyeri.id, event.target.checked)}
+                  className="h-4 w-4 accent-orange-500"
+                />
+                Listeye dahil etme
+              </label>
+              {indeks > 0 && (
+                <button type="button" onClick={() => sgkIsyeriSil(isyeri.id)} className="rounded-lg p-2 text-red-400 hover:bg-red-500/20" title="SGK işyerini listeden kaldır">
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Beyan Tablosu */}
@@ -492,7 +577,10 @@ export default function ClientBeyanProfile() {
         <p className="mt-1 text-sm text-gray-400">Seçim ilgili satırın tüm aylarına uygulanır. Kalıcı olması için Profili Kaydet düğmesini kullanın.</p>
         <div className="mt-4 grid gap-4 sm:grid-cols-3">
           {HIZLI_BEYAN_SECENEKLERI.map(secenek => {
-            const deger = beyanTopluSecim(beyanProfile[secenek.id])
+            const sgkSecimleri = secenek.id === 'sgk' ? sgkBeyanTipleri(client, sgkIsyerleri).map(isyeri => beyanTopluSecim(beyanProfile[isyeri.id])) : []
+            const deger = secenek.id === 'sgk'
+              ? (sgkSecimleri.length > 0 && sgkSecimleri.every(secim => secim === sgkSecimleri[0]) ? sgkSecimleri[0] : '')
+              : beyanTopluSecim(beyanProfile[secenek.id])
             return (
               <label key={secenek.id} className="flex flex-col gap-2 text-sm font-medium text-gray-300">
                 {secenek.label}

@@ -12171,7 +12171,7 @@ const ISLER = {
       );
       if (!giris.ok) throw new Error(giris.hata || "Dijital Vergi Dairesi girisi tamamlanamadi.");
       const aylar = ["Ocak", "Subat", "Mart", "Nisan", "Mayis", "Haziran", "Temmuz", "Agustos", "Eylul", "Ekim", "Kasim", "Aralik"];
-      const aylarTr = ["Ocak", "\uFFFD?ubat", "Mart", "Nisan", "May\u0131s", "Haziran", "Temmuz", "A\u011Fustos", "Eyl\xFCl", "Ekim", "Kas\u0131m", "Aral\u0131k"];
+      const aylarTr = ["Ocak", "Şubat", "Mart", "Nisan", "May\u0131s", "Haziran", "Temmuz", "A\u011Fustos", "Eyl\xFCl", "Ekim", "Kas\u0131m", "Aral\u0131k"];
       const ayAdi = aylar[ay - 1];
       const ayAdiTr = aylarTr[ay - 1];
       const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23331,7 +23331,7 @@ function edefterHedefKlasor(p) {
   // kopya birikiyordu. Windows yolu degilse kopyalama yapilmaz.
   if (process.platform !== "win32" && /^[A-Za-z]:[\\/]/.test(kok)) return "";
   kok = kok.replace(/[\\/]+(?:GELEN|GIDEN)[\\/]*$/i, "");
-  const aylar = ["OCAK", "\uFFFD?UBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "A\uFFFD?USTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
+  const aylar = ["OCAK", "ŞUBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "AĞUSTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
   const ay = aylar[(parseInt(p.ay, 10) || (/* @__PURE__ */ new Date()).getMonth() + 1) - 1];
   const musteri = String(p.shortName || "DIGER").replace(/[<>:"/\\|?*]/g, "_").trim();
   const yil2 = String(p.yil || (/* @__PURE__ */ new Date()).getFullYear());
@@ -23387,13 +23387,13 @@ function beyanTurKlasoru(tur) {
   if (t === "gelir_vergi") return "GEL\u0130R VERG\u0130S\u0130";
   if (t === "kurumlar_vergi") return "KURUMLAR VERG\u0130S\u0130";
   if (t === "muhtasar" || t === "muhtasar_3aylik") return "MUHTASAR";
-  if (t === "poset") return "PO\uFFFD?ET";
+  if (t === "poset") return "POŞET";
   return "KDV";
 }
 function beyanHedefKlasor(p) {
   let kok = String(p.beyanKok || CONFIG.beyanKok || "G:\\Drive'\u0131m\\BEYANNAME").trim();
   if (!kok) return "";
-  const aylar = ["OCAK", "\uFFFD?UBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "A\uFFFD?USTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
+  const aylar = ["OCAK", "ŞUBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "AĞUSTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
   const ay = aylar[(parseInt(p.ay, 10) || (/* @__PURE__ */ new Date()).getMonth() + 1) - 1];
   const yil2 = String(p.yil || (/* @__PURE__ */ new Date()).getFullYear());
   const musteri = String(p.musteriAd || p.shortName || "DIGER").replace(/[<>:"/\\|?*]/g, "_").trim();
@@ -30305,7 +30305,7 @@ async function efaturaFaturaFormunuDoldur(ctx, f, log, page) {
     return ok;
   };
   if (await isaretle2("fatura tipi", "fo-tip", "SELECT")) {
-    const r = await secAlana("fo-tip", f.faturaTipi || "SATI\uFFFD?");
+    const r = await secAlana("fo-tip", f.faturaTipi || "SATIŞ");
     if (r && r.ok) doldurulan["faturaTipi"] = r.secilen;
     await isaretKaldir("fo-tip");
   }
@@ -32332,7 +32332,7 @@ async function earsivFaturaFormunuDoldur(ctx, f, log, page) {
     saat: String(f.saat || ""),
     paraBirimi: String(f.paraBirimi || "TL"),
     dovizKuru: String(f.dovizKuru || ""),
-    faturaTipi: String(f.faturaTipi || "SATI\uFFFD?"),
+    faturaTipi: String(f.faturaTipi || "SATIŞ"),
     vkn: String(f.aliciVknTckn || ""),
     unvan: String(f.aliciUnvan || ""),
     ad: String(f.aliciAd || ""),
@@ -32508,7 +32508,7 @@ async function earsivFaturaFormunuDoldur(ctx, f, log, page) {
       }
       const ft = bul(/fatura tipi/, "SELECT");
       if (ft) {
-        const okS = H.secDok(ft, v.faturaTipi || "SATI\uFFFD?") || H.sec(ft, v.faturaTipi || "SATI\uFFFD?");
+        const okS = H.secDok(ft, v.faturaTipi || "SATIŞ") || H.sec(ft, v.faturaTipi || "SATIŞ");
         rapor.doldurulan["faturaTipi"] = okS ? v.faturaTipi : "(secenek yok)";
       } else rapor.eksik.push("fatura tipi");
       const ul = bul(/ülke/, "SELECT");
@@ -34108,7 +34108,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.389";
+var SURUM = "2.8.358";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -35714,7 +35714,7 @@ if (protokolUrl) {
 } else if (process.argv.includes("--teshis")) {
   (async () => {
     console.log("==========================================");
-    console.log("  MUBiS GIB Yardimci - TE\uFFFD?H\u0130S");
+    console.log("  MUBiS GIB Yardimci - TEŞHİS");
     console.log("==========================================");
     console.log("Surum: " + SURUM);
     console.log("Exe: " + process.execPath);

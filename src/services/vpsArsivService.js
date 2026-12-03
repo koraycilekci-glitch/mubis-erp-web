@@ -110,9 +110,19 @@ async function zipBelgeleri(blob, onek = '') {
       continue
     }
     if (!IC_BELGE_DESENI.test(kisaAd)) continue
-    sonuc.push({ ad: kisaAd, onek: onek || kisaAd.split('#')[0], veri: await giris.async('blob') })
+    sonuc.push({ ad: kisaAd, onek: onek || belgeOnek(kisaAd), veri: await giris.async('blob') })
   }
   return sonuc
+}
+
+// Aynı faturanın XML/PDF/HTML dosyalarını tek grupta toplamak için ortak önek.
+// GİB dosya adları "<uuid>#<VKN>.pdf" biçimindedir; yardımcı bazı akışlarda
+// adı "<müşteri> <tür> <yön> <tarih> <uuid>.pdf" olarak değiştirebilir. Her iki
+// durumda da uuid varsa onu kullanırız; yoksa uzantıyı atarız.
+function belgeOnek(ad) {
+  const uuid = String(ad).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+  if (uuid) return uuid[0].toLowerCase()
+  return String(ad).replace(/\.[^.]+$/, '')
 }
 
 // Tek belgeyi yerel yardımcının arşiv ucuna yazar.
@@ -228,7 +238,7 @@ export async function vpsArsivEsitle({ onDurum } = {}) {
         if (ZIP_DESENI.test(dAd)) {
           belgeler = await zipBelgeleri(blob, '')
         } else {
-          belgeler = [{ ad: dAd, onek: dAd.split('#')[0], veri: blob }]
+          belgeler = [{ ad: dAd, onek: belgeOnek(dAd), veri: blob }]
         }
         if (!belgeler.length) { sonuc.atlanan += 1; islenen[isaret] = { zaman: Date.now(), kopya: 0 }; continue }
 
@@ -250,37 +260,45 @@ export async function vpsArsivEsitle({ onDurum } = {}) {
               if (bilgi?.tarih && (bilgi.alici || bilgi.satici)) break
             } catch { /* sonraki xml */ }
           }
-          // XML yoksa dosya adındaki VKN ipucunu kullan (tarih bilinmiyorsa atla)
+          // XML yoksa tarih/dönem bilinmiyor; dosya adındaki VKN ile tarih
+          // bulunamayacağı için belge atlanır (silinmez, sonraki turda denenir).
           if (!bilgi || !bilgi.tarih) {
-            const adVkn = (grup.map(b => (b.ad.match(/#(\d{10,11})/) || [])[1]).find(Boolean)) || ''
-            const client = adVkn ? vknMap.get(adVkn) : null
-            if (!client) { sonuc.atlanan += 1; continue }
             sonuc.atlanan += 1
             continue
           }
-          const client = vknMap.get(bilgi.alici) || vknMap.get(bilgi.satici)
-          if (!client) { sonuc.atlanan += 1; continue }
-          const no = kimlikNo(client)
-          const yon = bilgi.satici === no && bilgi.alici !== no ? 'satis' : 'alis'
-          const anahtar = `${uuid}|${yon}|${bilgi.tarih.yil}|${bilgi.tarih.ay}|${client.id}`
-          if (buTurYazilan.has(anahtar)) continue
-          buTurYazilan.add(anahtar)
+          // Alıcı da satıcı da bizim müşterimiz olabilir (ofis iki tarafın da
+          // muhasebesini tutuyorsa). Bu durumda belge HER İKİ tarafın arşivine
+          // de girer: alıcıda GELEN (alış), satıcıda GİDEN (satış). Böylece
+          // dosya adındaki VKN ipucuna bağlı kalınmaz ve satış faturası yanlış
+          // müşteriye yazılmaz.
+          const hedefler = []
+          const aliciClient = vknMap.get(bilgi.alici)
+          const saticiClient = vknMap.get(bilgi.satici)
+          if (aliciClient) hedefler.push({ client: aliciClient, yon: 'alis' })
+          if (saticiClient && String(saticiClient.id) !== String(aliciClient?.id)) hedefler.push({ client: saticiClient, yon: 'satis' })
+          if (!hedefler.length) { sonuc.atlanan += 1; continue }
 
-          let grupKopya = 0
-          let grupHata = ''
-          for (const b of grup) {
-            try {
-              const r = await arsiveYaz(b.veri, b.ad, client, bilgi.tarih, yon, kok(yon))
-              grupKopya += Number(r.kopya) || 0
-            } catch (e) {
-              grupHata = e?.message || 'hata'
+          for (const hedef of hedefler) {
+            const anahtar = `${uuid}|${hedef.yon}|${bilgi.tarih.yil}|${bilgi.tarih.ay}|${hedef.client.id}`
+            if (buTurYazilan.has(anahtar)) continue
+            buTurYazilan.add(anahtar)
+
+            let grupKopya = 0
+            let grupHata = ''
+            for (const b of grup) {
+              try {
+                const r = await arsiveYaz(b.veri, b.ad, hedef.client, bilgi.tarih, hedef.yon, kok(hedef.yon))
+                grupKopya += Number(r.kopya) || 0
+              } catch (e) {
+                grupHata = e?.message || 'hata'
+              }
             }
-          }
-          yazilan += grupKopya
-          if (grupKopya) {
-            sonuc.ayrinti.push(`${client.shortName || client.name || no}: ${grupKopya} belge (${bilgi.tarih.yil}-${bilgi.tarih.ay}, ${yon === 'satis' ? 'GİDEN' : 'GELEN'})`)
-          } else if (grupHata) {
-            throw new Error(grupHata)
+            yazilan += grupKopya
+            if (grupKopya) {
+              sonuc.ayrinti.push(`${hedef.client.shortName || hedef.client.name || kimlikNo(hedef.client)}: ${grupKopya} belge (${bilgi.tarih.yil}-${bilgi.tarih.ay}, ${hedef.yon === 'satis' ? 'GİDEN' : 'GELEN'})`)
+            } else if (grupHata) {
+              throw new Error(grupHata)
+            }
           }
         }
 

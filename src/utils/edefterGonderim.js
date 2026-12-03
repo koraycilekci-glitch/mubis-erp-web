@@ -1,12 +1,17 @@
+import { edefterAktifYil, lucaBilgileri } from './musteriYilBilgileri.js'
+
 export const EDEFTER_AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
-export function edefterAktif(musteri) {
+export function edefterAktif(musteri, yil) {
+  if (yil != null) return edefterAktifYil(musteri, yil)
   const deger = musteri?.edefter
   return deger === true || deger === 1 || (typeof deger === 'string' && deger.trim().toLowerCase() === 'true')
 }
 
-export function edefterPeriyot(musteri) {
-  const deger = String(musteri?.edefterPeriod ?? musteri?.edefter_period ?? 'aylik').toLocaleLowerCase('tr').replace(/[\s_-]/g, '')
+export function edefterPeriyot(musteri, yil) {
+  const yilPeriyotlari = lucaBilgileri(musteri).edefterPeriodYil
+  const yilPeriyodu = yil != null && yilPeriyotlari && typeof yilPeriyotlari === 'object' ? yilPeriyotlari[String(yil)] : undefined
+  const deger = String(yilPeriyodu ?? musteri?.edefterPeriod ?? musteri?.edefter_period ?? 'aylik').toLocaleLowerCase('tr').replace(/[\s_-]/g, '')
   if (['3aylik', '3aylık', 'ucaylik', 'ucaylık', 'üçaylık', 'üçaylik', '3ay'].includes(deger)) return '3aylik'
   if (['aylik', 'aylık'].includes(deger)) return 'aylik'
   return 'belirsiz'

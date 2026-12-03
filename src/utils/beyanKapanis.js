@@ -50,8 +50,25 @@ export function beyanDonemiKapandi(client, type, year, months) {
   return closedMonth !== null && year * 12 + Math.min(...months) > closedMonth
 }
 
+/**
+ * Matriste tek sutunda gosterilen yillik beyanlar: tip -> ay indeksi.
+ * Yillik bir beyan oldugu icin gelir/kurumlar vergisi sadece Mart sutununda
+ * gorunur; diger aylarda gorunmesinin anlami yok (ocak-aralik listeleniyordu).
+ */
+export const YILLIK_BEYAN_TEK_AY = { gelir_vergi: 2, kurumlar_vergi: 2 }
+
+/** Bu tip matriste tek bir ayda mi gosteriliyor? (tek ay indeksi veya null) */
+export const yillikBeyanTekAyi = type => YILLIK_BEYAN_TEK_AY[type] ?? null
+
+/** Verilen ayda bu beyan tipi gosterilmeli mi? */
+export function yillikBeyanBuAyGosterilirMi(type, month) {
+  const tekAy = YILLIK_BEYAN_TEK_AY[type]
+  return tekAy === undefined ? true : month === tekAy
+}
+
 export function matrisBeyanAylari(type, month) {
   if (!Number.isInteger(month) || month < 0 || month > 11) return []
+  if (!yillikBeyanBuAyGosterilirMi(type, month)) return []
   if (type === 'muhtasar_3aylik' || type === 'gecici_vergi') {
     return [2, 5, 8, 11].includes(month) ? [month - 2, month - 1, month] : []
   }

@@ -653,7 +653,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
 
       // ---- GIB (Vergi Dairesi DVS) sorgusu ----
       if (k === 'vergi' || k === 'tumu') {
-        setTebligatMesaj('GİB (Vergi Dairesi) e-Tebligat sorgulaniyor — acilan pencerede Vergi Dairesi guvenlik kodunu girin.')
+        setTebligatMesaj('GİB (Vergi Dairesi) e-Tebligat sorgusu VPS üzerinden yapılıyor. Lütfen bekleyin.')
         const res = await etebligatlariSorgula({ id: clientId })
         if (!res.ok) {
           if (res.reason === 'dvs-sifre-eksik') {
@@ -668,7 +668,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
 
       // ---- SGK sorgusu (e-Devlet: TC + e-Devlet sifresi) ----
       if (k === 'sgk' || k === 'tumu') {
-        setTebligatMesaj('SGK e-Tebligat sorgulaniyor — acilan pencerede e-Devlet guvenlik kodunu girip giris yapin.')
+        setTebligatMesaj('SGK e-Tebligat sorgusu VPS üzerinden yapılıyor. Lütfen bekleyin.')
         const res = await sgkEtebligatlariSorgula({ id: clientId })
         if (!res.ok) {
           if (res.reason === 'edevlet-bilgi-eksik') {
@@ -691,11 +691,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
       await loadClientDetail()
     } catch (err) {
       const msg = err.message || 'Bilinmeyen hata'
-      if (msg.includes('Yardimci programa ulasilamadi') || msg.includes('fetch failed') || msg.includes('ECONNREFUSED')) {
-        setTebligatMesaj('Yardimci program calismiyor. Lutfen once MUBiS Yardimci Programi kurun/baslatin.')
-      } else {
-        setTebligatMesaj('Sorgulama tamamlanamadi: ' + msg)
-      }
+      setTebligatMesaj('VPS üzerinden sorgulama tamamlanamadı: ' + msg)
     } finally {
       setTebligatSorguluyor(false)
     }
@@ -1610,10 +1606,10 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
       if (!res.ok) {
         const nedenler = {
           'dvs-sifre-eksik': 'Müşteri kaydında Dijital Vergi Dairesi kullanıcı adı/şifresi eksik. Muhasebecinizle paylaşın.',
-          'kurulu-degil': 'MUBiS yardımcı programı bu bilgisayarda çalışmıyor. Kurmak için MUBiS ayarlar sayfasını kullanın.',
-          'erisim-engelli': 'Yardımcı programın eski bir sürümü çalışıyor. Güncelleyip tekrar deneyin.',
-          'servis-yanit-vermedi': 'Yardımcı program yanıt vermedi, tekrar deneyin.',
-          'liste-ciktisi': 'İndirilen dosya tebligat listesi çıktısı. Yardımcı programı güncelleyip tekrar deneyin.'
+          'kurulu-degil': 'VPS bağlantısı kurulamadı. Daha sonra tekrar deneyin.',
+          'erisim-engelli': 'VPS erişimi reddedildi. Oturum yetkinizi kontrol edin.',
+          'servis-yanit-vermedi': 'VPS yanıt vermedi, tekrar deneyin.',
+          'liste-ciktisi': 'İndirilen dosya tebligat listesi çıktısı. VPS üzerinden belge yeniden indirilemedi; sorunu bildirin.'
         }
         alert(nedenler[res.reason] || ('Belge indirilemedi: ' + (res.reason || res.hata || 'bilinmeyen')))
       } else {
@@ -1748,6 +1744,11 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
         } else {
           alert(data.error || 'Odeme linki olusturulamadi')
         }
+        return
+      }
+
+      if (provider !== 'paytr') {
+        alert('Seçili ödeme kuruluşu henüz kullanıma hazır değil. Lütfen EFT/Havale ile ödeme yapın.')
         return
       }
 

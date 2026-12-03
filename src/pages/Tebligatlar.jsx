@@ -521,7 +521,7 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       const res = await etebligatBelgesiAl(musteri, satir)
       if (!res.ok) {
         setMesaj({ tip: 'hata', metin: res.reason === 'liste-ciktisi'
-          ? 'İndirilen dosya tebligat LİSTESİ çıktısı (belgenin kendisi değil). Yardımcı programı güncelleyip tekrar deneyin; sorun sürerse bu tebligatı bize bildirin.'
+          ? 'İndirilen dosya tebligat LİSTESİ çıktısı (belgenin kendisi değil). VPS üzerinden belge yeniden indirilemedi; sorunu bildirin.'
           : 'Belge indirilemedi: ' + (res.reason || res.hata || 'bilinmeyen') })
       } else {
         const objeUrl = URL.createObjectURL(res.blob)

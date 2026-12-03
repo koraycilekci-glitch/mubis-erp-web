@@ -18,7 +18,6 @@ import { getAccountPlans, saveAccountPlans, getEmployees, addEmployee, updateEmp
 import { getAccountingFee, saveAccountingFee, getPayments, addPayment, deletePayment, updatePayment, hesaplaBorcOzeti, openReceipt, applyPaymentToDebt, rejectPayment } from '../services/paymentService'
 import { createNotification } from '../services/notificationService'
 import { uploadGelirBeyanDocument, uploadGeciciVergiDocument, uploadVergiLevhasi, uploadMaliEvrak, uploadAdminDocument, uploadMakbuz, uploadPaymentMakbuz, analyzePersonnelDocument } from '../services/documentService'
-import { etebligatlariGetirVeYukle } from '../services/gibIndirmeService'
 import { getAppSetting, setAppSetting, deleteAppSetting } from '../services/settingsService'
 import { gibYardimciIs, edevletKimlikGetir } from '../utils/gibOdemeHelper'
 import { tecilliPlanPdfOku } from '../services/tecilliService'
@@ -28,7 +27,7 @@ import { formatDateTR } from '../utils/dateUtils'
 import { normalizeClientDate, normalizeRentalDates } from '../utils/clientForm'
 import { aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import {
-  musteriSinifiYil, sinifYiliniAyarla, edefterAktifYil, edefterPeriyotYil,
+  musteriSinifiYil, sinifYilHaritasi, sinifYiliniAyarla, edefterAktifYil, edefterPeriyotYil,
   edefterYiliniAyarla, yilSecenekleri
 } from '../utils/musteriYilBilgileri'
 import { supabase } from '../lib/supabase'
@@ -51,6 +50,36 @@ const PORTAL_MODULLERI = [
   { alan: 'kira_stopaj_modulu', camel: 'kiraStopajModulu', label: 'Kira Stopaj Listesi', icon: FileText },
   { alan: 'belge_yukle_modulu', camel: 'belgeYukleModulu', label: 'Belge Yükle', icon: Camera },
 ]
+
+function SinifYillariListesi({ musteri, duzenleniyor, onSil }) {
+  const kayitlar = Object.entries(sinifYilHaritasi(musteri))
+    .filter(([yil, sinif]) => /^\d{4}$/.test(yil) && typeof sinif === 'string' && sinif.trim())
+    .sort(([sol], [sag]) => Number(sol) - Number(sag))
+
+  return (
+    <div className="border-t border-blue-800/40 pt-2">
+      <p className="mb-1 text-xs text-gray-400">{duzenleniyor ? 'Seçilen yıl ve sınıflar' : 'Kaydedilen yıl ve sınıflar'}</p>
+      {kayitlar.length ? (
+        <ul className="space-y-1">
+          {kayitlar.map(([yil, sinif]) => (
+            <li key={yil} className="flex items-center justify-between gap-3 text-sm">
+              <span className="text-gray-400">{yil}</span>
+              <div className="flex items-center gap-2">
+                <span className="text-white font-medium">{sinif}</span>
+                {duzenleniyor && (
+                  <button type="button" onClick={() => onSil(yil)} aria-label={`${yil} yılı sınıfını sil`} className="rounded px-2 py-1 text-xs text-red-300 hover:bg-red-900/30 hover:text-red-200">
+                    Sil
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="text-xs text-gray-500">Henüz yıl bazında sınıf kaydedilmemiş.</p>}
+      {(duzenleniyor || kayitlar.length > 0) && <p className="mt-1 text-xs text-gray-500">{duzenleniyor ? 'Silme işlemini tamamlamak için Kaydet’e basın.' : 'Sınıf silmek için Düzenle’ye basın.'}</p>}
+    </div>
+  )
+}
 
 export default function ClientDetail() {
   const { id } = useParams()
@@ -599,28 +628,8 @@ export default function ClientDetail() {
     }
   }
 
-  // e-Tebligatlari e-Devlet uzerinden indirip musteri klasorune yukler
-  const handleEtebligatGetir = async () => {
-    setEdevletIslem('etebligat')
-    setEdevletDurum('Yardimci program kontrol ediliyor...')
-    try {
-      await etebligatlariGetirVeYukle({
-        clientId: client.id,
-        client,
-        kaynak: 'tumu',
-        onDurum: (d) => setEdevletDurum(
-          d === 'gib-aciliyor' ? 'e-Devlet aciliyor; guvenlik kodunu girip giris yapin...'
-            : d === 'dosya-bekleniyor' ? 'Belgeler indiriliyor; e-Devlet penceresinde giris yapmaniz bekleniyor...'
-              : d === 'yukleniyor' ? 'Belgeler musteri klasorune yukleniyor...' : d
-        )
-      })
-      alert('e-Tebligatlar indirildi ve musteri klasorune yuklendi.')
-      setEdevletDurum('')
-    } catch (err) {
-      alert('e-Tebligat getirme basarisiz: ' + (err.message || 'Bilinmeyen hata'))
-      setEdevletDurum('')
-    }
-    setEdevletIslem(null)
+  const handleEtebligatGetir = () => {
+    navigate(`/admin/etebligatlar?musteri=${encodeURIComponent(client.id)}`)
   }
 
   // Tecilli Tahsilat: var/yok secimi
@@ -1208,16 +1217,16 @@ export default function ClientDetail() {
     setSinifYili(yeniYil)
   }
 
-  const sinifSecildi = (deger) => {
+  const sinifSecildi = (deger, seciliYil = sinifYili) => {
     if (!client) return
-    const yil = String(sinifYili)
+    const yil = String(seciliYil)
     setEditData(prev => {
       const kaynak = { ...client, lucaBilgileri: prev.lucaBilgileri || client.lucaBilgileri }
       const lucaBilgileri = sinifYiliniAyarla(kaynak, yil, deger)
       return {
         ...prev,
         lucaBilgileri,
-        musteriSinifi: yil === String(new Date().getFullYear()) ? deger : prev.musteriSinifi
+        musteriSinifi: yil === String(new Date().getFullYear()) && deger ? deger : prev.musteriSinifi
       }
     })
   }
@@ -2114,7 +2123,7 @@ export default function ClientDetail() {
                           {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         {isEditing ? (
-                          <select value={musteriSinifiYil(editData, sinifYili) || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                          <select value={sinifYilHaritasi(editData)[sinifYili] || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
                             <option value="">Seciniz</option>
                             <option value="1. Sinif">1. Sinif (Bilanco)</option>
                             <option value="2. Sinif">2. Sinif (Isletme)</option>
@@ -2129,6 +2138,7 @@ export default function ClientDetail() {
                       </div>
                     </div>
                     <p className="text-[11px] text-gray-500">{sinifYili} yili icin sinif. Yil secerek diger yillari ayarlayabilirsiniz.</p>
+                    <SinifYillariListesi musteri={isEditing ? editData : client} duzenleniyor={isEditing} onSil={yil => sinifSecildi('', yil)} />
                   </div>
                   <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                     <span className="text-gray-400 text-sm">Musteri Turu</span>
@@ -2162,7 +2172,7 @@ export default function ClientDetail() {
                           {yilSecenekleri(new Date().getFullYear()).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         {isEditing ? (
-                          <select value={musteriSinifiYil(editData, sinifYili) || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
+                          <select value={sinifYilHaritasi(editData)[sinifYili] || ''} onChange={(e) => sinifSecildi(e.target.value)} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400">
                             <option value="">Seciniz</option>
                             <option value="1. Sinif">1. Sinif (Bilanco)</option>
                             <option value="2. Sinif">2. Sinif (Isletme)</option>
@@ -2177,6 +2187,7 @@ export default function ClientDetail() {
                       </div>
                     </div>
                     <p className="text-[11px] text-gray-500">{sinifYili} yili icin sinif. Yil secerek diger yillari ayarlayabilirsiniz.</p>
+                    <SinifYillariListesi musteri={isEditing ? editData : client} duzenleniyor={isEditing} onSil={yil => sinifSecildi('', yil)} />
                   </div>
                   {/* Musteri Turu - Dropdown */}
                   <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
@@ -2316,7 +2327,7 @@ export default function ClientDetail() {
               e-Devlet İşlemleri
             </h3>
             <p className="text-xs text-gray-400 mb-3">
-              Yardımcı program TC ve e-Devlet şifresini otomatik doldurur; siz yalnızca güvenlik kodunu girip girersiniz. Sonraki adımlar otomatik yapılır.
+              e-Tebligatlar VPS üzerinden e-Tebligat Merkezi'nde sorgulanır. SGK primi ödeme işlemi için yardımcı program kullanılabilir.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
@@ -2325,7 +2336,7 @@ export default function ClientDetail() {
                 className="flex items-center justify-center gap-2 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 py-2.5 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
-                {edevletIslem === 'etebligat' ? 'Bekleniyor...' : 'e-Tebligatlari Getir (SGK / Vergi / PTT)'}
+                e-Tebligat Merkezi'ni Aç (SGK / Vergi)
               </button>
               <button
                 onClick={handleSgkPrimOde}

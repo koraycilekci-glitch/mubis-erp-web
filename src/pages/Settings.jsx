@@ -531,7 +531,7 @@ export default function Settings() {
         const parsed = typeof settings.payment_providers_enabled === 'string'
           ? JSON.parse(settings.payment_providers_enabled)
           : settings.payment_providers_enabled
-        if (Array.isArray(parsed) && parsed.length > 0) enabled = parsed
+        if (Array.isArray(parsed)) enabled = parsed
       } catch { /* varsayilan */
       }
       setEnabledProviders(enabled)
@@ -564,18 +564,14 @@ export default function Settings() {
     setCommMsg('')
     setCommErr('')
     try {
-      if (enabledProviders.length === 0) {
-        // Online odeme kapali
-        await saveSettings({ payment_provider: 'eft', payment_providers_enabled: JSON.stringify([]) })
-      } else {
-        const aktif = enabledProviders.includes(activeProviderLocal) ? activeProviderLocal : enabledProviders[0]
-        setActiveProviderLocal(aktif)
-        await saveSettings({
-          ...commSettings,
-          payment_providers_enabled: JSON.stringify(enabledProviders),
-          payment_provider: aktif
-        })
-      }
+      const onlineProviders = enabledProviders.filter(provider => provider === 'paytr')
+      const aktif = onlineProviders.includes(activeProviderLocal) ? activeProviderLocal : onlineProviders[0] || 'eft'
+      await saveSettings({
+        payment_providers_enabled: JSON.stringify(onlineProviders),
+        payment_provider: aktif
+      })
+      setEnabledProviders(onlineProviders)
+      setActiveProviderLocal(aktif)
       setCommMsg('Odeme kurulusu ayarlari kaydedildi!')
       setTimeout(() => setCommMsg(''), 3000)
     } catch (err) {
@@ -2732,8 +2728,7 @@ export default function Settings() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {[
-                    { id: 'paytr', label: 'PayTR', desc: 'PayTR Link API ile kredi karti odemesi' },
-                    { id: 'odeal', label: 'Odeal', desc: 'Odeal Pay-by-Link ile kredi karti odemesi' }
+                    { id: 'paytr', label: 'PayTR', desc: 'PayTR Link API ile kredi karti odemesi' }
                   ].map(provider => {
                     const isEnabled = enabledProviders.includes(provider.id)
                     return (
@@ -2769,16 +2764,20 @@ export default function Settings() {
                   })}
                 </div>
 
+                <div className="rounded-xl border border-blue-700/50 bg-blue-900/20 p-4 mt-3">
+                  <p className="text-white font-medium text-sm">Tami — Linkli Ödeme</p>
+                  <p className="text-gray-400 text-xs mt-1">Tami portalında oluşturduğunuz bağlantıyı Ödeme Takip ekranından paylaşabilirsiniz. Otomatik bağlantı oluşturma ve sanal POS tahsilatı henüz etkin değildir.</p>
+                </div>
+                {(enabledProviders.includes('odeal') || activeProviderLocal === 'odeal') && (
+                  <p className="text-yellow-300 text-xs mt-3">Eski Ödeal seçimi kayıtlı. Yeni Ödeal ödemeleri başlatılmaz; ayarları kaydettiğinizde bu seçim kaldırılır. PayTR seçili değilse müşteri portalında yalnızca EFT/Havale kullanılabilir.</p>
+                )}
                 <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-3 text-yellow-300 text-xs mt-4">
-                  <strong>Bilgi:</strong> Etkinlestirilen kurulusun API anahtarlari Vercel ortam degiskenlerinde tanimli olmalidir.
-                  PayTR icin <code>PAYTR_MERCHANT_ID, PAYTR_MERCHANT_KEY, PAYTR_MERCHANT_SALT</code>;
-                  Odeal icin <code>ODEAL_API_KEY, ODEAL_SECRET_KEY</code> gerekir.
-                  Yeni bir odeme kurulusu ile anlasildiginda entegrasyonu eklenir ve bu listede gorunur hale gelir.
+                  <strong>Bilgi:</strong> PayTR için sunucuda <code>PAYTR_MERCHANT_ID, PAYTR_MERCHANT_KEY, PAYTR_MERCHANT_SALT</code> tanımlı olmalıdır. Tami sanal POS ancak başvuru onayı ve entegrasyon doğrulamasından sonra etkinleştirilebilir.
                 </div>
               </div>
 
               {/* 2. Adim: Aktif kurulus secimi */}
-              {enabledProviders.length > 0 ? (
+              {enabledProviders.includes('paytr') ? (
                 <div className="bg-blue-900/20 rounded-xl p-4 border border-blue-700/30">
                   <h3 className="text-white font-medium mb-1 flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-green-400" />

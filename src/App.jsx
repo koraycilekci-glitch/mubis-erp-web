@@ -5,6 +5,7 @@ const StorageLinkHandler = () => null
 import { useAuth } from './context/AuthContext'
 import { mobilTaramaYolu } from './utils/mobilTarama'
 import { yardimciIsYerel } from './utils/gibOdemeHelper'
+import { vpsArsivEsitle } from './services/vpsArsivService'
 import Navbar from './components/Navbar'
 import YardimciSurumUyari from './components/YardimciSurumUyari'
 import AdminSidebar from './components/AdminSidebar'
@@ -185,6 +186,35 @@ function AppContent() {
     void ayarla()
     const zamanlayici = setInterval(ayarla, 30000)
     return () => { durduruldu = true; clearInterval(zamanlayici) }
+  }, [user?.authUserId, profile?.id, profile?.role, loading, needsPasswordChange])
+
+  // Bilgisayar kapalıyken VPS'te inen fatura belgelerini, oturum açılıp yerel
+  // yardımcı çalıştığında G: arşivine otomatik aktarır. Yardımcı kapalıysa
+  // sessizce bekler ve 15 dakikada bir yeniden dener.
+  useEffect(() => {
+    if (loading || needsPasswordChange || !user?.authUserId || profile?.id !== user.authUserId || !['admin', 'super_admin', 'personel'].includes(profile?.role)) return
+    let durduruldu = false
+    let zamanlayici = null
+    const dene = async () => {
+      if (durduruldu) return
+      try {
+        const sonuc = await vpsArsivEsitle()
+        if (durduruldu) return
+        if (sonuc?.yazilan > 0) {
+          console.log('[vps-arsiv]', sonuc.mesaj, sonuc.ayrinti?.slice(0, 3))
+        }
+      } catch (e) {
+        console.warn('[vps-arsiv] eşitleme hatası:', e?.message || e)
+      }
+    }
+    // Uygulama açılışında hemen değil; diğer açılış işleri bitsin diye kısa gecikme
+    const ilk = setTimeout(dene, 12000)
+    zamanlayici = setInterval(dene, 15 * 60 * 1000)
+    return () => {
+      durduruldu = true
+      clearTimeout(ilk)
+      if (zamanlayici) clearInterval(zamanlayici)
+    }
   }, [user?.authUserId, profile?.id, profile?.role, loading, needsPasswordChange])
 
   // 2.7.625: yukleme sirasinda bos ekran yerine hizli splash goster

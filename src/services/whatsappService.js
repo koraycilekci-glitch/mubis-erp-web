@@ -323,6 +323,11 @@ export async function sendEmail({
 /**
  * Gonderim logu kaydeder.
  */
+// 2.8.388: Loglama duzeltmesi. `whatsapp_logs.phone` alani yalnizca
+// channel === 'whatsapp' iken dolduruluyordu; WhatsApp Web ve masaustu
+// gonderimlerinde (whatsapp_web / whatsapp_desktop) telefon BOS kaliyor,
+// bu yuzden "kime gitti" bilgisi kaydedilmiyordu. Artik whatsapp ile
+// baslayan TUM kanallarda hedef telefon yazilir.
 async function logSend({
   clientId,
   beyanType,
@@ -335,21 +340,23 @@ async function logSend({
   messageId = '',
   errorMessage = ''
 }) {
+  const whatsappKanali = String(channel || '').startsWith('whatsapp')
   try {
-    await supabase.from('whatsapp_logs').insert({
+    const { error } = await supabase.from('whatsapp_logs').insert({
       client_id: clientId || null,
       beyan_type: beyanType || '',
       year: year || null,
       month: month || null,
       document_type: documentType || 'beyanname',
-      phone: channel === 'whatsapp' ? target : '',
-      email: channel === 'email' ? target : '',
+      phone: whatsappKanali ? (target || '') : '',
+      email: channel === 'email' ? (target || '') : '',
       channel,
-      message_id: messageId,
+      message_id: messageId || '',
       status,
-      error_message: errorMessage,
+      error_message: errorMessage || '',
       sent_at: new Date().toISOString()
     })
+    if (error) console.error('Gonderim log kayit hatasi:', error)
   } catch (logErr) {
     console.error('Gonderim log kayit hatasi:', logErr)
   }
@@ -429,6 +436,19 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null }) {
         not: yardimciSonuc.not || "Sunucudaki WhatsApp oturumu yok. Ayarlar > İletişim bölümündeki 'QR Kodu Göster' ile QR kodu okutun."
       }
     }
+    // 2.8.370: Yardimci net bir neden dondurduyse (gecersiz numara / gonderim
+    // dogrulanamadi) onu AYNEN kullaniciya goster; genel "dogrulanamadi"
+    // mesajina cevirme.
+    if (yardimciSonuc?.not) {
+      return {
+        ok: false,
+        channel: 'whatsapp_web',
+        otomatik: false,
+        kaynak: 'vps',
+        reason: yardimciSonuc.reason || yardimciHata || 'gonderim-dogrulanamadi',
+        not: yardimciSonuc.not
+      }
+    }
     // VPS kaynaklı seçiliyken tarayıcıda wa.me açma: otomatik gönderim
     // başarısız olsa bile kullanıcıyı istemsiz WhatsApp sekmesiyle baş başa
     // bırakma. Sadece net hata mesajı ver; VPS WhatsApp oturumu kontrol edilsin.
@@ -444,6 +464,16 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null }) {
 
   // 2) Yedek: VPS kaynaklı seçiliyse tarayıcıda WhatsApp AÇMA (kullanıcı istemsiz
   // sekme açılmasını istemiyor). Yerel seçiliyse de tarayıcıda açma; sadece hata.
+  if (yardimciSonuc?.not) {
+    return {
+      ok: false,
+      channel: 'whatsapp_web',
+      otomatik: false,
+      kaynak: hedefKaynak,
+      reason: yardimciSonuc.reason || yardimciHata || 'gonderim-yapilamadi',
+      not: yardimciSonuc.not
+    }
+  }
   return { ok: false, channel: 'whatsapp_web', otomatik: false, kaynak: hedefKaynak, reason: yardimciHata || 'gonderim-yapilamadi', not: 'Otomatik gönderim yapılamadı (' + (yardimciHata || 'bilinmeyen hata') + '). Yardımcı programı (VPS/yerel) kontrol edin.' }
 }
 

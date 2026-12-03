@@ -33,13 +33,16 @@ async function edefterSorgusuYurut({ browser, oturumOlustur, musteriId, musteril
       if (iptalKontrol()) { durduruldu = true; break }
       ilerleme('paket-sorgusu', Math.round(10 + 85 * tamamlananAdim / aylar.length))
       try {
-        const surucu = await oturum.paketSayfasiniAc()
+        const surucu = await oturum.paketSayfasiniAc(kimlik)
         kontrol()
         const sonuc = await edefterAyiniTopla({ surucu, kimlik, yil, ay, iptalKontrol })
         kontrol()
         sonuclar.push({ ay, ...sonuc, sorgulamaZamani: new Date().toISOString() })
-      } catch {
+      } catch (hata) {
         if (iptalKontrol()) { durduruldu = true; break }
+        // 2.8.368: hangi adimda takildigini gormek icin gercek hata loglanir
+        // (eski kod hepsini yutup tek turlu "dogrulanamadi" donduruyordu).
+        console.log('[e-Defter paket hata]', `ay=${ay}`, hata?.message || String(hata))
         sonuclar.push({ ay, durum: 'kontrol-edilmedi', aciklama: 'GİB paket sorgusu doğrulanamadı.', sorgulamaZamani: new Date().toISOString() })
       }
       tamamlananAdim += 1

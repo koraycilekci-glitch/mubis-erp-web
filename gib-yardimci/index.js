@@ -60,12 +60,52 @@ try {
 }
 if (!SUNUCU_ANAHTARI && CONFIG.sunucu_anahtari) SUNUCU_ANAHTARI = String(CONFIG.sunucu_anahtari)
 
-// Indirme klasoru: exe modunda exe'nin YANINDA, gelistirmede proje icinde
+// Indirme klasoru: once MUBIS_INDIRME_KLASORU ortam degiskeni, sonra
+// config.json icindeki "indirmeKlasoru" (orn. G:\...\EDEFTER\indirilenler),
+// yoksa exe'nin YANINDAKI indirilenler. Boylece fatura belgeleri C: yerine
+// dogrudan Google Drive klasorunde tutulur.
 const isExe = /mubis-gib-yardimci/i.test(path.basename(process.execPath))
-const indirmeKlasoru = isExe
-  ? path.join(exeDizini, 'indirilenler')
-  : path.join(__dirname, 'indirilenler')
+const indirmeKlasoru = (() => {
+  const adaylar = [
+    String(process.env.MUBIS_INDIRME_KLASORU || '').trim(),
+    String(CONFIG.indirmeKlasoru || CONFIG.indirme_klasoru || '').trim()
+  ].filter(Boolean)
+  for (const aday of adaylar) {
+    try {
+      if (!fs.existsSync(aday)) fs.mkdirSync(aday, { recursive: true })
+      return aday
+    } catch (e) {
+      console.log('[indirme] klasor kullanilamadi (' + aday + '): ' + e.message)
+    }
+  }
+  return isExe
+    ? path.join(exeDizini, 'indirilenler')
+    : path.join(__dirname, 'indirilenler')
+})()
 if (!fs.existsSync(indirmeKlasoru)) fs.mkdirSync(indirmeKlasoru, { recursive: true })
+console.log('[indirme] indirilenler klasoru: ' + indirmeKlasoru)
+
+// Tarayici profili (cerez/oturum) AYRI tutulur: canli Chrome profilini bulut
+// senkron klasorune koymak tehlikeli oldugu icin varsayilan olarak exe'nin
+// yanindaki indirilenler\tarayici-profili kullanilir. config.json icindeki
+// "profilKlasoru" ile degistirilebilir.
+const profilKlasoru = (() => {
+  const aday = String(process.env.MUBIS_PROFIL_KLASORU || CONFIG.profilKlasoru || CONFIG.profil_klasoru || '').trim()
+  if (aday) {
+    try {
+      if (!fs.existsSync(aday)) fs.mkdirSync(aday, { recursive: true })
+      return aday
+    } catch (e) {
+      console.log('[profil] klasor kullanilamadi (' + aday + '): ' + e.message)
+    }
+  }
+  return path.join(isExe ? exeDizini : __dirname, 'indirilenler', 'tarayici-profili')
+})()
+console.log('[profil] tarayici profili: ' + profilKlasoru)
+
+// Kalici yardimci verileri (gorev betigi, indeks, durum) LOCALAPPDATA altinda
+// tutulur: staging klasoru Google Drive ile senkron oldugu icin oraya
+// yazilan teknik dosyalar gereksiz yere buluta tasinmasin.
 
 // 2.8.30: LUCA OTURUM KALICILIGI
 // Iki asamali dogrulama (SMS) acikken Luca her YENI oturumda kod istiyor.
@@ -596,7 +636,7 @@ async function tarayiciBaslat() {
   // 2.7.340: Sabit tek profil dizini kullan; her yardimci baslangicinda
   // eski kirli/kilitli profili ve yardimci tarafindan acilmis eski Chrome
   // sureclerini temizle. Boylece peşpeşe coklu pencere/tab sorunu kalkar.
-  const profilDizini = path.join(indirmeKlasoru, 'tarayici-profili')
+  const profilDizini = profilKlasoru
 
   // 2.7.343: Onceki oturumdan kalan Chrome'lar burada, tek seferlik temizlenir.
   await eskiTarayicilariTemizle()
@@ -18557,6 +18597,7 @@ const ISLER = {
           try {
             fs.writeFileSync(gecici, buf, { flag: "wx" });
             arsiveGuvenliKopyala(gecici, hedefYol);
+            try { edefterIndeksEkle(hedefYol); } catch {}
           } finally {
             if (fs.existsSync(gecici)) fs.unlinkSync(gecici);
           }
@@ -22917,6 +22958,148 @@ function edefterHedefKlasor(p) {
   }
   return path.join(musteriKlasor, yil2, ay, yonKlasor);
 }
+// ------------------------------------------------------------
+// ------------------------------------------------------------
+// Staging (indirilenler) temizligi: ASIL YEDEK EDEFTER agacindadir.
+// EDEFTER'de ayni ad + ayni boyutta kopyasi bulunan ve yasi
+// STAGING_SAKLAMA_SAAT'i gecen staging dosyalari silinir; boylece
+// indirilenler klasoru gereksiz yere buyumez. Eslesme bulunamayan
+// dosyalara DOKUNULMAZ (veri kaybi riski yok).
+// Eslesme, arka planda (asenkron) kurulan kalici bir indeksten yapilir;
+// boylece temizlik sirasinda sunucu kilitlenmez.
+// ------------------------------------------------------------
+const STAGING_SAKLAMA_SAAT = Math.max(1, Number(process.env.MUBIS_STAGING_SAKLAMA_SAAT || CONFIG.stagingSaklamaSaat || 24));
+const STAGING_TEMIZLIK_ARALIK_MS = Math.max(5, Number(process.env.MUBIS_STAGING_TEMIZLIK_DK || CONFIG.stagingTemizlikDk || 60)) * 60 * 1000;
+const YARDIMCI_VERI_KLASORU = path.join(process.env.LOCALAPPDATA || path.dirname(process.execPath), "MUBiS GIB Yardimci");
+const EDEFTER_INDEKS_DOSYASI = path.join(YARDIMCI_VERI_KLASORU, "edefter-indeks.json");
+let edefterIndeks = /* @__PURE__ */ new Map();
+let edefterIndeksZaman = 0;
+let edefterIndeksKuruluyor = false;
+let edefterIndeksKaydetZamanlayici = null;
+let stagingTemizlikCalisiyor = false;
+function edefterIndeksAnahtar(ad, boyut) {
+  return String(ad) + "|" + Number(boyut);
+}
+function edefterIndeksYukle() {
+  try {
+    const j = JSON.parse(fs.readFileSync(EDEFTER_INDEKS_DOSYASI, "utf8"));
+    const liste = Array.isArray(j && j.anahtarlar) ? j.anahtarlar : [];
+    edefterIndeks = new Map();
+    for (const k of liste) edefterIndeks.set(k, 1);
+    edefterIndeksZaman = Number(j && j.zaman) || 0;
+  } catch {}
+  return edefterIndeks;
+}
+function edefterIndeksKaydet() {
+  if (edefterIndeksKaydetZamanlayici) return;
+  edefterIndeksKaydetZamanlayici = setTimeout(() => {
+    edefterIndeksKaydetZamanlayici = null;
+    try {
+      fs.mkdirSync(YARDIMCI_VERI_KLASORU, { recursive: true });
+      const gecici = EDEFTER_INDEKS_DOSYASI + ".tmp";
+      fs.writeFileSync(gecici, JSON.stringify({ zaman: edefterIndeksZaman, anahtarlar: [...edefterIndeks.keys()] }));
+      fs.renameSync(gecici, EDEFTER_INDEKS_DOSYASI);
+    } catch {}
+  }, 4e3);
+  edefterIndeksKaydetZamanlayici.unref();
+}
+function edefterIndeksEkle(yol) {
+  try {
+    const ad = path.basename(String(yol));
+    const boyut = Number(fs.statSync(yol).size);
+    if (!ad || !boyut) return;
+    edefterIndeks.set(edefterIndeksAnahtar(ad, boyut), 1);
+    edefterIndeksZaman = Date.now();
+    edefterIndeksKaydet();
+  } catch {}
+}
+// Tum EDEFTER agacini ASENKRON tarar (sunucu bloklanmaz), indeksi tazeler.
+async function edefterIndeksKur(bildir = false) {
+  if (edefterIndeksKuruluyor) return { atlandi: true };
+  edefterIndeksKuruluyor = true;
+  const basladi = Date.now();
+  try {
+    const kok = String(CONFIG.edefterKok || "G:\\Drive'\u0131m\\EDEFTER").trim();
+    if (!kok) return { hata: "kok yok" };
+    const yeniIndeks = /* @__PURE__ */ new Map();
+    const atla = /* @__PURE__ */ new Set(["indirilenler", "_eski-indirilenler", "_stabilite-testi"]);
+    let sayac = 0;
+    const yur = async (d, derinlik) => {
+      if (derinlik > 4) return;
+      let girisler;
+      try { girisler = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
+      for (const g of girisler) {
+        const tam = path.join(d, g.name);
+        if (g.isDirectory()) {
+          if (!atla.has(g.name)) await yur(tam, derinlik + 1);
+        } else {
+          try {
+            const st = await fs.promises.stat(tam);
+            if (st.size) yeniIndeks.set(edefterIndeksAnahtar(g.name, st.size), 1);
+          } catch {}
+          if (++sayac % 250 === 0) await new Promise((coz) => setImmediate(coz));
+        }
+      }
+    };
+    await yur(kok, 0);
+    edefterIndeks = yeniIndeks;
+    edefterIndeksZaman = Date.now();
+    edefterIndeksKaydet();
+    if (bildir) console.log("[staging] EDEFTER indeksi yenilendi: " + yeniIndeks.size + " kayit (" + Math.round((Date.now() - basladi) / 1e3) + " sn)");
+    return { kayit: yeniIndeks.size };
+  } catch (e) {
+    return { hata: e.message };
+  } finally {
+    edefterIndeksKuruluyor = false;
+  }
+}
+function stagingTemizle() {
+  if (stagingTemizlikCalisiyor) return { atlandi: true };
+  stagingTemizlikCalisiyor = true;
+  try {
+    if (edefterIndeks.size < 100) return { atlandi: true, neden: "indeks hazir degil (" + edefterIndeks.size + ")" };
+    const sinir = Date.now() - STAGING_SAKLAMA_SAAT * 3600 * 1e3;
+    let silinen = 0, bayt = 0, kontrol = 0;
+    let girisler;
+    try { girisler = fs.readdirSync(indirmeKlasoru, { withFileTypes: true }); } catch { return { hata: "klasor okunamadi" }; }
+    for (const g of girisler) {
+      if (!g.isFile()) continue;
+      if (g.name.startsWith(".")) continue;
+      const tam = path.join(indirmeKlasoru, g.name);
+      kontrol++;
+      try {
+        const st = fs.statSync(tam);
+        if (Number(st.mtimeMs) > sinir) continue;
+        if (!edefterIndeks.has(edefterIndeksAnahtar(g.name, st.size))) continue;
+        fs.unlinkSync(tam);
+        silinen++;
+        bayt += Number(st.size);
+      } catch {}
+    }
+    if (silinen) console.log("[staging] " + silinen + " dosya EDEFTER'de dogrulandi ve silindi (" + (bayt / 1048576).toFixed(1) + " MB)");
+    return { kontrol, silinen, bayt };
+  } finally {
+    stagingTemizlikCalisiyor = false;
+  }
+}
+function stagingTemizlikZamanlayici() {
+  edefterIndeksYukle();
+  try {
+    edefterIndeksKur(false).catch(() => {});
+  } catch {}
+  const ilkMs = Math.max(5, Number(process.env.MUBIS_STAGING_ILK_SN || 300)) * 1000;
+  setTimeout(() => {
+    try { stagingTemizle(); } catch (e) { console.log("[staging] temizlik hatasi:", e.message); }
+    const zaman = setInterval(() => {
+      try { stagingTemizle(); } catch (e) { console.log("[staging] temizlik hatasi:", e.message); }
+    }, STAGING_TEMIZLIK_ARALIK_MS);
+    zaman.unref();
+  }, ilkMs).unref();
+  const gunluk = setInterval(() => {
+    edefterIndeksKur(true).catch(() => {});
+  }, 6 * 60 * 60 * 1000);
+  gunluk.unref();
+}
 function edtKopyaHedef(hedef, ad) {
   const ad2 = path.basename(String(ad));
   // 2.8.346: kullanici klasor duzeni musteri/<yil>/<ay>/<GELEN|GIDEN> —
@@ -22927,6 +23110,7 @@ function edtKopyaYap(hedef, ad) {
   const hedefYol = edtKopyaHedef(hedef, ad);
   fs.mkdirSync(path.dirname(hedefYol), { recursive: true });
   arsiveGuvenliKopyala(path.join(indirmeKlasoru, path.basename(ad)), hedefYol);
+  try { edefterIndeksEkle(hedefYol); } catch {}
   return hedefYol;
 }
 function beyanTurKlasoru(tur) {
@@ -33641,7 +33825,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.350";
+var SURUM = "2.8.357";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -34726,6 +34910,91 @@ document.getElementById('gir').addEventListener('click', async () => {
     }
     return;
   }
+  // ------------------------------------------------------------
+  // POST /arsiv-al : VPS'te yapilan sorgunun belgelerini yerel arsive yazar.
+  // Govde = dosya/zarf (zip) icerigi. Zip ise icindeki belgeler acilir.
+  // Bilgisayar kapaliyken VPS'te inen faturalar, MUBiS acilinca bu uc ile
+  // G: arsiv klasorune yazilir (C: kullanilmaz).
+  // ------------------------------------------------------------
+  if (req.method === "POST" && String(req.url).split("?")[0] === "/arsiv-al") {
+    const u = new URL("http://x" + req.url);
+    const sayfa = (k) => String(u.searchParams.get(k) || "").trim();
+    const ad = path.basename(sayfa("ad") || "belge.zip");
+    const hedef = edefterHedefKlasor({
+      shortName: sayfa("shortName"),
+      fullName: sayfa("fullName"),
+      yil: sayfa("yil"),
+      ay: sayfa("ay"),
+      yon: sayfa("yon") || "alis",
+      edefterKok: sayfa("edefterKok")
+    });
+    if (!hedef) {
+      res.writeHead(400, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+      res.end(JSON.stringify({ ok: false, error: "hedef klasor hesaplanamadi" }));
+      return;
+    }
+    const parcalar = [];
+    let toplam = 0;
+    let limitAsildi = false;
+    req.on("data", (c) => {
+      toplam += c.length;
+      if (toplam > 300 * 1024 * 1024) { limitAsildi = true; return; }
+      parcalar.push(c);
+    });
+    req.on("end", () => {
+      const cevapla = (kod, govde) => {
+        res.writeHead(kod, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(govde));
+      };
+      if (limitAsildi) return cevapla(413, { ok: false, error: "govde cok buyuk" });
+      const buf = Buffer.concat(parcalar);
+      if (!buf.length) return cevapla(400, { ok: false, error: "bos govde" });
+      try {
+        fs.mkdirSync(hedef, { recursive: true });
+        const geciciKok = path.join(indirmeKlasoru, ".arsiv-al-" + process.pid + "-" + Date.now());
+        fs.mkdirSync(geciciKok, { recursive: true });
+        const yazilan = [];
+        const UZANTI = /\.(pdf|xml|html?|xlsx?)$/i;
+        const tekBelgeYaz = (icerik, adi) => {
+          const temizAd = path.basename(String(adi || ""));
+          if (!temizAd || !UZANTI.test(temizAd)) return false;
+          const gecici = path.join(geciciKok, temizAd);
+          fs.writeFileSync(gecici, icerik);
+          const hedefYol = edtKopyaHedef(hedef, temizAd);
+          arsiveGuvenliKopyala(gecici, hedefYol);
+          try { edefterIndeksEkle(hedefYol); } catch (e) {}
+          yazilan.push(temizAd);
+          return true;
+        };
+        const zipMi = /\.zip$/i.test(ad) || (buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b);
+        if (zipMi) {
+          const AdmZip = require("adm-zip");
+          const gezZarf = (zarf, derinlik) => {
+            if (derinlik > 2) return;
+            for (const giris of zarf.getEntries()) {
+              if (giris.isDirectory) continue;
+              const gAd = path.basename(giris.entryName);
+              if (!gAd || gAd.startsWith(".")) continue;
+              if (/\.zip$/i.test(gAd)) {
+                try { gezZarf(new AdmZip(giris.getData()), derinlik + 1); } catch (e) {}
+                continue;
+              }
+              try { tekBelgeYaz(giris.getData(), gAd); } catch (e) {}
+            }
+          };
+          gezZarf(new AdmZip(buf), 0);
+        } else {
+          tekBelgeYaz(buf, ad);
+        }
+        try { fs.rmSync(geciciKok, { recursive: true, force: true }); } catch (e) {}
+        console.log("[arsiv-al]", yazilan.length + " belge yazildi ->", hedef);
+        return cevapla(200, { ok: yazilan.length > 0, hedef, kopya: yazilan.length, dosyalar: yazilan });
+      } catch (e) {
+        return cevapla(500, { ok: false, error: e && e.message || "arsiv yazma hatasi" });
+      }
+    });
+    return;
+  }
   if (req.method === "GET" && req.url.startsWith("/arsiv-dosya")) {
     try {
       const u = new URL(req.url, "http://localhost");
@@ -35103,6 +35372,196 @@ async function protokolIsle(gelenUrl) {
     process.exit(1);
   }
 }
+// ------------------------------------------------------------
+// 2.8.355: GUVENLI OTOMATIK BASLATMA (Windows Gorev Zamanlayici)
+// Baslangic klasorundeki .vbs yerine kullanici oturumunda calisan GIZLI
+// bir zamanlanmis gorev kullanilir:
+//   - RunLevel = LeastPrivilege -> yonetici izni / UAC ISTENMEZ
+//   - LogonTrigger + 10 dk tekrar -> program cokerse yeniden baslar,
+//     zaten calisiyorsa ikinci kopya ACILMAZ (IgnoreNew + port kontrolu)
+//   - Hidden -> gorev listesinde gorunmez, konsol penceresi cikmaz
+//   - Gorev adi ve exe yolu sabit; guncelleme baslangic ayarini BOZMAZ
+// ------------------------------------------------------------
+const BASLATMA_GOREV_ADI = "MUBiS GIB Yardimci";
+const BASLATMA_VBS = path.join(YARDIMCI_VERI_KLASORU, "mubis-gib-baslat.vbs");
+const BASLATMA_PS1 = path.join(YARDIMCI_VERI_KLASORU, "mubis-gib-gorev.ps1");
+const BASLATMA_DURUM_DOSYASI = path.join(YARDIMCI_VERI_KLASORU, ".gorev-durum.json");
+function yardimciVeriKlasoruHazirla() {
+  try { fs.mkdirSync(YARDIMCI_VERI_KLASORU, { recursive: true }); } catch (e) {}
+}
+// Internetten indirilen dosyalarda kalan "Mark of the Web" isaretini siler.
+// Silinmezse Windows her acilista "Yayinci dogrulanamadi" uyarisi gosterir.
+function dosyaUnblock(yol) {
+  try {
+    fs.unlinkSync(yol + ":Zone.Identifier");
+    return true;
+  } catch (e) {
+    return e && e.code === "ENOENT";
+  }
+}
+function baslatmaOnbellegiTemizle() {
+  for (const ad of ["mubis-gib-yardimci.exe", "mubis-tray.png", "luca-kisayol.ico", "mubis-logo.png", "config.json"]) {
+    try { dosyaUnblock(path.join(path.dirname(process.execPath), ad)); } catch (e) {}
+  }
+  try { dosyaUnblock(process.execPath); } catch (e) {}
+}
+function baslatmaVbsYaz(exeYol) {
+  yardimciVeriKlasoruHazirla();
+  const hedef = String(exeYol || process.execPath).replace(/"/g, "");
+  const satirlar = [
+    "' MUBiS GIB Yardimci - oturum acilinca gizli baslatir (Gorev Zamanlayici cagirir)",
+    "Dim sh",
+    'Set sh = CreateObject("Wscript.Shell")',
+    'sh.Run """' + hedef + '"" --servis", 0, False',
+    ""
+  ];
+  fs.writeFileSync(BASLATMA_VBS, satirlar.join("\r\n"), "utf8");
+  return BASLATMA_VBS;
+}
+function baslatmaGorevPs1Yaz(exeYol) {
+  yardimciVeriKlasoruHazirla();
+  const vbs = baslatmaVbsYaz(exeYol);
+  const q = (x) => JSON.stringify(String(x));
+  const ps = [
+    "$ErrorActionPreference = 'Stop'",
+    "$adi = " + q(BASLATMA_GOREV_ADI),
+    '$kullanici = "$env:USERDOMAIN\\$env:USERNAME"',
+    "$vbs = " + q(vbs),
+    '$xml = @"',
+    '<?xml version="1.0" encoding="UTF-16"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    "  <RegistrationInfo>",
+    "    <Description>MUBiS GIB Yardimci - oturum acilinca gizli baslar; cokerse yeniden denenir.</Description>",
+    "    <URI>\\$adi</URI>",
+    "  </RegistrationInfo>",
+    "  <Triggers>",
+    "    <LogonTrigger>",
+    "      <Enabled>true</Enabled>",
+    "      <UserId>$kullanici</UserId>",
+    "      <Repetition><Interval>PT10M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>",
+    "    </LogonTrigger>",
+    "  </Triggers>",
+    "  <Principals>",
+    '    <Principal id="Author">',
+    "      <UserId>$kullanici</UserId>",
+    "      <LogonType>InteractiveToken</LogonType>",
+    "      <RunLevel>LeastPrivilege</RunLevel>",
+    "    </Principal>",
+    "  </Principals>",
+    "  <Settings>",
+    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+    "    <AllowHardTerminate>true</AllowHardTerminate>",
+    "    <StartWhenAvailable>true</StartWhenAvailable>",
+    "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>",
+    "    <AllowStartOnDemand>true</AllowStartOnDemand>",
+    "    <Enabled>true</Enabled>",
+    "    <Hidden>true</Hidden>",
+    "    <RunOnlyIfIdle>false</RunOnlyIfIdle>",
+    "    <WakeToRun>false</WakeToRun>",
+    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+    "    <Priority>6</Priority>",
+    "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>",
+    "  </Settings>",
+    '  <Actions Context="Author">',
+    "    <Exec>",
+    "      <Command>wscript.exe</Command>",
+    '      <Arguments>//B //Nologo "$vbs"</Arguments>',
+    "    </Exec>",
+    "  </Actions>",
+    "</Task>",
+    '"@',
+    "Register-ScheduledTask -TaskName $adi -Xml $xml -Force | Out-Null",
+    "Write-Output 'GOREV-OK'"
+  ].join("\r\n");
+  fs.writeFileSync(BASLATMA_PS1, ps, "utf8");
+  return BASLATMA_PS1;
+}
+function baslatmaGoreviVar() {
+  try {
+    const { execFileSync } = require("child_process");
+    execFileSync("schtasks.exe", ["/Query", "/TN", BASLATMA_GOREV_ADI], { stdio: "ignore", windowsHide: true, timeout: 8000 });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function baslatmaGoreviKur(exeYol, geriCagri) {
+  if (!isExe) {
+    console.log("[baslatma] gelistirme modu: zamanlanmis gorev kurulmadi");
+    if (typeof geriCagri === "function") { try { geriCagri(false); } catch (e) {} }
+    return;
+  }
+  try {
+    const ps1 = baslatmaGorevPs1Yaz(exeYol || process.execPath);
+    const psKomut = 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ps1 + '"';
+    require("child_process").exec(psKomut, { windowsHide: true, timeout: 60000 }, (err, stdout) => {
+      const basarili = !err && /GOREV-OK/.test(String(stdout || ""));
+      try {
+        fs.writeFileSync(BASLATMA_DURUM_DOSYASI, JSON.stringify({ zaman: Date.now(), basarili, hata: err ? String(err.message) : "", exe: exeYol || process.execPath }));
+      } catch (e) {}
+      if (basarili) console.log("[baslatma] Gorev Zamanlayici kaydi hazir: " + BASLATMA_GOREV_ADI);
+      else console.log("[baslatma] gorev kaydedilemedi: " + (err ? err.message : "bilinmeyen hata"));
+      if (typeof geriCagri === "function") { try { geriCagri(basarili); } catch (e) {} }
+    });
+  } catch (e) {
+    console.log("[baslatma] gorev kurulum hatasi:", e && e.message);
+    if (typeof geriCagri === "function") { try { geriCagri(false); } catch (e2) {} }
+  }
+}
+// Gorev kurulamazsa (nadir) eski yontemle Baslangic klasorune .vbs yazar.
+function baslangicVbsYaz(exeYol) {
+  try {
+    const klasor = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+    fs.mkdirSync(klasor, { recursive: true });
+    const hedefExe = String(exeYol || process.execPath);
+    const satirlar = [
+      "' MUBiS GIB Yardimci - yedek otomatik baslatma",
+      "Dim sh",
+      'Set sh = CreateObject("Wscript.Shell")',
+      'sh.Run """' + hedefExe + '"" --servis", 0, False',
+      ""
+    ];
+    fs.writeFileSync(path.join(klasor, "MUBiS GIB Yardimci.vbs"), satirlar.join("\r\n"), "utf8");
+    console.log("[baslatma] yedek yontem kuruldu (Baslangic klasoru VBS)");
+    return true;
+  } catch (e) {
+    console.log("[baslatma] yedek yontem de kurulamadi:", e.message);
+    return false;
+  }
+}
+// Baslangic klasorundeki ESKI .vbs/.bat dosyalarini temizler (cift baslatmayi onler).
+function baslangicKlasoruTemizle() {
+  const yollar = [
+    path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "MUBiS GIB Yardimci.vbs"),
+    path.join(process.env.PROGRAMDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "StartUp", "MUBiS GIB Yardimci.vbs"),
+    path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "MUBiS GIB Yardimci.bat")
+  ];
+  let silinen = 0;
+  for (const yol of yollar) {
+    try { if (fs.existsSync(yol)) { fs.unlinkSync(yol); silinen++; } } catch (e) {}
+  }
+  return silinen;
+}
+// Servis acilirken cagrilir: MotW temizligi + gorev var mi kontrolu (6 saatte bir).
+function baslatmaKendiniOnar() {
+  if (!isExe) return;
+  try { baslatmaOnbellegiTemizle(); } catch (e) {}
+  let son = 0;
+  try { son = Number((JSON.parse(fs.readFileSync(BASLATMA_DURUM_DOSYASI, "utf8")) || {}).zaman) || 0; } catch (e) {}
+  if (Date.now() - son < 6 * 3600 * 1000) return;
+  if (baslatmaGoreviVar()) {
+    baslangicKlasoruTemizle();
+    try { fs.writeFileSync(BASLATMA_DURUM_DOSYASI, JSON.stringify({ zaman: Date.now(), basarili: true, exe: process.execPath })); } catch (e) {}
+    return;
+  }
+  console.log("[baslatma] gorev bulunamadi; yeniden kuruluyor");
+  baslatmaGoreviKur(process.execPath, (ok) => {
+    if (ok) baslangicKlasoruTemizle();
+    else baslangicVbsYaz(process.execPath);
+  });
+}
 function tekTikKurulum() {
   const self2 = process.execPath;
   // 2.7.576: KENDINI GECICI KLASORDEN KAYDETME â€” exe Rar/Zip temp'ten
@@ -35162,18 +35621,17 @@ function tekTikKurulum() {
     yerelAgPolitikasiYaz();
   } catch (e) {
   }
-  const vbsYolu = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "MUBiS GIB Yardimci.vbs");
-  const baslangicDizini = path.dirname(vbsYolu);
   try {
-    if (!fs.existsSync(baslangicDizini)) fs.mkdirSync(baslangicDizini, { recursive: true });
-    const vbsKomut = isExe ? `${vbsString(kaliciExe)} --servis` : `${vbsString(kaliciExe)} ${vbsString(__filename)} --servis`;
-    fs.writeFileSync(vbsYolu, `CreateObject("Wscript.Shell").Run ${vbsString(vbsKomut)}, 0, False\r
-`);
-    try {
-      fs.unlinkSync(path.join(baslangicDizini, "MUBiS GIB Yardimci.bat"));
-    } catch (e) {
-    }
-    console.log("[2/2] Otomatik baslatma kuruldu (gizli):", vbsYolu);
+    baslatmaGoreviKur(kaliciExe, (ok) => {
+      if (ok) {
+        const silinen = baslangicKlasoruTemizle();
+        if (silinen) console.log("[2/2] Eski Baslangic klasoru kayitlari kaldirildi: " + silinen);
+      } else {
+        console.log("[2/2] UYARI: gorev kaydedilemedi; yedek .vbs yontemi kullanilacak");
+        baslangicVbsYaz(kaliciExe);
+      }
+    });
+    console.log("[2/2] Otomatik baslatma: Windows Gorev Zamanlayici (" + BASLATMA_GOREV_ADI + ")");
   } catch (e) {
     console.log("[2/2] Otomatik baslatma kurulamadi:", e.message);
   }
@@ -35271,7 +35729,7 @@ if (protokolUrl) {
       console.log("  " + (varMi ? "[VAR]" : "[YOK]") + " " + yol);
     }
     console.log("  -> Kullanilacak: " + (tarayiciBul() || "HICBIRI (Chrome/Edge kurun!)"));
-    const profil = path.join(indirmeKlasoru, "tarayici-profili");
+    const profil = profilKlasoru;
     let profilVar = false;
     try {
       profilVar = fs.existsSync(profil);
@@ -35289,13 +35747,14 @@ if (protokolUrl) {
     console.log("Captcha cozucu: " + (CAPTCHA_API_KEY ? "2captcha (api key ok)" : "yerel OCR (api key YOK \uFFFD api key girilirse cok daha saglam)"));
     const ocrWorker = tesseractDosyasi("tesseract-worker.js");
     console.log("Yerel OCR worker: " + (ocrWorker ? "VAR " + ocrWorker : "YOK (yerel OCR atlanir)"));
-    const vbsYolu = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "MUBiS GIB Yardimci.vbs");
-    let vbsVar = false;
+    let gorevVar = false;
+    try { gorevVar = baslatmaGoreviVar(); } catch (e) {}
+    console.log("Otomatik baslatma (Gorev Zamanlayici): " + (gorevVar ? "VAR" : "YOK") + " -> " + BASLATMA_GOREV_ADI);
     try {
-      vbsVar = fs.existsSync(vbsYolu);
-    } catch (e) {
-    }
-    console.log("Otomatik baslatma (VBS): " + (vbsVar ? "VAR" : "YOK") + " " + vbsYolu);
+      const vbs2 = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "MUBiS GIB Yardimci.vbs");
+      console.log("Eski Baslangic .vbs: " + (fs.existsSync(vbs2) ? "VAR (kaldirilmali)" : "YOK"));
+    } catch (e) {}
+    console.log("Gorev betigi: " + BASLATMA_PS1);
     console.log("");
     try {
       const http2 = require("http");
@@ -35364,6 +35823,8 @@ if (protokolUrl) {
           }
           otomasyonZamanlayiciyiBaslat();
           masaustuLucaKisayolSil();
+          try { baslatmaKendiniOnar(); } catch (e) {}
+          try { stagingTemizlikZamanlayici(); } catch (e) {}
         }
       } catch (e) {
         try {

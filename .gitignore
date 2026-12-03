@@ -73,3 +73,10 @@ gib-yardimci-sunucu/*.yedek
 /nasm/
 
 keys/
+
+# --- dijital imzalama: ozel anahtar dosyalari depoya girmez ---
+*.pfx
+*.p12
+*.p7b
+*.cer
+gib-yardimci/kurulum/imza/*.pfx

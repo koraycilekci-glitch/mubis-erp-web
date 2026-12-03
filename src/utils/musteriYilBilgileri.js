@@ -43,7 +43,7 @@ export function musteriSinifiYil(client, yil) {
   const key = String(y)
   if (Object.prototype.hasOwnProperty.call(map, key)) {
     const deger = map[key]
-    if (deger != null && String(deger).trim() !== '') return String(deger)
+    return deger != null && String(deger).trim() !== '' ? String(deger) : ''
   }
   return client?.musteriSinifi || client?.musteri_sinifi || ''
 }
@@ -54,7 +54,7 @@ export function sinifYiliniAyarla(client, yil, sinif) {
   const lb = { ...lucaBilgileri(client) }
   const map = { ...sinifYilHaritasi(client) }
   if (sinif != null && String(sinif).trim() !== '') map[String(y)] = sinif
-  else delete map[String(y)]
+  else map[String(y)] = null
   lb.sinifYil = map
   return lb
 }

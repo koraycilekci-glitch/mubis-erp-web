@@ -28,10 +28,11 @@ import { uploadClientDocument, uploadClientBulkDocument, tahakkukDonemi } from '
 import { getTahakkukList, getBeyanList, sumTahakkukTutar, oluTahakkukTemizle } from '../utils/tahakkukUtils'
 import { gibBelgeIndirVeYukle, beyanOnayOtomatikIndir, tahakkuklariGonder } from '../services/gibIndirmeService'
 import { beyannameKayitlariGetir, donemKapsiyor } from '../services/beyannameService'
-import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari } from '../utils/beyanKapanis'
+import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari, yillikBeyanTekAyi, yillikBeyanBuAyGosterilirMi } from '../utils/beyanKapanis'
 import { sgkBeyanHesabiGetir, sgkBeyanTipleri, sgkTuruMu } from '../utils/sgkIsyerleri'
 import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 import { tevkifatMi } from '../services/tevkifatService'
+import { edefterKontrolSonuclariniUygula } from '../services/edefterDurumSenkronService'
 
 // 2.7.497: Beyanname Kontrol Listesi'nde GİB'de "onaylı" görünen (Gönderildi)
 // beyannameler aylık takipte de "Onaylandı" işaretlenir. GİB kaydındaki `tur`
@@ -138,6 +139,8 @@ export default function AylikBeyanTakip() {
   const [documentPanelClient, setDocumentPanelClient] = useState(null)
   // Olu tahakkuk kaydi temizligi oturum basina bir kez yapilir
   const oluTemizlikYapilanRef = useRef(new Set())
+  // e-Defter Kontrol sonuçları ("Gönderildi") oturum başına bir kez aktarılır
+  const edefterSenkronRef = useRef(false)
   // Sag altta gecenici bildirim (otomatik indirme/gonderim sonuclari)
   const [bildiri, setBildiri] = useState(null)
   const bildiriZamanRef = useRef(0)
@@ -251,6 +254,22 @@ export default function AylikBeyanTakip() {
       kdv2FaturaYilRef.current = selectedYear
       kdv2FaturaRef.current = harita
       setKdv2FaturaAylar(harita)
+    }
+
+    // e-Defter Kontrol'de GİB sonucu "Gönderildi" olan dönemler bu ekranda da
+    // "Yüklendi" görünsün. Oturum başına bir kez, yalnızca boş/yapılmadı
+    // hücreler doldurulur; elle işaretlenen Eksik/Hazır durumları korunur.
+    if (!edefterSenkronRef.current) {
+      edefterSenkronRef.current = true
+      try {
+        const sonuc = await edefterKontrolSonuclariniUygula({ clientIds: freshClients.map(c => String(c.id)) })
+        if (sonuc?.guncellenen > 0) {
+          const dbClients2 = await clientService.getClients()
+          freshClients = clientService.dbToFrontendList(dbClients2)
+        }
+      } catch (hata) {
+        console.warn('e-Defter durum aktarımı yapılamadı:', hata?.message || hata)
+      }
     }
 
     const data = freshClients.map(client => {
@@ -372,11 +391,18 @@ export default function AylikBeyanTakip() {
     }
 
     const addResult = (id, label, icon, belongMonths, belongYear, deadline, verilmeAyLabel, paymentDeadline) => {
-      const aitLabel = belongMonths.length === 1
-        ? getMonthName(belongMonths[0])
-        : belongMonths.length <= 3
-          ? belongMonths.map(m => getMonthName(m)).join(', ')
-          : `${belongYear} Yili`
+      // YILLIK BEYANLAR: Gelir Vergisi ve Kurumlar Vergisi yalnizca kendi ayinda (Mart) listeye girer.
+      // Bu filtre olmadan mükellef Ocak-Aralik arasindaki her ayin listesinde gorunuyordu.
+      const tekAy = yillikBeyanTekAyi(id)
+      if (tekAy !== null && tekAy !== M) return
+      // Yillik beyanlarda (Gelir/Kurumlar Vergisi) donem etiketi tek ay gosterilir: "Mart 2026".
+      const aitLabel = tekAy !== null
+        ? getMonthName(tekAy)
+        : belongMonths.length === 1
+          ? getMonthName(belongMonths[0])
+          : belongMonths.length <= 3
+            ? belongMonths.map(m => getMonthName(m)).join(', ')
+            : `${belongYear} Yili`
       const key = `${belongYear}_${belongMonths[0]}_${id}`
       results.push({
         id: `${client.id}_${id}`,
@@ -386,7 +412,7 @@ export default function AylikBeyanTakip() {
         status: beyanDonemiAcilmadi(client, belongYear, belongMonths) ? 'acilmadi' : beyanDonemiKapandi(client, id, belongYear, belongMonths) ? 'kapandi' : (client.beyanDurumlari?.[key] || 'yapilamadi'),
         deadline,
         paymentDeadline: paymentDeadline || '',
-        aitAy: `${aitLabel} ${belongYear}`,
+        aitAy: `${aitLabel} ${tekAy !== null ? belongYear + 1 : belongYear}`,
         verildigiAy: verilmeAyLabel,
         amount: client.beyanDurumlari?.[`${key}_tutar`] || 0,
         tax: client.beyanDurumlari?.[`${key}_vergi`] || 0,
@@ -547,23 +573,28 @@ export default function AylikBeyanTakip() {
       }
     }
 
-    // ========== YILLIK BEYANLAR (Aralik ayinda gosterilir) ==========
-    if (M === 11) {
-      // Mukellef turu: tax_type (Vergi Turu) esas alinir; boylece Kurumlar
-      // listesinde yalnizca kurumlar, Gelir listesinde yalnizca gelir
-      // mukellefleri gorunur (sinif yili yedek kaynak).
-      const mukellefTuru = vergiMukellefTuru(client, Y)
-      if (mukellefTuru === 'kurumlar' && checkProfile('kurumlar_vergi', 0).active) {
+    // ========== YILLIK BEYANLAR (yalnizca MART ayinda gosterilir) ==========
+    // 1789: Gelir/Kurumlar Vergisi listesi "Ocak-Aralik" boyunca gorunuyordu.
+    // Yillik beyanlar beyanname verilme ayina aittir: Gelir Vergisi Mart,
+    // Kurumlar Vergisi Nisan sonuna kadar verilir; matriste tek hucre (Mart)
+    // kullanilir, boylece baska ay secildiginde liste bos kalir.
+    // Mukellef turu: tax_type (Vergi Turu) esas alinir; boylece Kurumlar
+    // listesinde yalnizca kurumlar, Gelir listesinde yalnizca gelir
+    // mukellefleri gorunur (sinif yili yedek kaynak).
+    if (M === yillikBeyanTekAyi('gelir_vergi')) {
+      const donemYili = Y - 1
+      const donemAylari = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      if (vergiMukellefTuru(client, donemYili) === 'kurumlar' && checkProfile('kurumlar_vergi', 0).active) {
         addResult('kurumlar_vergi', 'Kurumlar Vergisi', '🏢',
-          [0,1,2,3,4,5,6,7,8,9,10,11], Y,
-          getFormattedBeyanDeadline(Y + 1, 3, 30),
-          `Nisan ${Y + 1}`)
+          donemAylari, donemYili,
+          getFormattedBeyanDeadline(Y, 3, 30),
+          `Nisan ${Y}`)
       }
-      if (mukellefTuru === 'gelir' && checkProfile('gelir_vergi', 0).active) {
+      if (vergiMukellefTuru(client, donemYili) === 'gelir' && checkProfile('gelir_vergi', 0).active) {
         addResult('gelir_vergi', 'Gelir Vergisi', '👤',
-          [0,1,2,3,4,5,6,7,8,9,10,11], Y,
-          getFormattedBeyanDeadline(Y + 1, 2, 31),
-          `Mart ${Y + 1}`)
+          donemAylari, donemYili,
+          getFormattedBeyanDeadline(Y, 2, 31),
+          `Mart ${Y}`)
       }
     }
 
@@ -1868,11 +1899,18 @@ export default function AylikBeyanTakip() {
         const mLabel = tumModu ? 'Tüm Beyanlar' : ucAylikSecili ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === mType)?.label || mType
         // Liste gorunumuyle ayni anahtar: 3aylik -> ceyrek basi ay + muhtasar_3aylik; aylik -> ay + muhtasar
         const matrisTuru = ucAylikSecili ? 'muhtasar_3aylik' : mType
-        const mKey = (m) => ucAylikSecili ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${mType}`
+        const mKey = (m) => yillikBeyanTekAyi(matrisTuru) !== null
+          ? `${selectedYear - 1}_0_${matrisTuru}`
+          : ucAylikSecili ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${mType}`
         const hucreDurumu = (c, m) => {
-          const months = matrisBeyanAylari(matrisTuru, m)
-          if (beyanDonemiAcilmadi(c, selectedYear, months)) return 'acilmadi'
-          return beyanDonemiKapandi(c, matrisTuru, selectedYear, months) ? 'kapandi' : null
+          // 2.7.582: yillik beyanlar (Kurumlar/Gelir) matriste yalniz kendi beyan
+          // ayinda hucre olur; diger aylar pasif (acilmadi) gorunur, yapilan sayilmaz
+          const tekAyHucre = yillikBeyanTekAyi(matrisTuru)
+          if (tekAyHucre !== null && tekAyHucre !== m) return 'acilmadi'
+          const months = tekAyHucre !== null ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : matrisBeyanAylari(matrisTuru, m)
+          const donemYili = tekAyHucre !== null ? selectedYear - 1 : selectedYear
+          if (beyanDonemiAcilmadi(c, donemYili, months)) return 'acilmadi'
+          return beyanDonemiKapandi(c, matrisTuru, donemYili, months) ? 'kapandi' : null
         }
         const hucreKapandi = (c, m) => hucreDurumu(c, m) !== null
         // "Tüm Beyanlar" modu: her hücre o ayın aktif beyan turlarının toplu durumunu gösterir
@@ -1883,6 +1921,9 @@ export default function AylikBeyanTakip() {
           const liste = []
           for (const tur of tumTurListesi(c)) {
             if ((tur === 'gecici_vergi' || tur === 'muhtasar_3aylik') && ![2, 5, 8, 11].includes(m)) continue
+            // 2.7.582: yillik beyanlar (Kurumlar/Gelir) "Tum Beyanlar" matrisinde
+            // yalniz kendi beyan ayinda gorunur — Ocak-Aralik boyunca tekrarlanmaz
+            if (!yillikBeyanBuAyGosterilirMi(tur, m)) continue
             if (beyanDonemiAcilmadi(c, selectedYear, matrisBeyanAylari(tur, m)) || beyanDonemiKapandi(c, tur, selectedYear, matrisBeyanAylari(tur, m))) continue
             if (tur === 'muhtasar_3aylik') {
               // 2.7.579: ceyregin herhangi bir ayi '3aylik' ise o ceyrek 3aylikdir
@@ -1937,7 +1978,9 @@ export default function AylikBeyanTakip() {
         // NOT: matrisRows filtresi hucreAktif'i kullandigi icin tanim FILTREDEN
         // ONCE olmali (TDZ ReferenceError -> bos sayfa oluyordu).
         const hucreAktif = (c, m) => {
-          if (mType === 'gecici_vergi' && matrisBeyanAylari(mType, m).length === 0) return false
+          // Gecici vergi (3 aylik) ve yillik beyanlar (Gelir/Kurumlar -> sadece
+          // Mart) icin ay disi hucre acilmaz.
+          if ((mType === 'gecici_vergi' || yillikBeyanTekAyi(mType) !== null) && matrisBeyanAylari(mType, m).length === 0) return false
           // 2.7.579: Muhtasar donem gecisi — musteri bazi aylarda aylik, bazi
           // ceyreklerde 3aylik olabilir. 3aylik hucre, ceyregin HERHANGI bir ayi
           // profilde '3aylik' ise aktiftir (tablo görünümüyle ayni kural).
@@ -1952,7 +1995,7 @@ export default function AylikBeyanTakip() {
             const mdAy = c.beyanProfile?.muhtasar?.[m]
             return !mdAy || (mdAy.active !== false && (mdAy.period || 'aylik') === 'aylik')
           }
-          const md = c.beyanProfile?.[mType]?.[m]
+          const md = c.beyanProfile?.[mType]?.[yillikBeyanTekAyi(matrisTuru) !== null ? 0 : m]
           if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false
           // Poset: profil anahtari hic yoksa da PASIF sayilir (opt-in tur)
@@ -1963,8 +2006,8 @@ export default function AylikBeyanTakip() {
           if (sgkTuruMu(mType) && !sgkBeyanTipleri(c).some(tip => tip.id === mType)) return false
           if (mType === 'edefter' && !edefterMukellef(c)) return false
           // Kurumlar/Gelir: mukellef turu (tax_type, yedek sinif yili) eslesmeli
-          if (mType === 'kurumlar_vergi' && vergiMukellefTuru(c, selectedYear) !== 'kurumlar') return false
-          if (mType === 'gelir_vergi' && vergiMukellefTuru(c, selectedYear) !== 'gelir') return false
+          if (mType === 'kurumlar_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'kurumlar') return false
+          if (mType === 'gelir_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'gelir') return false
           // Poset: yalniz profilde en az bir ay acik olan musteriler listelenir
           if (mType === 'poset') {
             const posetVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {
@@ -2267,8 +2310,8 @@ export default function AylikBeyanTakip() {
                 id: `${matrisCell.clientId}_${matrisTuru}`,
                 type: matrisTuru,
                 label: mLabel,
-                belongYear: selectedYear,
-                belongMonths: [ucAylikSecili ? matrisCell.month0 - 2 : matrisCell.month0]
+                belongYear: yillikBeyanTekAyi(matrisTuru) !== null ? selectedYear - 1 : selectedYear,
+                belongMonths: yillikBeyanTekAyi(matrisTuru) !== null ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [ucAylikSecili ? matrisCell.month0 - 2 : matrisCell.month0]
               }
               const st = dm[key] || 'yapilamadi'
               return (

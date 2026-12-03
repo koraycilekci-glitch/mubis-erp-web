@@ -63,7 +63,16 @@ function edefterPaketSonucu(snapshot, { kimlik, yil, ay }) {
     else if (tarih === onceki.tarih && sonuc !== onceki.sonuc) sonDenemeler.set(ad, { tarih, sonuc: 'belirsiz' })
   }
   const durumlar = [...sonDenemeler.values()].map(deneme => deneme.sonuc)
-  const durum = durumlar.includes('belirsiz') ? 'kontrol-edilmedi' : durumlar.includes('hatali') ? 'paket-hatasi' : 'kontrol-edilmedi'
+  // 2.8.377: tum paketlerin son denemesi basarili ise durum "gonderildi".
+  // Eski kod bu durumu da "kontrol-edilmedi" yapiyordu; arayuz bu yuzden
+  // paketleri basariyla okundugu halde "Kontrol edilmedi" gosteriyordu.
+  const durum = durumlar.includes('belirsiz')
+    ? 'kontrol-edilmedi'
+    : durumlar.includes('hatali')
+      ? 'paket-hatasi'
+      : durumlar.length > 0 && durumlar.every(sonuc => sonuc === 'basarili')
+        ? 'gonderildi'
+        : 'kontrol-edilmedi'
   return { durum, paketSayisi: sonDenemeler.size, aciklama: 'Sonuç listelenen paketlerin son durumudur; beklenen tüm defter ve parçaların eksiksizliğini doğrulamaz.' }
 }
 

@@ -137,6 +137,17 @@ const VARSAYILAN_CAPTCHA_KEY = 'af0df0d0c1991ba3b9734992c4ddaaff'
 const CAPTCHA_API_KEY = process.env.TWO_CAPTCHA_API_KEY || CONFIG.captcha_api_key || VARSAYILAN_CAPTCHA_KEY
 const CAPTCHA_API_URL = CONFIG.captcha_api_url || 'https://2captcha.com'
 
+// 2.8.350: 2captcha BAKIYE YOK (ERROR_ZERO_BALANCE) durumu. Bakiye sifirken
+// her captcha'da 20 sn'lik gonderim denemesi + 14 tur OCR dongusu bosuna
+// calisiyor ve kullaniciya "sorgulama yapmiyor" gibi gorunuyordu. Bu bayrak
+// acilinca 2captcha 30 dk boyunca HIC denenmez ve isler anlasilir hatayla
+// hemen biter.
+let CAPTCHA_BAKIYE_YOK_ZAMAN = 0
+let captchaPsmSayaci = 0
+const CAPTCHA_BAKIYE_MESAJI = 'GIB dogrulama kodu otomatik cozulemedi: 2captcha bakiyesi bitmis (0). '
+  + '2captcha hesabina bakiye yukleyin veya Dijital Vergi Dairesi girisini elle yapin. '
+  + 'Yerel OCR bu captcha tipini okuyamiyor.'
+
 // e-Fatura sorgu akisi tek ucus kilidi (web tarafi ayni isi 2-3 kez
 // gonderdiginde musteri/giris adimlarinin tekrarlanmasini onler)
 let efaturaAkisCalisiyor = false
@@ -2204,6 +2215,11 @@ async function coz2captcha(base64Png, timeoutMs = 60000, mod = 'sayi') {
   let submit = null
   try { submit = JSON.parse(submitRaw) } catch (e) { /* yoksay */ }
   if (!submit || submit.status !== 1) {
+    // Bakiye yok: sonraki captcha'larda 2captcha'yi 30 dk denemeyelim.
+    if (String(submitRaw || '').includes('ERROR_ZERO_BALANCE') || String(submit?.request || '').includes('ERROR_ZERO_BALANCE')) {
+      CAPTCHA_BAKIYE_YOK_ZAMAN = Date.now()
+      console.log('[2captcha] BAKIYE YOK — 30 dk boyunca 2captcha atlanacak')
+    }
     throw new Error('2captcha gonderim hatasi: ' + (submitRaw || 'bos yanit'))
   }
   const id = submit.request
@@ -2243,7 +2259,8 @@ async function captchaCoz(base64Png, mod = 'sayi') {
 
   // 1) 2captcha (varsa) â€” mod ILETILIR: alfanumerik modda numeric=0 +
   //    regsense=1 gider; aksi halde buyuk/kucuk harf karisiyor (SGK/GIB)
-  if (CAPTCHA_API_KEY) {
+  // 2.8.350: bakiye yoksa 30 dk boyunca hic denenmez (bosa bekleme yok).
+  if (CAPTCHA_API_KEY && Date.now() - CAPTCHA_BAKIYE_YOK_ZAMAN > 30 * 60 * 1000) {
     try {
       const cozum = await coz2captcha(base64Png, 120000, mod)
       const temiz = mod === 'sayi'
@@ -2260,7 +2277,12 @@ async function captchaCoz(base64Png, mod = 'sayi') {
   }
 
   // 2) Yerel OCR
-  const metin = await tesseractOku(base64Png, whitelist, mod === 'sayi' ? '8' : '7')
+  // 2.8.356: psm SIRAYLA degistirilir. DVS captcha'si icin tek bir psm ayari
+  // guvenilir degil; her yeni captcha'da farkli segmentasyon denenir
+  // (7 satir, 8 tek kelime, 13 ham satir, 6 tek blok).
+  const psmSirasi = ['7', '8', '13', '6']
+  let secilenPsm = psmSirasi[(captchaPsmSayaci++) % psmSirasi.length]
+  const metin = await tesseractOku(base64Png, whitelist, mod === 'sayi' ? '8' : secilenPsm)
   // 2.8.21: Defter-Beyan captcha'si 5 HANELIDIR (log: 06853, 67220...).
   // Eski kod once \d{4} aradigi icin "06853" metninden "0685" alip YANLIS
   // kodu gonderiyordu. Artik 5 hane once denenir; 4/6 hane yedek kalir.
@@ -2285,6 +2307,14 @@ async function captchaCoz(base64Png, mod = 'sayi') {
   if (temiz) return { kod: temiz, yontem: 'ocr' }
   console.log('[captcha] cozulemedi (2captcha + yerel OCR basarisiz) ï¿½ kodu ELLE girin; akis girdi bekliyor')
   return { kod: null, yontem: 'yok' }
+}
+
+// 2.8.350: captcha cozulemediginde (bakiye yok / OCR okuyamadi) isi sonsuz
+// donguye sokmak yerine anlasilir hata firlatir.
+function captchaCozumHatasi() {
+  const bakiyeYok = Date.now() - CAPTCHA_BAKIYE_YOK_ZAMAN < 30 * 60 * 1000
+  return new Error(bakiyeYok ? CAPTCHA_BAKIYE_MESAJI
+    : 'GIB dogrulama kodu otomatik cozulemedi (2captcha + yerel OCR basarisiz). 2captcha bakiyesini kontrol edin.')
 }
 
 // WAF "What code is in the image?" dogrulama sayfasini cozer.
@@ -20226,6 +20256,67 @@ const ISLER = {
     };
   },
 
+  // 2.8.385: TANI — mesaj GONDERMEDEN sohbet DOM yapisini doker.
+  // Amac: giden mesaj balonlarini guvenilir sekilde tanimak (dogrulama icin).
+  "whatsapp-web-tani": async (p) => {
+    let telefon = String(p.telefon || p.phone || "").replace(/\D/g, "");
+    if (telefon.startsWith("0")) telefon = telefon.slice(1);
+    if (!telefon.startsWith("90")) telefon = "90" + telefon;
+    const url = "https://web.whatsapp.com/send?phone=" + telefon + "&app_absent=0";
+    console.log("[whatsapp-web-tani] basladi, hedef:", telefon);
+    const page = await sayfaAc(url);
+    await page.bringToFront().catch(() => { });
+    const bekle2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Sohbetin acilmasini bekle (besteci gorunene kadar)
+    for (let i = 0; i < 30; i++) {
+      const hazir = await page.evaluate(() => !!document.querySelector('footer div[contenteditable="true"]')).catch(() => false);
+      if (hazir) break;
+      await bekle2(1000);
+    }
+    await bekle2(3000);
+    const dokum = await page.evaluate(() => {
+      const duz = (s) => String(s || "").replace(/\s+/g, " ").trim();
+      const main = document.querySelector('#main');
+      // 2.8.386: Tek bir satirin ALT AGACINI dok (gercek balon yapisi).
+      const satirAgaci = (row) => {
+        const cikti = [];
+        const gez = (el, derinlik) => {
+          if (derinlik > 6 || cikti.length > 40) return;
+          const r = el.getBoundingClientRect();
+          cikti.push({
+            d: derinlik,
+            tag: el.tagName,
+            cls: String(el.className || '').slice(0, 70),
+            dataId: el.getAttribute('data-id') || '',
+            prep: String(el.getAttribute('data-pre-plain-text') || '').slice(0, 40),
+            role: el.getAttribute('role') || '',
+            metin: duz(el.childElementCount === 0 ? el.textContent : '').slice(0, 40),
+            sol: Math.round(r.left - (main ? main.getBoundingClientRect().left : 0)),
+            sag: Math.round(r.right - (main ? main.getBoundingClientRect().left : 0)),
+            g: Math.round(r.width),
+          });
+          for (const c of el.children) gez(c, derinlik + 1);
+        };
+        gez(row, 0);
+        return cikti;
+      };
+      const satirlar = main ? [...main.querySelectorAll('[role="row"]')] : [];
+      const son = satirlar.slice(-3);
+      return {
+        mainGenislik: main ? Math.round(main.getBoundingClientRect().width) : 0,
+        satirSayisi: satirlar.length,
+        agaclar: son.map((row, i) => ({
+          sira: i,
+          metin: duz(row.innerText).slice(0, 40),
+          agac: satirAgaci(row),
+        })),
+      };
+    }).catch(() => null);
+    console.log("[whatsapp-web-tani] agac:", JSON.stringify(dokum));
+    await page.screenshot({ path: "/opt/mubis-yardimci/tani-wa.png", fullPage: false }).catch(() => { });
+    await page.close().catch(() => { });
+    return { ok: true, dokum };
+  },
   "whatsapp-web-durum": async () => {
     console.log("[whatsapp-web-durum] basladi");
     const page = await sayfaAc("https://web.whatsapp.com");
@@ -20271,35 +20362,86 @@ const ISLER = {
     await page.bringToFront().catch(() => {
     });
     const bekle2 = (ms) => new Promise((r) => setTimeout(r, ms));
-    const durumOku = () => page.evaluate(() => {
-      const gorunur = (el) => el.getClientRects().length > 0;
+    const mesajParca = mesaj.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 20);
+    const kutuSecici = 'footer div[contenteditable="true"], div[contenteditable="true"][data-tab], div[contenteditable="true"][role="textbox"]';
+    // 2.8.370: Gonderim GERCEKTEN dogrulanir. Eski surum butona tiklamayi
+    // yeterli sayip "gonderildi" diyordu; numara WhatsApp'ta yoksa / gecersizse
+    // mesaj hic gitmedigi halde basarili gorunuyordu. Artik:
+    //  - GIB/WhatsApp hata diyaloglari ("telefon numarasi gecersiz",
+    //    "numara WhatsApp'ta kayitli degil") yakalanir,
+    //  - giden mesaj listesinde mesajin kendisi gorulmeden basari denmez,
+    //  - basarisizsa net hata dondurulur (sessiz "gitti" yok).
+    const durumOku = () => page.evaluate((parca) => {
+      const gorunur = (el) => !!el && el.getClientRects().length > 0;
+      const duz = (s) => String(s || "").replace(/\s+/g, " ").trim();
+      // 2.8.383: Besteci MUTLAKA footer icindeki duzenlenebilir alandir.
+      // Arama kutusu da contenteditable oldugu icin "son aday" yanlisti.
+      const footerKutu = [...document.querySelectorAll('footer div[contenteditable="true"]')].filter(gorunur).pop() || null;
       const adaylar = [...document.querySelectorAll('div[contenteditable="true"]')].filter(gorunur);
-      const kutu = adaylar.find((el) => (el.getAttribute("data-tab") || "").length > 0) || adaylar.find((el) => el.closest("footer")) || adaylar[adaylar.length - 1] || null;
+      const kutu = footerKutu || adaylar.find((el) => (el.getAttribute("data-tab") || "").length > 0) || null;
       const devamBtn = [...document.querySelectorAll("button, a")].find((el) => /continue to chat|sohbete devam/i.test(el.textContent || ""));
-      const gonderBtn = document.querySelector('button[aria-label="Send"], button[aria-label*="g\xF6nder" i], button[aria-label*="send" i], button[data-testid="send"], [data-icon="send"]:not([aria-hidden="true"])')
-        || document.querySelector('span[data-icon="send"], span[data-icon="ptt-send"], span[data-icon="wds-ic-send-filled"]')?.closest("button, div[role='button']")
-        || null;
-      // Gonderim dogrulamasi: sohbetteki son giden mesaj bizim metnimizi iceriyor mu?
-      const sonMesajlar = [...document.querySelectorAll('div.message-out, div[class*="message-out"]')]
-        .map((el) => (el.innerText || "").trim()).filter(Boolean);
+      // 2.8.387: Bu WhatsApp Business surumunde data-id "false_" oneki ve
+      // message-out sinifi YOK. Giden mesajlar sagdan yasli balonlardir.
+      // Bu yuzden yon, metni iceren EN DAR balonun merkezinin sagda olmasiyla
+      // belirlenir (sinif adlari degisse de calisir).
+      const mainEl = document.querySelector('#main');
+      const mainR = mainEl ? mainEl.getBoundingClientRect() : { left: 0, width: innerWidth };
+      const mainOrta = mainR.left + mainR.width / 2;
+      const balonKutusu = (row) => {
+        const tam = duz(row.innerText);
+        let enIyi = null;
+        for (const el of row.querySelectorAll('div,span')) {
+          if (el.childElementCount) continue;
+          const t = duz(el.innerText);
+          if (!t || !tam || !tam.includes(t)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 2) continue;
+          if (!enIyi || r.width < enIyi.width) enIyi = r;
+        }
+        return enIyi || row.getBoundingClientRect();
+      };
+      const gidenMetinler = mainEl ? [...mainEl.querySelectorAll('[role="row"]')]
+        .map((row) => ({ row, kutu: balonKutusu(row) }))
+        .filter(({ kutu }) => (kutu.left + kutu.width / 2) > mainOrta)
+        .map(({ row }) => duz(row.innerText)).filter(Boolean) : [];
+      // 2.8.372: Yeni WhatsApp Web gonderimden sonra "/" adresine donuyor; sohbet
+      // kapaninca giden mesaj DOM'dan kayboluyor. Bu yuzden sol sohbet
+      // panelindeki son mesaj onizlemesi de dogrulama sinyali sayilir.
+      const solPanel = document.querySelector('#pane-side') || document.querySelector('#side');
+      const onizlemeVar = !!parca && !!solPanel && duz(solPanel.innerText).includes(parca);
+      const govde = document.body ? String(document.body.innerText || "") : "";
+      const diyalog = [...document.querySelectorAll('div[role="dialog"], div[data-testid="popup-contents"], div[data-testid="alert"]')]
+        .map((el) => duz(el.innerText)).filter(Boolean).join(" | ");
+      const gecersiz = /(telefon\s*numaras[ıi]\s*ge[çc]ersiz|ge[çc]ersiz\s*telefon|invalid\s*phone|numara[^.|]{0,60}whatsapp[^.|]{0,30}kay[ıi]tl[ıi]\s*de[ğg]il|not\s+on\s+whatsapp|numaray[ıi]\s*kontrol\s*edin|ge[çc]ersiz[^.|]{0,40}numara|numara[^.|]{0,40}ge[çc]ersiz|url[^.|]{0,60}ge[çc]ersiz|phone\s+number\s+shared\s+via\s+url\s+is\s+invalid)/i.test(govde + " " + diyalog);
       return {
         devamVar: !!devamBtn,
         kutuVar: !!kutu,
-        kutuMetin: kutu ? (kutu.textContent || "").trim() : "",
-        gonderVar: !!(gonderBtn && gorunur(gonderBtn)),
-        sonMesajlar: sonMesajlar.slice(-3),
-        gonderKoordinat: gonderBtn && gorunur(gonderBtn) ? (() => {
-          const r = gonderBtn.getBoundingClientRect();
-          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        })() : null
+        kutuMetin: kutu ? duz(kutu.textContent) : "",
+        gidenSayisi: gidenMetinler.length,
+        sonGidenler: gidenMetinler.slice(-6),
+        onizlemeVar,
+        gecersiz,
+        uyariMetni: diyalog.slice(0, 300),
       };
-    }).catch(() => null);
+    }, mesajParca).catch(() => null);
+    // 1) Sohbet kutusunun hazir olmasini bekle (dakikalarca degil, makul sure)
     const t0 = Date.now();
     let durum = null;
     let kutuGelmeZamani = null;
-    while (Date.now() - t0 < 3 * 60 * 1e3) {
+    while (Date.now() - t0 < 2 * 60 * 1e3) {
       durum = await durumOku();
       if (!durum) throw new Error("WhatsApp Web sayfasi kapatildi.");
+      if (durum.gecersiz) {
+        console.log("[whatsapp-web-gonder] gecersiz numara:", telefon, durum.uyariMetni);
+        await page.close().catch(() => {
+        });
+        return {
+          ok: false,
+          reason: "gecersiz-numara",
+          not: telefon + " numarasi WhatsApp tarafindan kabul edilmedi (gecersiz veya WhatsApp'ta kayitli degil). "
+            + "Musteri kartindaki WhatsApp numarasini kontrol edin." + (durum.uyariMetni ? " (" + durum.uyariMetni + ")" : "")
+        };
+      }
       if (durum.devamVar) {
         await page.evaluate(() => {
           const b = [...document.querySelectorAll("button, a")].find((el) => /continue to chat|sohbete devam/i.test(el.textContent || ""));
@@ -20310,7 +20452,7 @@ const ISLER = {
         continue;
       }
       if (durum.kutuVar && kutuGelmeZamani === null) kutuGelmeZamani = Date.now();
-      if (durum.kutuVar && (durum.kutuMetin.length > 0 || durum.gonderVar || kutuGelmeZamani && Date.now() - kutuGelmeZamani > 1e4)) break;
+      if (durum.kutuVar && (durum.kutuMetin.length > 0 || kutuGelmeZamani && Date.now() - kutuGelmeZamani > 1e4)) break;
       await bekle2(2e3);
     }
     if (!durum || !durum.kutuVar) {
@@ -20321,109 +20463,293 @@ const ISLER = {
         not: "Yardimci programin Chrome penceresinde WhatsApp'a bir kez QR ile giris yapin. Giris kalici olacak; sonraki gonderimler tamamen otomatik olacak."
       };
     }
+    // 2) Gonderim + KESIN dogrulama (2.8.381)
+    // Onceki surumlerdeki iki hata:
+    //  a) "kutu bosaldi" / "sol onizleme" basari sayiliyordu — taslak (draft)
+    //     yazilinca onizleme de degistigi icin mesaj GITMEDEN "gitti" deniyordu.
+    //  b) GONDER dugmesi secicileri guncel WhatsApp DOM'una uymuyordu; sadece
+    //     Enter deneniyor, bazi hesaplarda Enter gondermiyor -> mesaj taslak
+    //     olarak kaliyordu.
+    // Artik: taslak/onizleme KANIT SAYILMAZ. Basari yalnizca giden mesaj
+    // listesinde metnin gorunmesi veya giden sayisinin artmasi ile onaylanir.
+    const oncekiGiden = durum.gidenSayisi;
     let gonderildi = false;
-    let gonderTiklandi = false;
-    const mesajParca = mesaj.replace(/\r?\n/g, " ").trim().slice(0, 24);
-    const kutuSecici = 'div[contenteditable="true"][data-tab], footer div[contenteditable="true"], div[contenteditable="true"][role="textbox"]';
-    for (let deneme = 1; deneme <= 5 && !gonderildi; deneme++) {
+    let sonHata = "";
+    let deneme = 0;
+
+    // Gonder dugmesini bul (birden fazla guncel secici)
+    // 2.8.382: WhatsApp gizli/on-yuklenmis sohbet panelinde de dugme tutuyor.
+    // Bu yuzden yalnizca MERKEZI kendine denk gelen (elementFromPoint) ve
+    // footer icindeki dugme secilir; birden fazla gorunen aday loglanir.
+    const gonderDugmesiBul = () => page.evaluate(() => {
+      const gor = (el) => !!el && el.getClientRects().length > 0;
+      const adaylar = [
+        'button[aria-label="Send"]',
+        'button[aria-label*="gönder" i]',
+        'button[aria-label*="send" i]',
+        'div[role="button"][aria-label*="gönder" i]',
+        'div[role="button"][aria-label*="send" i]',
+        'button[data-testid="send"]',
+        'span[data-icon="send"]',
+        'span[data-icon="wds-ic-send-filled"]',
+        'span[data-icon="ptt-send"]',
+        '[data-testid="compose-btn-send"]',
+      ];
+      const bulunanlar = [];
+      const gorulen = new Set();
+      for (const secici of adaylar) {
+        for (const el of document.querySelectorAll(secici)) {
+          const hedef = el.closest('button, div[role="button"]') || el;
+          if (gorulen.has(hedef) || !gor(hedef)) continue;
+          gorulen.add(hedef);
+          const r = hedef.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          const vuran = document.elementFromPoint(x, y);
+          const footerIcinde = !!hedef.closest('footer');
+          const merkezVuruyor = !!vuran && (vuran === hedef || hedef.contains(vuran));
+          bulunanlar.push({
+            secici,
+            x, y,
+            genislik: Math.round(r.width),
+            yukseklik: Math.round(r.height),
+            etiket: (hedef.getAttribute('aria-label') || hedef.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 24),
+            footerIcinde,
+            merkezVuruyor,
+            devreDisi: !!hedef.disabled || hedef.getAttribute('aria-disabled') === 'true',
+          });
+        }
+      }
+      const uygun = bulunanlar.filter((a) => a.merkezVuruyor && !a.devreDisi);
+      const secilen = uygun.find((a) => a.footerIcinde) || uygun[0] || null;
+      return { var: !!secilen, secilen, toplam: bulunanlar.length, adaylar: bulunanlar.slice(0, 8) };
+    }).catch(() => ({ var: false }));
+
+    const sonGidenMesaji = () => page.evaluate((parca) => {
+      const duz = (s) => String(s || "").replace(/\s+/g, " ").trim();
+      const mainEl = document.querySelector('#main');
+      if (!mainEl) return { sayi: 0, eslesen: 0, ikonlar: "", sonMetin: "" };
+      const mainR = mainEl.getBoundingClientRect();
+      const mainOrta = mainR.left + mainR.width / 2;
+      const balonKutusu = (row) => {
+        const tam = duz(row.innerText);
+        let enIyi = null;
+        for (const el of row.querySelectorAll('div,span')) {
+          if (el.childElementCount) continue;
+          const t = duz(el.innerText);
+          if (!t || !tam || !tam.includes(t)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 2) continue;
+          if (!enIyi || r.width < enIyi.width) enIyi = r;
+        }
+        return enIyi || row.getBoundingClientRect();
+      };
+      const gidenSatirlar = [...mainEl.querySelectorAll('[role="row"]')]
+        .map((row) => ({ row, kutu: balonKutusu(row) }))
+        .filter(({ kutu }) => (kutu.left + kutu.width / 2) > mainOrta);
+      const metinler = gidenSatirlar.map(({ row }) => duz(row.innerText)).filter(Boolean);
+      const son = gidenSatirlar[gidenSatirlar.length - 1];
+      const ikonlar = son ? [...son.row.querySelectorAll('span[data-icon]')].map((el) => el.getAttribute('data-icon')).join(',') : "";
+      return {
+        sayi: metinler.length,
+        eslesen: metinler.filter((t) => parca && t.includes(parca)).length,
+        ikonlar,
+        sonMetin: metinler[metinler.length - 1] ? metinler[metinler.length - 1].slice(0, 60) : "",
+      };
+    }, mesajParca).catch(() => null);
+
+    // Gonderim kaniti: sadece giden mesaj listesi.
+    const dogrula = async (sureMs) => {
+      const baslangic = Date.now();
+      while (Date.now() - baslangic < sureMs) {
+        await bekle2(1000);
+        const s = await durumOku();
+        if (!s) throw new Error("WhatsApp Web sayfasi kapatildi.");
+        if (s.gecersiz) { sonHata = s.uyariMetni || "Telefon numarasi WhatsApp tarafindan kabul edilmedi."; return false; }
+        if (s.sonGidenler.some((t) => mesajParca && t.includes(mesajParca))) return true;
+        if (s.gidenSayisi > oncekiGiden) return true;
+      }
+      return false;
+    };
+
+    // Sohbeti yeniden acip gercekten giden mesaj var mi diye bakar.
+    const sohbettenDogrula = async () => {
+      try {
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
+        await bekle2(5000);
+        for (let i = 0; i < 15; i++) {
+          const okuma = await sonGidenMesaji();
+          if (okuma && okuma.eslesen > 0) {
+            console.log("[whatsapp-web-gonder] yeniden acilan sohbette mesaj bulundu (teslim:", okuma.ikonlar || "-", ")");
+            return true;
+          }
+          if (okuma && oncekiGiden > 0 && okuma.sayi > oncekiGiden) {
+            console.log("[whatsapp-web-gonder] yeniden acilan sohbette giden sayisi artti (teslim:", okuma.ikonlar || "-", ")");
+            return true;
+          }
+          await bekle2(1000);
+        }
+        console.log("[whatsapp-web-gonder] yeniden acilan sohbette giden mesaj YOK:", JSON.stringify(await sonGidenMesaji()));
+        return false;
+      } catch (hata) {
+        console.log("[whatsapp-web-gonder] sohbet dogrulama hatasi:", hata?.message || String(hata));
+        return false;
+      }
+    };
+
+    const gonderDene = async (denemeNo) => {
+      // 1) Kutuya yaz (taslak varsa yazmayi atla)
       let s = await durumOku();
       if (!s) throw new Error("WhatsApp Web sayfasi kapatildi.");
-      // a) Kutu bos ise metni yaz (URL ile on-dolu geldiyse tekrar yazma)
-      if (s.kutuVar && s.kutuMetin.length === 0) {
+      if (s.gecersiz) { sonHata = s.uyariMetni || "Telefon numarasi WhatsApp tarafindan kabul edilmedi."; return false; }
+      if (!s.kutuVar) {
+        console.log("[whatsapp-web-gonder] mesaj kutusu yok (deneme " + denemeNo + ") — sohbet acilmamis");
+        await bekle2(3000);
+        return false;
+      }
+      if (s.kutuMetin.length === 0) {
         const kutuH = await page.$(kutuSecici);
         if (kutuH) {
           await kutuH.click().catch(() => {});
           await bekle2(300);
-          await page.keyboard.type(mesaj.replace(/\r?\n/g, " "), { delay: 15 });
-          await bekle2(800);
+          await page.keyboard.type(mesaj.replace(/\r?\n/g, " "), { delay: 10 });
+          await bekle2(700);
         }
       }
-      // b) GONDER: JS click + Enter yedegi.
-      if (!gonderTiklandi) {
-        gonderTiklandi = true;
-        await page.evaluate(() => {
-          const el = document.querySelector('div[contenteditable="true"][data-tab], footer div[contenteditable="true"], div[contenteditable="true"][role="textbox"]');
-          if (el) el.focus();
-        }).catch(() => { });
-        await bekle2(1000);
-        const tiklandi = await page.evaluate(() => {
-          const btn = document.querySelector('button[aria-label="Send"], button[aria-label*="gönder" i], button[aria-label*="send" i], button[data-testid="send"], span[data-icon="send"]')?.closest('button, div[role="button"]');
-          if (btn) { btn.click(); return true; }
-          return false;
-        }).catch(() => false);
-        console.log("[whatsapp-web-gonder] JS send click:", tiklandi);
-        await bekle2(1000);
-        await page.keyboard.press("Enter");
-        console.log("[whatsapp-web-gonder] Enter ile gonderim yapildi (deneme " + deneme + ")");
-        await bekle2(6000);
-      } else {
-        console.log("[whatsapp-web-gonder] Gonder butonuna zaten tiklandi; tekrar tiklanmiyor (deneme " + deneme + ")");
-        await bekle2(3000);
+      s = await durumOku();
+      if (!s || !s.kutuVar || s.kutuMetin.length === 0) {
+        console.log("[whatsapp-web-gonder] mesaj kutusu doldurulamadi (deneme " + denemeNo + ")");
+        await bekle2(1500);
+        return false;
       }
-      // Dogrulama
-      const s3 = await durumOku();
-      let dogrulandi = false;
-      if (s3) {
-        if (s3.kutuVar && s3.kutuMetin.length === 0) dogrulandi = true;
-        if (!s3.kutuVar) dogrulandi = true;
-        const mg = !!(s3?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-        if (mg) dogrulandi = true;
-      }
-      if (dogrulandi) {
-        console.log("[whatsapp-web-gonder] gonderim dogrulandi");
-        gonderildi = true;
-      } else {
-        console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - kutu hala dolu");
-      }
-      // Dogrulama
-      if (s3) {
-        if (s3.kutuVar && s3.kutuMetin.length === 0) dogrulandi = true;
-        if (!s3.kutuVar) dogrulandi = true;
-        const mg = !!(s3?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-        if (mg) dogrulandi = true;
-      }
-      if (dogrulandi) {
-        console.log("[whatsapp-web-gonder] gonderim dogrulandi");
-        gonderildi = true;
-      } else {
-        console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - kutu hala dolu");
-      }
-      // Gonderim dogrulamasi: send butonu basariyla tiklandiysa gonderildi kabul.
-      // (WhatsApp Web DOM surume gore degisebildigi icin mesajGorundu/kutu-bosalma
-      //  sinyalleri guvenilir degil; buton tiklama basarisi yeterli kabul edilir.
-      //  Mukerrer gonderimi onlemek icin buton yalnizca bir kez tiklandi.)
-      if (gonderTiklandi) {
-        console.log("[whatsapp-web-gonder] GONDER butonu tiklandi -> gonderildi kabul");
-        gonderildi = true;
-      } else {
-        await bekle2(3000);
-        const sw = await durumOku();
-        if (sw) {
-          const mg = !!(sw?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-          if (mg || (sw.kutuVar && sw.kutuMetin.length === 0) || !sw.kutuVar) {
-            gonderildi = true;
-          }
-        }
-      }
-      if (gonderildi) {
-        console.log("[whatsapp-web-gonder] gonderim tamam:", telefon);
-      }
-      // Tekrar tiklama/clear YAPILMAZ (mukerrer gonderimi onler).
 
+      // 2) Gonder: once GERCEK GONDER DUGMESI (fare), olmazsa Enter
+      const dugme = await gonderDugmesiBul();
+      console.log("[whatsapp-web-gonder] dugme tarama:", JSON.stringify({ var: dugme.var, toplam: dugme.toplam, secilen: dugme.secilen, adaylar: dugme.adaylar }));
+      if (dugme.var) {
+        const sec = dugme.secilen;
+        await page.mouse.click(sec.x, sec.y).catch(() => {});
+        await bekle2(2500);
+        if (await dogrula(8000)) return true;
+        // tiklanmadiysa JS click (ayni koordinattaki ogeye)
+        await page.evaluate((koord) => {
+          const el = document.elementFromPoint(koord.x, koord.y);
+          const hedef = el && (el.closest('button, div[role="button"]') || el);
+          if (hedef) hedef.click();
+        }, { x: sec.x, y: sec.y }).catch(() => {});
+        await bekle2(2500);
+        if (await dogrula(8000)) return true;
+      } else {
+        console.log("[whatsapp-web-gonder] GONDER dugmesi bulunamadi (deneme " + denemeNo + ") — Enter denenecek");
+      }
+
+      // 3) Enter: kutuya odaklan, keydown+keyup ayrica gonderilir
+      await page.evaluate((secici) => { const el = document.querySelector(secici); if (el) el.focus(); }, kutuSecici).catch(() => {});
+      await bekle2(300);
+      await page.keyboard.press("Enter").catch(() => {});
+      await bekle2(1200);
+      if (await dogrula(10000)) return true;
+
+      // 4) Son sans: cogaltilmis olaylarla Enter
+      await page.evaluate((secici) => {
+        const el = document.querySelector(secici);
+        if (!el) return;
+        el.focus();
+        for (const tip of ["keydown", "keypress", "keyup"]) {
+          el.dispatchEvent(new KeyboardEvent(tip, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        }
+      }, kutuSecici).catch(() => {});
+      await bekle2(1200);
+      return await dogrula(10000);
+    };
+
+    // 2.8.387: TEK gonderim denemesi. Onceki surum dogrulama basarisiz olunca
+    // tekrar gonderiyordu -> mukerrer mesaj. Mesaj aslinda gidiyordu.
+    for (deneme = 1; deneme <= 1 && !gonderildi && !sonHata; deneme++) {
+      gonderildi = await gonderDene(deneme);
+      if (gonderildi || sonHata) break;
+      // Gonderilemediyse sohbeti yeniden acip son giden mesaji kontrol et
+      gonderildi = await sohbettenDogrula();
     }
     if (!gonderildi) {
-      console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - sayfa acik birakildi");
+      console.log("[whatsapp-web-gonder] gonderim dogrulanamadi:", telefon, sonHata || "mesaj giden kutuda gorunmedi");
+      // 2.8.384: ekran goruntusu + ayrintili DOM dokumu (sorunu yerinde gormek icin)
+      try {
+        await page.screenshot({ path: "/opt/mubis-yardimci/son-wa.png", fullPage: false }).catch(() => {});
+        const tani2 = await page.evaluate(() => {
+          const duz = (s) => String(s || "").replace(/\s+/g, " ").trim();
+          const main = document.querySelector('#main');
+          const idler = main ? [...main.querySelectorAll('[data-id]')].map((e) => e.getAttribute('data-id')).slice(-6) : [];
+          const footer = document.querySelector('footer div[contenteditable="true"]');
+          const odak = document.activeElement;
+          // 2.8.385: mesaj balonlarinin GERCEK yapisini cikar (giden/gelen ayrimi)
+          const satirlar = main ? [...main.querySelectorAll('[role="row"]')].slice(-6).map((row) => {
+            const balon = row.querySelector('[data-id]') || row.firstElementChild;
+            const r = (balon || row).getBoundingClientRect();
+            return {
+              dataId: balon ? balon.getAttribute('data-id') : null,
+              rowClass: String(row.className || '').slice(0, 80),
+              balonClass: balon ? String(balon.className || '').slice(0, 80) : null,
+              metin: duz(row.innerText).slice(0, 50),
+              sol: Math.round(r.left),
+              genislik: Math.round(r.width),
+              ikonlar: [...row.querySelectorAll('span[data-icon]')].map((e) => e.getAttribute('data-icon')).slice(0, 6),
+              ariaLabel: row.getAttribute('aria-label') || '',
+              prePlain: balon ? String(balon.getAttribute('data-pre-plain-text') || '').slice(0, 60) : '',
+            };
+          }) : [];
+          return {
+            mainVar: !!main,
+            mainGenislik: main ? Math.round(main.getBoundingClientRect().width) : 0,
+            sonIdler: idler,
+            satirlar,
+            besteciMetni: footer ? duz(footer.textContent).slice(0, 60) : null,
+            odakEtiketi: odak ? (odak.tagName + (odak.getAttribute('contenteditable') ? '[ce]' : '')) : null,
+            odakFooterIcinde: !!(odak && odak.closest && odak.closest('footer')),
+            pencere: { w: innerWidth, h: innerHeight },
+          };
+        }).catch(() => null);
+        console.log("[whatsapp-web-gonder] tani2:", JSON.stringify(tani2));
+      } catch { /* yoksay */ }
+      // 2.8.371: TANI — neden gitmedi? (URL, kutu, giden mesaj sayisi, sayfa metni)
+      try {
+        const tani = await page.evaluate(() => {
+          const duz = (s) => String(s || "").replace(/\s+/g, " ").trim();
+          const gor = (el) => !!el && el.getClientRects().length > 0;
+          const kutu = [...document.querySelectorAll('div[contenteditable="true"]')].filter(gor).pop();
+          return {
+            url: location.href.slice(0, 160),
+            baslik: document.title,
+            kutuVar: !!kutu,
+            kutuMetin: kutu ? duz(kutu.textContent).slice(0, 120) : "",
+            gidenSayisi: document.querySelectorAll('div.message-out, div[class*="message-out"]').length,
+            diyalog: [...document.querySelectorAll('div[role="dialog"]')].map((el) => duz(el.innerText)).join(" | ").slice(0, 200),
+            govdeBas: duz(document.body ? document.body.innerText : "").slice(0, 400),
+          };
+        }).catch(() => null);
+        console.log("[whatsapp-web-gonder] tani:", JSON.stringify(tani));
+      } catch { /* yoksay */ }
+      await page.close().catch(() => {
+      });
       return {
         ok: false,
-        reason: "gonderilemedi",
-        not: "Mesaj kutusu hazirlandi ancak gonderim dogrulanamadi. Acilan pencerede elle GONDER'e basabilirsiniz."
+        reason: sonHata ? "gecersiz-numara" : "gonderilemedi",
+        not: sonHata
+          ? telefon + " numarasi WhatsApp tarafindan kabul edilmedi: " + sonHata
+          : telefon + " numarasina mesaj GONDERILEMEDI (gonderim dogrulanamadi). Musteri numarasini ve sunucudaki WhatsApp oturumunu kontrol edin."
       };
     }
-    console.log("[whatsapp-web-gonder] gonderim tamam:", telefon);
+    console.log("[whatsapp-web-gonder] gonderim dogrulandi ve tamam:", telefon);
+    // 2.8.380: teslim durumu (tek/çift tik) tani amaciyla loglanir.
+    try {
+      const teslim = await sonGidenMesaji();
+      console.log("[whatsapp-web-gonder] teslim durumu:", JSON.stringify(teslim));
+    } catch { /* yoksay */ }
     await page.close().catch(() => {
     });
     return { ok: true, gonderildi: true, telefon };
   },
+
   // ===== 2.7.377: e-SMM (e-Serbest Meslek Makbuzu) makbuz doldurma =====
   // e-Arsiv Portal uzerinden e-SMM modulune girer, makbuz olusturma formunu
   // acar ve icerigi doldurur. e-Imza yolu ile giris yapilir (e-Arsiv ile ayni
@@ -20716,9 +21042,13 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
     if (captchaYanitlari.length) return { b64: captchaYanitlari[captchaYanitlari.length - 1], yol: "response" };
     return { b64: null, yol: "yok" };
   }
+  // 2.8.355: DVS captcha on islemesi KALDIRILDI — 4x buyutme + esik OCR'i
+  // tamamen bozdu (kod=null). Orijinal PNG daha iyi okunuyor.
   async function genelCaptchaAl(sayfa, ekran) {
     if (String(ekran.imgSrc || "").startsWith("data:image")) {
       const b642 = String(ekran.imgSrc).split(",")[1];
+      // 2.8.355: 4x buyutme/esik denemesi OCR'i TAMAMEN bozdu (kod=null).
+      // Orijinal PNG en iyi sonucu veriyor; on isleme yapilmaz.
       if (b642 && b642.length > 200) return { b64: b642, yol: "dom-data-uri" };
     }
     if (ekran.captureRect && ekran.captureRect.width > 20 && ekran.captureRect.height > 10) {
@@ -20769,9 +21099,14 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
   let pencereKapandi = false;
   let captchaDeneme = 0;
   let beyanFormCaptchaDeneme = 0;
+  // 2.8.350: captcha kodu okunamadiginda ard arda basarisizlik sayaci
+  let captchaArdisikBasarisiz = 0;
+  let captchaSonKod = '';
+  let efaturaCaptchaDomLoglandi = false;
+  let captchaGerekliMiydi = false;
   // 2.7.625: 10 tur, captcha basarisizligi + yenileme dongusunda yetersiz
   // kaliyordu (her captcha denemesi 2 tur tuketiyor) — 14'e cikarildi.
-  for (let tur = 1; tur <= 14; tur++) {
+  for (let tur = 1; tur <= 20; tur++) {
     try {
       if (zamanAsimiMi()) {
         log(`genel giris zaman asimi (${Math.round(genelTimeout / 6e4)} dk) \u2014 tekrar denenmiyor`);
@@ -20901,11 +21236,20 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
         }
         let captchaDolduruldu = false;
         if (captchaGerekli) {
+          captchaGerekliMiydi = true;
+          captchaSonKod = '';
+          // 2.8.351: TANI — DVS giris formundaki tum alanlari bir kez logla
+          // ("Dogrulama Kodu alani bos birakilamaz" hatasinin nedenini gormek icin)
+          if (!efaturaCaptchaDomLoglandi) {
+            efaturaCaptchaDomLoglandi = true;
+            try { log("captcha form alanlari:", JSON.stringify(await efaturaInputlariListele(page))); } catch { /* yoksay */ }
+          }
           const cap = lucaMi ? await lucaCaptchaAl(ekran) : await genelCaptchaAl(page, ekran);
           log("captcha yakalama:", cap.yol);
           if (cap.b64) {
             const cozum = await captchaCoz(cap.b64, "alfanumerik");
             log(`form-captcha (${cozum.yontem}): kod=`, cozum.kod);
+            captchaSonKod = cozum.kod || '';
             if (cozum.kod && cozum.kod.length >= 3) {
               // 2.8.33: DOGRULAMA KODU ALANI. Onceki surum degeri yalniz JS ile
               // yaziyordu; DVS formu (framework tabanli) degeri modeline almiyor
@@ -20974,6 +21318,13 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
         }
         if (captchaGerekli && !captchaDolduruldu) {
           log(`tur ${tur}: captcha kutusu doldurulamadi, GIRIS'e basilmadi`);
+          // 2.8.350: kod hic okunamadiysa (2captcha bakiyesi yok / OCR basarisiz)
+          // 14 tur bosuna beklemek yerine ANLASILIR hatayla bitir.
+          const cozumYok = !captchaSonKod || String(captchaSonKod).length < 3;
+          captchaArdisikBasarisiz = cozumYok ? captchaArdisikBasarisiz + 1 : 0;
+          if (captchaArdisikBasarisiz >= 2 || (cozumYok && Date.now() - CAPTCHA_BAKIYE_YOK_ZAMAN < 30 * 60 * 1000)) {
+            throw captchaCozumHatasi();
+          }
           await new Promise((r) => setTimeout(r, 2500));
           continue;
         }
@@ -20981,18 +21332,48 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
         // 2.8.33: Captcha yazildiktan sonra DVS formu yeniden cizilebiliyor ve
         // kullanici/parola alanlari bosaliyor ("Sifre alani bos birakilamaz").
         // GIRIS'e basmadan hemen once bosalan alanlari tekrar doldur.
+        // 2.8.352: CAPTCHA da sifirlaniyordu ("Dogrulama Kodu alani bos
+        // birakilamaz" hatasi). Artik captcha de kontrol edilip GIRIS'ten
+        // hemen once klavyeyle yeniden yazilir ve dogrulanir.
         try {
           const eksik = await page.evaluate(() => {
             const kull = document.querySelector('input[name="userid"], #userid, input[name*="kullanici" i]')
             const sif = document.querySelector('input[type=password]')
+            const cap = document.querySelector('input[name="dk"], #dk')
             return {
               kullBos: !!kull && !String(kull.value || "").trim(),
-              sifreBos: !!sif && !String(sif.value || "").trim()
+              sifreBos: !!sif && !String(sif.value || "").trim(),
+              captchaBos: !!cap && !String(cap.value || "").trim()
             }
           })
           if (eksik.kullBos || eksik.sifreBos) {
             log("giris alanlari bosalmis, tekrar dolduruluyor:", JSON.stringify(eksik))
             await genelPortalDoldurma(page, { kull: kull, parola: parola, uyeNo }, etiket)
+          }
+          if (captchaGerekli && captchaSonKod && eksik.captchaBos) {
+            log("captcha alani bosalmis, GIRIS oncesi tekrar yaziliyor: " + captchaSonKod)
+            for (let i = 0; i < 3; i++) {
+              const h = await page.$('input[name="dk"], #dk')
+              if (!h) break
+              await h.click({ clickCount: 3 }).catch(() => {})
+              await h.evaluate((el) => {
+                const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+                if (s) s.call(el, ""); else el.value = ""
+                el.dispatchEvent(new Event("input", { bubbles: true }))
+              }).catch(() => {})
+              await h.type(captchaSonKod, { delay: 50 }).catch(() => {})
+              await new Promise((r) => setTimeout(r, 150))
+              const okunan = await h.evaluate((el) => el.value).catch(() => '')
+              if (String(okunan || '').trim() === captchaSonKod) break
+              await h.evaluate((el, kod) => {
+                const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+                if (s) s.call(el, kod); else el.value = kod
+                el.dispatchEvent(new Event("input", { bubbles: true }))
+                el.dispatchEvent(new Event("change", { bubbles: true }))
+                el.dispatchEvent(new Event("blur", { bubbles: true }))
+              }, captchaSonKod).catch(() => {})
+              await new Promise((r) => setTimeout(r, 150))
+            }
           }
         } catch { /* yoksay */ }
         if (captchaGerekli && etiket === 'beyanname-sorgula') beyanFormCaptchaDeneme++;
@@ -21184,10 +21565,16 @@ async function efaturaPortalGirisYap(page, kull, parola, etiket, domaineUyan, uy
     }
   }
   log("otomatik giris:", ok ? "BASARILI" : "tamamlanamadi");
+  // 2.8.356: DVS captcha'si cozulemeden cikildiysa ham portal metni yerine
+  // ne yapilacagini soyleyen net bir mesaj dondur.
+  const hata = ok ? "" : pencereKapandi ? "Luca tarayici penceresi kapandi; giris tamamlanamadi."
+    : (captchaGerekliMiydi
+      ? captchaCozumHatasi().message + (hataMesaji ? ` (GIB yaniti: ${hataMesaji.slice(0, 120)})` : "")
+      : hataMesaji);
   return {
     ok,
     girisReddedildi: false,
-    hata: ok ? "" : pencereKapandi ? "Luca tarayici penceresi kapandi; giris tamamlanamadi." : hataMesaji,
+    hata,
     pencereKapandi
   };
 }
@@ -33721,7 +34108,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.349";
+var SURUM = "2.8.389";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

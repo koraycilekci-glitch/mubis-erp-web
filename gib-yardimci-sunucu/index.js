@@ -26226,17 +26226,19 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
   let sonMetin = "";
   let sonMetinZamani = 0;
   let kapatsizSayaci = 0;
+  let gunlukOnay = false;
   while (Date.now() - baslangic < 10 * 60 * 1000) {
     if (LUCA_GETIR_IPTAL) throw new Error("KULLANICI_DURDURDU");
     let acik = false;
     let kapatildi = false;
     let kapatsizBitti = false;
+    let gunlukBekle = false;
     let panelMetni = "";
     const sayfalar = await browser.pages().catch(() => []);
     for (const sayfa of sayfalar) {
       if (sayfa.isClosed?.()) continue;
       for (const frame of sayfa.frames()) {
-        const sonuc = await frame.evaluate((tamamKaynak) => {
+        const sonuc = await frame.evaluate((tamamKaynak, gunlukOnay) => {
           const TAMAM = new RegExp(tamamKaynak);
           const panel = document.querySelector("#luca-board");
           if (!panel || !panel.getClientRects().length || getComputedStyle(panel).display === "none" || getComputedStyle(panel).visibility === "hidden") return null;
@@ -26257,8 +26259,13 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
           // e-Arsiv (alis/satis) panelinde bitis cumlesi YOK: gun gun
           // "Belgeler sorgulandi. (dd/mm/yyyy)" satirlari yazilir ve pencere
           // acik kalir. "sorgulaniyor" ifadesi kalmadiysa islem bitmistir.
-          const gunlukBitti = /belgeler sorgulandi/.test(metin) && !/sorgulaniyor/.test(metin);
-          if (!TAMAM.test(metin) && !gunlukBitti) return { durum: "bekliyor", metin };
+          const acikBitis = TAMAM.test(metin);
+          const gunlukBitti = !acikBitis && /belgeler sorgulandi/.test(metin) && !/sorgulaniyor/.test(metin);
+          if (!acikBitis && !gunlukBitti) return { durum: "bekliyor", metin };
+          // Gunluk satir kurali, gunler arasi kisa boslukta yanlislikla
+          // tetiklenebilir; once bir yoklamada gor, sonraki yoklamada da
+          // devam ediyorsa bitir.
+          if (gunlukBitti && !gunlukOnay) return { durum: "gunluk-bekle", metin };
           let kapat = null;
           for (const el of panel.querySelectorAll("button, input, a, [onclick]")) {
             if (el.getClientRects().length && String(el.innerText || el.textContent || el.value || "").trim().toLocaleLowerCase("tr") === "kapat") { kapat = el; break; }
@@ -26267,13 +26274,15 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
           if (!kapat) return { durum: "bitti-kapatsiz", metin, hatalar };
           kapat.click();
           return { durum: "kapatildi", metin, hatalar };
-        }, LUCA_TAKIP_TAMAM_KAYNAK).catch(() => null);
+        }, LUCA_TAKIP_TAMAM_KAYNAK, gunlukOnay).catch(() => null);
         if (!sonuc) continue;
         if (sonuc.metin) panelMetni = sonuc.metin;
         if (sonuc.durum === "hata") throw new Error("Luca GIB sorgusunda yetki veya firma kimlik hatasi bildirdi.");
         if (sonuc.durum === "aralik-reddi") throw Object.assign(new Error("Luca tarih aralığını reddetti ve işlemin sonlandığı doğrulandı."), { code: "LUCA_ARALIK_REDDEDILDI" });
         goruldu = true;
         acik = true;
+        if (sonuc.durum === "gunluk-bekle") gunlukBekle = true;
+        if (sonuc.durum === "bekliyor") gunlukOnay = false;
         if (sonuc.durum === "kapatildi") kapatildi = true;
         if (sonuc.durum === "bitti-kapatsiz") kapatsizBitti = true;
         if (Array.isArray(sonuc.hatalar) && sonuc.hatalar.length) {
@@ -26288,6 +26297,10 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
     } else if (panelMetni && Date.now() - sonMetinZamani > 30000 && Date.now() - baslangic > 30000 && Date.now() - (lucaGibIslemTakibiSonLog || 0) > 30000) {
       lucaGibIslemTakibiSonLog = Date.now();
       console.log(`[${etiket}] islem takip bekliyor (${Math.round((Date.now() - baslangic) / 1000)} sn): ${panelMetni.slice(0, 400)}`);
+    }
+    if (gunlukBekle && !kapatildi && !kapatsizBitti) {
+      // Gunluk bitis bir kez goruldu; sonraki yoklamada da suruyorsa kapat.
+      gunlukOnay = true;
     }
     if (kapatildi) {
       console.log(`[${etiket}] Luca islem takibi tamamlandi; Kapat dugmesine basildi`);
@@ -34398,7 +34411,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.401";
+var SURUM = "2.8.402";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

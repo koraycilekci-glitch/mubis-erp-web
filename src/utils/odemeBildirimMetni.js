@@ -35,9 +35,9 @@ function borcDokumu(ozet = {}) {
   const donem = Number(ozet.aylikKalan) || 0
   const defter = Number(ozet.defterKalan) || 0
   const onceki = Number(ozet.oncekiKalan) || 0
-  if (donem > 0) satirlar.push(`• Dönem borcu: ${fmtTL(donem)} TL`)
   if (defter > 0) satirlar.push(`• Defter (dijital dönüşüm katkı payı): ${fmtTL(defter)} TL`)
   if (onceki > 0) satirlar.push(`• Önceki dönem borcu: ${fmtTL(onceki)} TL`)
+  if (donem > 0) satirlar.push(`• Dönem borcu: ${fmtTL(donem)} TL`)
   if (donem <= 0 && defter <= 0 && onceki <= 0) satirlar.push('• Borcunuz bulunmamaktadır.')
   return satirlar
 }

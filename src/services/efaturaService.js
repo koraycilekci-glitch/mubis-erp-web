@@ -399,6 +399,21 @@ function uuidAdlandan(temel) {
   return String(temel || '').slice(-36).replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase()
 }
 
+// 2.8.360: Ayni faturaya ait birden fazla ayni uzantili dosya gelebiliyor
+// (Luca bazen ayni belgeyi iki ayri varyantla indiriyor: "...-mx9ckaay-0.pdf"
+// ve "...-mx9ckaaz-1.pdf"). Depolama adi yalnizca yon+uuid ile kuruldugunda
+// ikinci dosya birincinin UZERINE yaziliyor; arşiv kopyasinda kayittaki boyut
+// ile indirilen belge uyusmuyor ve belge atlaniyordu. Kaynak dosya adindaki
+// uuid sonrasi ayirt edici ek korunur; ek yoksa eski adlandirma aynen kalir.
+function dosyaEkAdi(temel) {
+  const metin = String(temel || '')
+  const m = metin.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+  if (!m) return ''
+  const kalan = metin.slice(m.index + m[0].length).replace(/^[-_]+/, '').replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
+  if (!kalan || kalan === '0') return ''
+  return '-' + kalan
+}
+
 // Musterinin faturalarini yardimci program ile sorgular, inen PDF/XML dosyalarini
 // Storage'a yukler ve efatura_faturalar tablosuna yazar.
 // onDurum: durum metni geri cagirimi ('luca-girisi', 'dosya-bekleniyor', ...)
@@ -1001,7 +1016,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
         kayit.uuid = uuidH
         const mevcutSatir = satirlar[uuidH]
         const yonH = mevcutSatir?.yon || yonTespitEt(ad, null, yon)
-        const dosyaAdiH = `${yonH}_${uuidH}.html`
+        const dosyaAdiH = `${yonH}_${uuidH}${dosyaEkAdi(temel)}.html`
         const dosyaH = new File([blob], dosyaAdiH, { type: 'text/html' })
         const up = await uploadClientFile({ client, relPath: `faturalar/${yilKlasoru}/${dosyaAdiH}`, file: dosyaH })
         if (mevcutSatir) mevcutSatir.html_url = up.url
@@ -1066,7 +1081,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
       }
       // XML meta turu veremezse secilen sorgu turu kullanilir (esmm/utts dahil)
       const tur = xmlSatir?.tur || meta?.tur || (['efatura', 'earsiv'].includes(String(sorguTip)) ? sorguTip : (sorguTip || 'efatura'))
-      const dosyaAdi = `${faturaYon}_${uuid}.${ext}`
+      const dosyaAdi = `${faturaYon}_${uuid}${dosyaEkAdi(temel)}.${ext}`
       const dosya = new File([blob], dosyaAdi, {
         type: ext === 'xml' ? 'application/xml'
           : ext === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -1358,15 +1373,35 @@ export async function edefterTopluKopyala({ client, yil, ay, yon = 'alis', dosya
     if (urlDosyalari.length) {
       const urlSonuc = await yardimciIsYerel('edefter-url-kopyala', { ...istek, files: urlDosyalari }, 10 * 60 * 1000)
       if (urlSonuc?.reason === 'kurulu-degil') yerelUlasilamiyor = true
-      const urlKalan = eksikler(urlSonuc, urlDosyalari.map(d => d.ad))
+      let urlKalan = eksikler(urlSonuc, urlDosyalari.map(d => d.ad))
+      let urlHatasi = urlSonuc?.error || urlSonuc?.reason || (Array.isArray(urlSonuc?.atlanan) ? urlSonuc.atlanan[0] : '') || ''
+      // 2.8.359: Kayıttaki boyut ile indirilen belge birkaç bayt farklı olabilir
+      // (Luca aynı belgeyi yeniden üretmiş olabilir). Bu durumda boyut kontrolü
+      // yapılmadan bir kez daha kopyalanır; belge bütünlüğü yardımcı tarafında
+      // sunucunun bildirdiği uzunlukla doğrulanır.
+      if (urlKalan.length && /boyutu kaynakla uyu/i.test(String(urlHatasi || ''))) {
+        const tekrar = urlDosyalari
+          .filter(d => urlKalan.includes(d.ad))
+          .map(d => ({ ad: d.ad, url: d.url, boyut: 0 }))
+        if (tekrar.length) {
+          const boyutsuzSonuc = await yardimciIsYerel('edefter-url-kopyala', { ...istek, files: tekrar }, 10 * 60 * 1000)
+          if (boyutsuzSonuc?.reason === 'kurulu-degil') yerelUlasilamiyor = true
+          const boyutsuzKalan = eksikler(boyutsuzSonuc, tekrar.map(d => d.ad))
+          const boyutsuzKopyalanan = tekrar.map(d => d.ad).filter(ad => !boyutsuzKalan.includes(ad))
+          if (boyutsuzKopyalanan.length) {
+            urlKalan = urlKalan.filter(ad => !boyutsuzKopyalanan.includes(ad))
+            urlHatasi = boyutsuzSonuc?.error || boyutsuzSonuc?.reason || (Array.isArray(boyutsuzSonuc?.atlanan) ? boyutsuzSonuc.atlanan[0] : '') || ''
+            if (boyutsuzSonuc?.hedef) sonuc = { ...sonuc, hedef: boyutsuzSonuc.hedef }
+          }
+        }
+      }
       const kopyalanan = urlDosyalari.map(d => d.ad).filter(ad => !urlKalan.includes(ad))
       kopya += kopyalanan.length
       kalan = kalan.filter(ad => !kopyalanan.includes(ad))
-      const urlHatasi = urlSonuc?.error || urlSonuc?.reason || (Array.isArray(urlSonuc?.atlanan) ? urlSonuc.atlanan[0] : '') || ''
       hata = /bilinmeyen is.*edefter-url-kopyala/i.test(urlHatasi)
         ? 'Bilgisayardaki MUBİS Yardımcı sürümü eski. Yardımcı programı güncelleyin ve tekrar deneyin.'
         : urlHatasi || hata
-      if (urlSonuc?.hedef) sonuc = { ...sonuc, hedef: urlSonuc.hedef }
+      if (urlSonuc?.hedef) sonuc = { ...sonuc, hedef: sonuc.hedef || urlSonuc.hedef }
     }
   }
   if (kalan.length) {

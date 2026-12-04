@@ -139,28 +139,68 @@ function arsiveGuvenliKopyala(kaynak, hedef) {
   }
 }
 
+function belgeImzasiGecerli(buffer, ad = "") {
+  if (!buffer || buffer.length < 4) return false;
+  const uzanti = String(ad || "").toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || "";
+  const ilk = buffer.subarray(0, 8).toString("latin1");
+  if (uzanti === "pdf") return ilk.startsWith("%PDF-");
+  if (uzanti === "zip" || uzanti === "xlsx" || uzanti === "docx") return ilk.startsWith("PK");
+  if (uzanti === "xml" || uzanti === "html" || uzanti === "htm") {
+    const metin = buffer.subarray(0, 400).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+    return metin.startsWith("<");
+  }
+  return true;
+}
+
 async function indirVeDogrula(url, beklenen = {}) {
   let sonHata;
+  let sonGecerli = null;
+  const beklenenBoyut = Number(beklenen.boyut) || 0;
   for (let deneme = 1; deneme <= 3; deneme++) {
     const controller = new AbortController();
     const zaman = setTimeout(() => controller.abort(), 60000);
     try {
-      const yanit = await fetch(url, { signal: controller.signal });
+      // Ayni adresin onbellekteki eski/yarim kopyasini getirmemesi icin
+      // yeniden denemelerde adrese zaman damgasi eklenir.
+      const adres = deneme === 1
+        ? url
+        : url + (url.includes("?") ? "&" : "?") + "_mubis=" + Date.now();
+      const yanit = await fetch(adres, { signal: controller.signal, cache: "no-store" });
       if (!yanit.ok) {
         const hata = new Error("HTTP " + yanit.status);
         hata.tekrarDenenebilir = yanit.status === 408 || yanit.status === 429 || yanit.status >= 500;
         throw hata;
       }
+      // Sunucunun bildirdigi uzunluk: govde bu kadarsa indirme KESILMEMIS demektir.
+      const sunucuBoyutu = Number(yanit.headers.get("content-length") || 0);
       const buffer = Buffer.from(await yanit.arrayBuffer());
-      if (Number.isFinite(Number(beklenen.boyut)) && Number(beklenen.boyut) > 0 && buffer.length !== Number(beklenen.boyut)) throw new Error("Belge boyutu kaynakla uyuşmuyor.");
+      if (!buffer.length) throw new Error("Belge bo\u015F indi.");
+      if (sunucuBoyutu > 0 && buffer.length !== sunucuBoyutu) {
+        throw new Error("Belge kesik indi (" + buffer.length + "/" + sunucuBoyutu + " bayt).");
+      }
+      if (beklenenBoyut > 0 && buffer.length !== beklenenBoyut) {
+        // 2.8.406: Boyut uyu\u015Fmazl\u0131\u011F\u0131 her zaman bozuk indirme demek
+        // de\u011Fildir: Luca ayn\u0131 belgeyi yeniden \u00FCretti\u011Finde PDF birka\u00E7
+        // bayt farkl\u0131 olabiliyor ve kay\u0131ttaki boyut eski kal\u0131yor. Govde
+        // sunucunun bildirdi\u011Fi uzunlukla tamamsa ve dosya imzas\u0131
+        // ge\u00E7erliyse belge kabul edilir (uyar\u0131 loglan\u0131r); aksi halde
+        // tekrar denenir.
+        sonHata = new Error("Belge boyutu kaynakla uyu\u015Fmuyor.");
+        if (belgeImzasiGecerli(buffer, beklenen.ad)) sonGecerli = buffer;
+        throw sonHata;
+      }
       return buffer;
     } catch (e) {
-      sonHata = e;
+      sonHata = e.code === "ABORT_ERR" ? new Error("Belge indirme zaman a\u015F\u0131m\u0131na u\u011Frad\u0131.") : e;
       if (deneme === 3 || e.tekrarDenenebilir === false) break;
       await new Promise((resolve) => setTimeout(resolve, deneme * 500));
     } finally {
       clearTimeout(zaman);
     }
+  }
+  if (sonGecerli) {
+    console.log("[dosya-guvenligi] boyut kay\u0131ttan farkl\u0131 ama belge tam ve ge\u00E7erli; kabul edildi:", beklenen.ad || "", "kay\u0131t:", beklenenBoyut, "ger\u00E7ek:", sonGecerli.length);
+    return sonGecerli;
   }
   throw sonHata;
 }

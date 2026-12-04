@@ -1,1 +1,13 @@
-{"surum":"2.8.358","notlar":["Şubat ve Ağustos belgelerinin arşivde 'OCAK' klasörüne yazılmasına yol açan Türkçe karakter hatası düzeltildi; klasörler artık doğru adlarla (ŞUBAT, AĞUSTOS) oluşturuluyor.","Bilgisayar kapalıyken VPS'te indirilen fatura belgeleri, MUBiS açılıp yerel yardımcı çalıştığında doğrudan Google Drive (G:) arşivine yazılır.","e-Defter Kontrol ekranında 'Gönderildi' görünen dönemler, Aylık Beyan Takip'te otomatik olarak 'Yüklendi' işaretlenir.","Önceki sürümlerde 'Belge hâlâ yazılıyor' hatasıyla atlanan belgeler artık sabitlenene kadar beklenip kopyalanıyor.","İndirilen belgeler doğrudan Google Drive klasörüne yazılır; C sürücüsüne kaydedilmez.","EDEFTER arşivinde aynı belge doğrulandıktan sonra geçici (staging) kopya otomatik silinir.","Otomatik başlatma artık Windows Görev Zamanlayıcı ile yapılır: yönetici izni istemez, gizli çalışır ve program çökerse yeniden başlar.","İnternetten indirilen dosyalarda kalan güvenlik işareti (Mark of the Web) otomatik temizlenir; 'Yayımcı doğrulanamadı' uyarısı çıkmaz."]}
+{
+  "surum": "2.8.359",
+  "notlar": [
+    "Arşive kopyalama sırasında 'Belge boyutu kaynakla uyuşmuyor' hatasıyla atlanan belgeler düzeltildi: Luca aynı belgeyi yeniden ürettiğinde boyut birkaç bayt değişebiliyor; belge tam indiği ve dosya imzası geçerli olduğu sürece artık kopyalanıyor.",
+    "Kesik (yarım) indirmeler sunucunun bildirdiği uzunlukla doğrulanıp otomatik yeniden deneniyor; eksik belge sessizce arşive yazılmıyor.",
+    "Önceki sürümlerde 'Belge hâlâ yazılıyor' hatasıyla atlanan belgeler sabitlenene kadar beklenip kopyalanıyor.",
+    "Şubat ve Ağustos belgelerinin arşivde 'OCAK' klasörüne yazılmasına yol açan Türkçe karakter hatası düzeltildi.",
+    "Bilgisayar kapalıyken VPS'te indirilen fatura belgeleri, MUBiS açılıp yerel yardımcı çalıştığında doğrudan Google Drive (G:) arşivine yazılır.",
+    "e-Defter Kontrol ekranında 'Gönderildi' görünen dönemler, Aylık Beyan Takip'te otomatik olarak 'Yüklendi' işaretlenir.",
+    "İndirilen belgeler doğrudan Google Drive klasörüne yazılır; C sürücüsüne kaydedilmez.",
+    "Otomatik başlatma Windows Görev Zamanlayıcı ile yapılır: yönetici izni istemez, gizli çalışır ve program çökerse yeniden başlar."
+  ]
+}

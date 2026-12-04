@@ -250,7 +250,9 @@ export default function FaturaSorgulama() {
               if (iptalKontrol() || hata.message === 'KULLANICI_DURDURDU') break
               toplam += hata.yeniSayi || 0
               hatalar.push(etiket + ': ' + (hata.message || 'İşlem tamamlanamadı.'))
-              guvenliDurus = ['LUCA_BEKLENIYOR', 'AKTARIM_BEKLIYOR', 'AKTARIM_KILITLI'].includes(hata.code) || lucaIslemiBelirsiz(hata.message)
+              // 2.8.408: Is sunucuda baslamadiysa (net red) tum toplu akisi
+              // durdurmak gereksiz; sonraki musteri/tur denenir.
+              guvenliDurus = !hata.baslamadi && (['LUCA_BEKLENIYOR', 'AKTARIM_BEKLIYOR', 'AKTARIM_KILITLI'].includes(hata.code) || lucaIslemiBelirsiz(hata.message))
             }
           }
         }
@@ -342,7 +344,7 @@ export default function FaturaSorgulama() {
                 }
                 if (msg.includes('mevcut-sorgu-devam-ediyor')) { hatalar.push(`${ad}: Luca'da önceki sorgu hâlâ çalışıyor; kalan işlemler durduruldu.`); durdur = true; break }
                 hatalar.push(`${ad}/${turAd}${yonEtiket}${parcaEtiket}: ${msg}`)
-                if (err.code === 'LUCA_BEKLENIYOR' || lucaIslemiBelirsiz(msg) || msg.includes('kurulu') || msg.includes('giris bilgisi yok') || msg.includes('Giris bilgisi yok')) durdur = true
+                if (!err.baslamadi && (err.code === 'LUCA_BEKLENIYOR' || lucaIslemiBelirsiz(msg) || msg.includes('kurulu') || msg.includes('giris bilgisi yok') || msg.includes('Giris bilgisi yok'))) durdur = true
               }
             }
           }
@@ -462,7 +464,7 @@ export default function FaturaSorgulama() {
               if (msg.includes('KULLANICI_DURDURDU')) { durdur = true; break }
                 if (msg.includes('mevcut-sorgu-devam-ediyor')) { hatalar.push(`${ad}: Luca'da önceki sorgu hâlâ çalışıyor; kalan işlemler durduruldu.`); durdur = true; break }
               hatalar.push(`${ad}/${turAd}${yonEtiket}: ${msg}`)
-              if (/islem takibi suresinde tamamlanmadi/i.test(msg) || msg.includes('kurulu') || msg.includes('giris bilgisi yok') || msg.includes('Giris bilgisi yok')) durdur = true
+              if (!err.baslamadi && (/islem takibi suresinde tamamlanmadi/i.test(msg) || msg.includes('kurulu') || msg.includes('giris bilgisi yok') || msg.includes('Giris bilgisi yok'))) durdur = true
             }
           }
           if (durdur || durdurRef.current) { durdur = true; break }

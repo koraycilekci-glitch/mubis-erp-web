@@ -655,7 +655,7 @@ export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yo
         oncekiIsId,
         onIsBasladi,
         yerelYedek: false,
-        yerelYedekKapaliMesaj: 'Luca islem takibi suresinde tamamlanmadi: VPS bağlantısı doğrulanamadı; fatura sorgusu yerel yardımcıda çalıştırılmadı. İşlem sunucuda devam ediyor olabilir; yeniden denemeden önce Durdur düğmesine basın.',
+        yerelYedekKapaliMesaj: 'Luca işlem takibi süresinde tamamlanmadı: sunucu (VPS) yanıtı alınamadı; fatura sorgusu bu bilgisayarda çalıştırılmadı. İşlem sunucuda devam ediyor olabilir; Luca’da sorgu sürüyorsa Durdur düğmesine basın, sürmüyorsa “Eksik adımları tamamla” ile yeniden deneyin.',
         adimZamanAsimlari: { 'akilli-entegrasyon-menusu': 2 * 60 * 1000 }
       })
       if (iptalKontrol?.()) throw new Error('KULLANICI_DURDURDU')
@@ -681,7 +681,7 @@ export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yo
       throw new Error('Luca islem takibi suresinde tamamlanmadi. İşlem arka planda devam ediyor olabilir; Durdur düğmesine basmadan yeniden sorgulamayın.')
     } else {
       if (!luca.username || !luca.password || !luca.member) throw new Error('Sorgulama icin Luca baglantisi eksik: Ayarlar > Luca Baglanti bolumunden uye numarasi, kullanici adi ve parola girin')
-      throw Object.assign(new Error(isSonuc?.error || isSonuc?.reason || 'Fatura sorgulama başarısız'), { isBitti: isSonuc?.isBitti === true, code: sebep === 'VPS_IS_BULUNAMADI' ? sebep : undefined })
+      throw Object.assign(new Error(isSonuc?.error || isSonuc?.reason || 'Fatura sorgulama başarısız'), { isBitti: isSonuc?.isBitti === true, baslamadi: isSonuc?.baslamadi === true, code: sebep === 'VPS_IS_BULUNAMADI' ? sebep : undefined })
     }
   }
   // Portal girisi yapilamadiysa dosya beklemek anlamsiz (6 dk bosa gider):

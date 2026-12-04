@@ -213,7 +213,11 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
     return { durum, yeniSayi, yuklenenDosyalar }
   } catch (hata) {
     if (hata.message !== 'KULLANICI_DURDURDU' && !leaseKayip && hata.code !== 'AKTARIM_BEKLIYOR') {
-      const sorun = hata.code === 'LUCA_OTURUM' ? 'oturum' : hata.code === 'LUCA_BEKLENIYOR' || lucaIslemiBelirsiz(hata.message) ? 'bekliyor' : asama
+      // 2.8.408: Is sunucuda KESIN baslamadiysa kayit "bekliyor" kilidine
+      // takilmaz; toplu akis sonraki musteri/ture devam eder.
+      const sorun = hata.code === 'LUCA_OTURUM' ? 'oturum'
+        : hata.baslamadi ? 'sorgu'
+          : hata.code === 'LUCA_BEKLENIYOR' || lucaIslemiBelirsiz(hata.message) ? 'bekliyor' : asama
       await kaydet({ sorun }).catch(() => {})
     }
     throw hata

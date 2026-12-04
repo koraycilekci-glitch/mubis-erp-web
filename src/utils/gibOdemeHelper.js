@@ -316,28 +316,66 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
   if (sunucuBeklemede() && yerelYedekAktif) return yerelYedek()
   let isId = secenekler.oncekiIsId
   if (!isId) {
-    let ilkYaniti
-    try {
-      ilkYaniti = await yardimciFetch('/api/yardimci/is', {
-        method: 'POST',
-        headers: sunucuZorunluBasliklar(),
-        body: JSON.stringify({ is: isAdi, asenkron: true, ...params, ...(secenekler.onIsBasladi ? { kaliciTakip: true } : {}) }),
-        signal: AbortSignal.timeout(20000)
-      })
-    } catch {
-      sunucuHataIsaretle()
+    // 2.8.395: Baslatma istegi gecici bir ag hatasinda TEK denemede devre
+    // kesiciyi acip 60 sn boyunca tum isleri "sunucu kapali" gosteriyordu
+    // (toplu WhatsApp gonderiminde bir kisi hata alinca kalanlar da dusuyordu).
+    // Artik kisa araliklarla 3 kez denenir; ancak hepsi basarisiz olursa
+    // devre kesici isaretlenir.
+    // 2.8.396: 5xx yanitlari da yeniden denenir; net 4xx reddi "is baslamadi"
+    // olarak isaretlenir (toplu akisi gereksiz yere durdurmaz).
+    let sonYanit = null
+    let sonuc = null
+    let sonHata = null
+    for (let deneme = 1; deneme <= 3; deneme++) {
+      try {
+        const yanit = await yardimciFetch('/api/yardimci/is', {
+          method: 'POST',
+          headers: sunucuZorunluBasliklar(),
+          body: JSON.stringify({ is: isAdi, asenkron: true, ...params, ...(secenekler.onIsBasladi ? { kaliciTakip: true } : {}) }),
+          signal: AbortSignal.timeout(20000)
+        })
+        sonYanit = yanit
+        sonHata = null
+        sonuc = await yanit.json().catch(() => null)
+        if (!(yanit.status >= 500)) break
+        // 5xx: baslatma sunucuya ulasmamis olabilir ya da gecici hata;
+        // tekrar denenir. Sorgu basladiysa sunucu "mevcut-sorgu-devam-ediyor"
+        // + calisan isin isId'sini dondurur (2.8.407) ve yoklamaya gecilir.
+      } catch (hata) {
+        sonHata = hata
+        sonYanit = null
+        sonuc = null
+      }
+      if (deneme < 3) await new Promise((r) => setTimeout(r, 1500 * deneme))
+    }
+    if (!sonuc) {
+      // Yanit alinamadi: is baslamis da olabilir, baslamamis da.
+      if (secenekler.devreyiKapatma !== true && sonHata) sunucuHataIsaretle()
       return yerelYedek()
     }
-    const sonuc = await ilkYaniti.json().catch(() => ({}))
-    if (!sonuc?.success || !sonuc?.isId) {
-      if (!ilkYaniti.ok && ilkYaniti.status >= 500) {
+    if (!sonuc.success || !sonuc.isId) {
+      if (sonuc.reason === 'mevcut-sorgu-devam-ediyor' && /^is_\d+_[a-z0-9]+$/.test(String(sonuc.isId || ''))) {
+        // Sunucuda zaten calisan sorgu var: yenisini gonderme, olani izle.
+        isId = sonuc.isId
+        await secenekler.onIsBasladi?.(isId)
+      } else if (!sonuc.success && sonYanit && sonYanit.status >= 500) {
         sunucuHataIsaretle()
         return yerelYedek()
+      } else if (!sonuc.success && (sonuc.error || sonuc.reason)) {
+        // Sunucunun net reddi (yetki/gecersiz istek vb.): is KESIN baslamadi.
+        return {
+          ok: false,
+          baslamadi: true,
+          reason: sonuc.error || sonuc.reason,
+          ...(sonuc.reason === 'mevcut-sorgu-devam-ediyor' ? { mevcut: true } : {})
+        }
+      } else {
+        return { ok: false, baslamadi: true, reason: sonuc.error || 'Sunucu iş kimliği döndürmedi' }
       }
-      return { ok: false, reason: sonuc?.error || 'servis-hatasi' }
+    } else {
+      isId = sonuc.isId
+      await secenekler.onIsBasladi?.(isId)
     }
-    isId = sonuc.isId
-    await secenekler.onIsBasladi?.(isId)
   }
   sunucuHataTemizle()
   let yerelYedegeDus = false
@@ -374,7 +412,16 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
       const yuzde = Number.isFinite(Number(j1.yuzde)) ? Number(j1.yuzde) : undefined
       try { onDurum?.(j1.adim, yuzde) } catch {}
     }
-    if (j1.durum === 'bitti') return { ok: true, ...j1 }
+    if (j1.durum === 'bitti') {
+      // 2.8.407: Baslatma yaniti kayboldugunda olusan kopya is, asil calisan
+      // isin kimligini dondurur. Yeni sorgu baslatmak yerine o isi izle.
+      if (j1.reason === 'mevcut-sorgu-devam-ediyor' && /^is_\d+_[a-z0-9]+$/.test(String(j1.isId || '')) && j1.isId !== isId) {
+        isId = j1.isId
+        await secenekler.onIsBasladi?.(isId)
+        continue
+      }
+      return { ok: true, ...j1 }
+    }
     if (j1.durum === 'hata') {
       // Luca yurtdisi IP engeli: yerel yardimci varsa onunla dene
       // (yerel yedek kapali islerde bu yol da kapalidir)
@@ -428,13 +475,13 @@ export async function yardimciIsYerel(isAdi, params = {}, zamanAsimiMs = 10 * 60
   }
 }
 
-export async function gibYardimciIs(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 1000) {
+export async function gibYardimciIs(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 1000, secenekler = {}) {
   try {
     const durum = await gibYardimciDurumu()
     if (durum !== 'ok') return { ok: false, reason: durum }
 
     if (sunucuModuAktif()) {
-      return await sunucuyaIsGonder(isAdi, params, zamanAsimiMs)
+      return await sunucuyaIsGonder(isAdi, params, zamanAsimiMs, undefined, secenekler)
     }
 
     const r = await yardimciFetch(`${YARDIMCI_BASE()}/is`, {

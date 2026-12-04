@@ -152,6 +152,9 @@ const CAPTCHA_BAKIYE_MESAJI = 'GIB dogrulama kodu otomatik cozulemedi: 2captcha 
 // gonderdiginde musteri/giris adimlarinin tekrarlanmasini onler)
 let efaturaAkisCalisiyor = false
 let efaturaAkisKilitZamani = 0
+// 2.8.407: Calisan e-Fatura sorgusunun isId'si — baslatma yaniti kaybolursa
+// web tekrar denediginde bu kimlik doner ve yoklama kaldigi yerden surer.
+let CALISAN_EFATURA_IS_ID = ""
 // 2.7.442: Son Luca sorgusunda EDEFTER (Luca aktarim) klasorune kopyalanan
 // dosyalarin listesi â€” web arayuzu fatura bazli "Luca'ya kaydedildi" durumu
 // icin /edt-sonkopya uct noktasindan okur.
@@ -17461,11 +17464,15 @@ const ISLER = {
       return {
         ok: false,
         reason: "mevcut-sorgu-devam-ediyor",
+        ...(CALISAN_EFATURA_IS_ID ? { isId: CALISAN_EFATURA_IS_ID } : {}),
         not: "\uFFFDnceki fatura sorgusu h\xE2l\xE2 \xE7al\u0131\uFFFDx\u0131yor. Birka\xE7 dakika sonra tekrar deneyin."
       };
     }
     efaturaAkisCalisiyor = true;
     efaturaAkisKilitZamani = simdiMs;
+    // 2.8.407: kilidi alan isin kimligi — baslatma yaniti kaybolursa web
+    // tekrar denediginde bu kimlik doner (yeni sorgu baslatilmaz).
+    CALISAN_EFATURA_IS_ID = String(p._isId || "");
     lucaJqZipIle = false;
     lucaSonIndirilenDosyalar = [];
     // 2.7.574: yeni is baslarken onceki "Durdur" bayragi temizlenir
@@ -17735,6 +17742,7 @@ const ISLER = {
       };
     } finally {
       efaturaAkisCalisiyor = false;
+      CALISAN_EFATURA_IS_ID = "";
     }
   },
   // 2.7.84: acik Luca sekmesini kapatir. Toplu sorgu dongusu bittiginde web
@@ -34414,7 +34422,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.406";
+var SURUM = "2.8.408";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -35569,6 +35577,20 @@ document.getElementById('gir').addEventListener('click', async () => {
         // arka planda yurur; web /is-sonuc?id= ile yoklar. Uzun isler
         // (25 dk) proxylenebilir kalinir.
         if (SUNUCU_MODU && p.asenkron) {
+          // 2.8.407: Sorgu calisirken gelen ikinci baslatma istegi KUYRUGA
+          // alinmadan hemen reddedilir ve CALISAN isin kimligi doner. Web
+          // boylece yeni sorgu baslatmaz, calisan isi izlemeye devam eder.
+          if (p.is === "efatura-sorgula" && efaturaAkisCalisiyor && Date.now() - efaturaAkisKilitZamani < 15 * 60 * 1e3) {
+            console.log("[efatura-sorgula] calisan sorgu varken yeni istek: calisan isId donuluyor");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              success: false,
+              reason: "mevcut-sorgu-devam-ediyor",
+              ...(CALISAN_EFATURA_IS_ID ? { isId: CALISAN_EFATURA_IS_ID } : {}),
+              not: "Onceki fatura sorgusu hala calisiyor; calisan is izleniyor."
+            }));
+            return;
+          }
           const isId = "is_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
           IS_SONUCLARI.set(isId, { durum: "calisiyor", basladi: Date.now(), is: p.is });
           setTimeout(() => {
@@ -35576,6 +35598,11 @@ document.getElementById('gir').addEventListener('click', async () => {
           }, 60 * 60 * 1000);
           const isParams = Object.assign({}, p);
           delete isParams.asenkron;
+          // 2.8.407: is kimligi isin ICINE tasinir. Boylece sorgu kilidi
+          // gercekten alindiginda "calisan is" kimligi olarak saklanir; web
+          // baslatma yanitini kaybedip tekrar deneduginde bu isId doner ve
+          // yoklamaya kaldigi yerden devam eder.
+          if (p.is === "efatura-sorgula") isParams._isId = isId;
           if (p.is === "efatura-sorgula" || p.is === "toplu-belge-duzenle" || p.is === "fis-tarama" || p.is === "fis-bol" || p.is === "edefter-sorgula") {
             isParams._ilerleme = (adim, yuzde) => {
               const kayit = IS_SONUCLARI.get(isId);

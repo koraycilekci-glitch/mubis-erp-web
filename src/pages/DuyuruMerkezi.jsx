@@ -8,7 +8,7 @@ import {
 import {
   createAnnouncement, getAnnouncements, deleteAnnouncement,
   getRecipientsByAnnouncement, sendAnnouncementToRecipients,
-  getAnnouncementTemplates, addRecipients,
+  getAnnouncementTemplates, loadAnnouncementTemplates, addRecipients,
   addCustomTemplate, deleteCustomTemplate, updateAnnouncementTemplate
 } from '../services/announcementService'
 import { getSettings } from '../services/settingsService'
@@ -53,15 +53,15 @@ export default function DuyuruMerkezi() {
     }
   }
 
-  const handleSaveTemplateEdit = () => {
+  const handleSaveTemplateEdit = async () => {
     if (!editingTemplate.title.trim() || !editingTemplate.message.trim()) {
       alert('Lütfen başlık ve mesaj girin')
       return
     }
     try {
-      updateAnnouncementTemplate(editingTemplate.id, editingTemplate)
+      await updateAnnouncementTemplate(editingTemplate.id, editingTemplate)
       setEditingTemplate(null)
-      loadTemplates()
+      await loadTemplates()
     } catch (error) {
       alert('Şablon kaydedilemedi: ' + error.message)
     }
@@ -70,32 +70,50 @@ export default function DuyuruMerkezi() {
   useEffect(() => {
     loadSettings()
     loadAnnouncements()
+    loadTemplates()
   }, [])
 
-  const loadTemplates = () => {
+  useEffect(() => {
+    if (activeTab === 'sablonlar') loadTemplates()
+  }, [activeTab])
+
+  const loadTemplates = async () => {
     setTemplates(getAnnouncementTemplates())
+    try {
+      setTemplates(await loadAnnouncementTemplates())
+    } catch (e) {
+      console.warn('Ortak sablonlar yuklenemedi:', e)
+    }
   }
 
-  const handleAddTemplate = () => {
+  const handleAddTemplate = async () => {
     if (!newTemplateTitle.trim() || !newTemplateMessage.trim()) {
       alert('Lutfen baslik ve mesaj girin')
       return
     }
-    addCustomTemplate({ title: newTemplateTitle, message: newTemplateMessage })
-    setNewTemplateTitle('')
-    setNewTemplateMessage('')
-    setShowNewTemplate(false)
-    loadTemplates()
+    try {
+      await addCustomTemplate({ title: newTemplateTitle, message: newTemplateMessage })
+      setNewTemplateTitle('')
+      setNewTemplateMessage('')
+      setShowNewTemplate(false)
+      await loadTemplates()
+    } catch (error) {
+      alert('Şablon kaydedilemedi: ' + error.message)
+    }
   }
 
-  const handleDeleteTemplate = (templateId) => {
+  const handleDeleteTemplate = async (templateId) => {
     if (!templateId.startsWith('custom_')) {
       alert('Varsayilan sablonlar silinemez')
       return
     }
     if (confirm('Bu sablonu silmek istiyor musunuz?')) {
-      deleteCustomTemplate(templateId)
-      loadTemplates()
+      try {
+        await deleteCustomTemplate(templateId)
+        await loadTemplates()
+      } catch (error) {
+        alert('Şablon silinemedi: ' + error.message)
+      }
     }
   }
 
@@ -597,7 +615,7 @@ export default function DuyuruMerkezi() {
             </div>
           )}
 
-          <p className="text-xs text-gray-400">Şablonlar bu tarayıcıda saklanır; diğer cihazlarla paylaşılmaz.</p>
+          <p className="text-xs text-gray-400">Şablonlar ofis hesabınızla ortak kaydedilir; aynı ofisle giriş yapan tüm bilgisayarlarda aynı görünür.</p>
           {editingTemplate && (
             <div className="bg-blue-900/20 rounded-xl p-4 border border-blue-800/30 space-y-3">
               <label className="text-sm text-white block">Şablon Başlığı

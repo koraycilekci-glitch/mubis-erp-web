@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase'
-import { getWhatsAppConfig } from './settingsService'
+import { getWhatsAppConfig, getAppSetting, setAppSetting } from './settingsService'
 import { getWhatsAppChannel, openWhatsAppWeb } from './whatsappService'
 import { yardimciIsYerel } from '../utils/gibOdemeHelper'
 
@@ -318,60 +318,204 @@ const DEFAULT_TEMPLATES = [
   }
 ]
 
+// Sablonlar ofis bazli app_settings kaydinda ("duyuru_sablonlari") tutulur.
+// Boylece ayni ofis hesabiyla giris yapan her bilgisayarda ayni liste gorunur.
+// localStorage yalnizca cevrimdisi onbellek ve eski surumden gecis icin kullanilir.
 const STORAGE_KEY = 'mubis_announcement_templates'
 const DEFAULT_OVERRIDES_KEY = 'mubis_announcement_template_overrides'
+const CACHE_KEY = 'mubis_announcement_templates_cache_v2'
+const BULUT_KEY = 'duyuru_sablonlari'
+const BULUT_SURUM = 2
+const GECIS_ANAHTARI = 'mubis_announcement_templates_bulut_gecis'
 
+function guvenliOku(anahtar, varsayilan) {
+  try {
+    const ham = localStorage.getItem(anahtar)
+    return ham ? JSON.parse(ham) : varsayilan
+  } catch {
+    return varsayilan
+  }
+}
+
+function yerelSablonlar() {
+  const onbellek = guvenliOku(CACHE_KEY, null)
+  if (onbellek && Array.isArray(onbellek.custom)) {
+    return { custom: onbellek.custom, overrides: onbellek.overrides || {} }
+  }
+  // Eski surumler ozel sablonlari ve duzenlemeleri iki ayri anahtarda tutuyordu.
+  return {
+    custom: guvenliOku(STORAGE_KEY, []),
+    overrides: guvenliOku(DEFAULT_OVERRIDES_KEY, {})
+  }
+}
+
+function yerelYaz(veri) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(veri))
+    // Eski surumlerle geriye donuk uyumluluk
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(veri.custom))
+    localStorage.setItem(DEFAULT_OVERRIDES_KEY, JSON.stringify(veri.overrides))
+  } catch (e) {
+    console.warn('Sablon onbellegi yazilamadi:', e)
+  }
+}
+
+function birlestir(veri) {
+  return [
+    ...DEFAULT_TEMPLATES.map(template => ({ ...template, ...veri.overrides[template.id], id: template.id })),
+    ...veri.custom
+  ]
+}
+
+async function bulutaYaz(veri) {
+  const deger = JSON.stringify({
+    surum: BULUT_SURUM,
+    custom: veri.custom,
+    overrides: veri.overrides,
+    guncelleme: new Date().toISOString()
+  })
+  await setAppSetting(BULUT_KEY, deger)
+}
+
+function buluttanCoz(ham) {
+  try {
+    const veri = JSON.parse(ham)
+    if (veri && Number(veri.surum) >= BULUT_SURUM && Array.isArray(veri.custom)) {
+      return { custom: veri.custom, overrides: veri.overrides || {} }
+    }
+  } catch { /* eski veya bozuk kayit */ }
+  return null
+}
+
+/** Aninda cizim icin yerel onbellekten okur; ardindan loadAnnouncementTemplates() cagrilir. */
 export function getAnnouncementTemplates() {
   try {
-    const custom = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-    const overrides = JSON.parse(localStorage.getItem(DEFAULT_OVERRIDES_KEY) || '{}')
-    return [...DEFAULT_TEMPLATES.map(template => ({ ...template, ...overrides[template.id], id: template.id })), ...custom]
+    return birlestir(yerelSablonlar())
   } catch (e) {
     console.warn('Sablonlar yuklenemedi:', e)
     return DEFAULT_TEMPLATES
   }
 }
 
-export function updateAnnouncementTemplate(templateId, { title, message }) {
+/** Ofis hesabindaki ortak sablonlari sunucudan yukler: tum bilgisayarlarda ayni liste. */
+export async function loadAnnouncementTemplates() {
+  const yerel = yerelSablonlar()
+  let bulut = null
+
+  try {
+    const ham = await getAppSetting(BULUT_KEY)
+    if (ham) bulut = buluttanCoz(ham)
+  } catch (e) {
+    console.warn('Ortak sablonlar okunamadi, yerel onbellek kullanilacak:', e)
+    return birlestir(yerel)
+  }
+
+  if (!bulut) {
+    // Ilk gecis: bu bilgisayardaki mevcut sablonlari ortak kayda tasi.
+    if (yerel.custom.length || Object.keys(yerel.overrides).length) {
+      try {
+        await bulutaYaz(yerel)
+      } catch (e) {
+        console.warn('Yerel sablonlar ortak kayda aktarilamadi:', e)
+        return birlestir(yerel)
+      }
+    }
+    try { localStorage.setItem(GECIS_ANAHTARI, '1') } catch { /* yoksay */ }
+    return birlestir(yerel)
+  }
+
+  // Bu bilgisayar eski surumden geliyorsa yerel sablonlari yalnizca bir kez birlestir.
+  let gecisYapildi = false
+  try { gecisYapildi = localStorage.getItem(GECIS_ANAHTARI) === '1' } catch { /* yoksay */ }
+
+  if (!gecisYapildi) {
+    const eksikOzel = yerel.custom.filter(t => !bulut.custom.some(b => b.id === t.id))
+    const eksikDuzenleme = Object.keys(yerel.overrides).filter(id => !bulut.overrides[id])
+    if (eksikOzel.length || eksikDuzenleme.length) {
+      const birlesik = {
+        custom: [...bulut.custom, ...eksikOzel],
+        overrides: { ...bulut.overrides }
+      }
+      eksikDuzenleme.forEach(id => { birlesik.overrides[id] = yerel.overrides[id] })
+      try {
+        await bulutaYaz(birlesik)
+        bulut = birlesik
+      } catch (e) {
+        console.warn('Yerel sablonlar ortak kayda birlestirilemedi:', e)
+      }
+    }
+    try { localStorage.setItem(GECIS_ANAHTARI, '1') } catch { /* yoksay */ }
+  }
+
+  yerelYaz(bulut)
+  return birlestir(bulut)
+}
+
+// Once guncel ortak kaydi okur, degisikligi uygular, yerel onbellege ve sunucuya yazar.
+async function ortakKaydiGuncelle(degistir) {
+  let mevcut = yerelSablonlar()
+  try {
+    const ham = await getAppSetting(BULUT_KEY)
+    const bulut = ham ? buluttanCoz(ham) : null
+    if (bulut) mevcut = bulut
+  } catch (e) {
+    console.warn('Ortak sablonlar okunamadi, yerel kayit uzerinden devam ediliyor:', e)
+  }
+
+  const yeni = degistir({ custom: [...mevcut.custom], overrides: { ...mevcut.overrides } })
+  yerelYaz(yeni)
+
+  try {
+    await bulutaYaz(yeni)
+  } catch (e) {
+    throw new Error('Şablon bu bilgisayara kaydedildi ancak diğer bilgisayarlara aktarılamadı: ' + (e.message || e))
+  }
+  return yeni
+}
+
+export async function updateAnnouncementTemplate(templateId, { title, message }) {
   if (templateId.startsWith('custom_')) {
-    const custom = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-    if (!custom.some(template => template.id === templateId)) throw new Error('Şablon bulunamadı')
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(custom.map(template => template.id === templateId ? { ...template, title, message } : template)))
+    await ortakKaydiGuncelle(veri => {
+      if (!veri.custom.some(template => template.id === templateId)) throw new Error('Şablon bulunamadı')
+      veri.custom = veri.custom.map(template => template.id === templateId ? { ...template, title, message } : template)
+      return veri
+    })
     return
   }
   if (!DEFAULT_TEMPLATES.some(template => template.id === templateId)) throw new Error('Şablon bulunamadı')
-  const overrides = JSON.parse(localStorage.getItem(DEFAULT_OVERRIDES_KEY) || '{}')
-  overrides[templateId] = { title, message }
-  localStorage.setItem(DEFAULT_OVERRIDES_KEY, JSON.stringify(overrides))
+  await ortakKaydiGuncelle(veri => {
+    veri.overrides[templateId] = { title, message }
+    return veri
+  })
 }
 
-export function addCustomTemplate(template) {
+export async function addCustomTemplate(template) {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    const custom = stored ? JSON.parse(stored) : []
-    const newTemplate = {
-      id: 'custom_' + Date.now(),
+    const yeniSablon = {
+      id: 'custom_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
       title: template.title,
       message: template.message
     }
-    custom.push(newTemplate)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(custom))
-    return newTemplate
+    await ortakKaydiGuncelle(veri => {
+      veri.custom.push(yeniSablon)
+      return veri
+    })
+    return yeniSablon
   } catch (e) {
     console.error('Sablon eklenemedi:', e)
     throw e
   }
 }
 
-export function deleteCustomTemplate(templateId) {
+export async function deleteCustomTemplate(templateId) {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (!stored) return
-    const custom = JSON.parse(stored)
-    const filtered = custom.filter(t => t.id !== templateId)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered))
+    await ortakKaydiGuncelle(veri => {
+      veri.custom = veri.custom.filter(t => t.id !== templateId)
+      return veri
+    })
   } catch (e) {
     console.error('Sablon silinemedi:', e)
+    throw e
   }
 }
 

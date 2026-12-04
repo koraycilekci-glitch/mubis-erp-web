@@ -25,6 +25,29 @@ if ('serviceWorker' in navigator) {
   })
 }
 
+// 2.8.410: Yeni yayinda eski JS parca adlari degisiyor; sayfa acikken deploy
+// yapilirsa "Failed to fetch dynamically imported module" hatasi cikiyordu.
+// Bu durumda sayfa BIR KEZ otomatik yenilenir (en fazla 10 dakikada bir).
+const YENILEME_ANAHTARI = 'mubis_chunk_yenileme'
+function parcaHatasindaYenile() {
+  try {
+    const son = Number(sessionStorage.getItem(YENILEME_ANAHTARI) || 0)
+    if (Date.now() - son < 10 * 60 * 1000) return false
+    sessionStorage.setItem(YENILEME_ANAHTARI, String(Date.now()))
+  } catch { /* yoksay */ }
+  window.location.reload()
+  return true
+}
+window.addEventListener('vite:preloadError', (event) => {
+  if (parcaHatasindaYenile()) event.preventDefault()
+})
+window.addEventListener('error', (event) => {
+  const mesaj = String(event?.message || '')
+  if (/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(mesaj)) {
+    parcaHatasindaYenile()
+  }
+}, true)
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <AuthProvider>

@@ -26516,6 +26516,7 @@ async function lucaBelgeleriIndir(page, etiket, durum, p = {}) {
     });
     p._iptalItirazDogrulandi = true;
     log(`Luca sayfaları doğrulandı: ${sonuc.pages} sayfa, ${sonuc.listed} satır, ${sonuc.downloaded} hedef dönem faturası`);
+    if (sonuc.bilinmeyenSayisi) log(`UYARI: ${sonuc.bilinmeyenSayisi} faturanın GİB iptal/itiraz doğrulaması yapılamadı (GİB parametre hatası); Luca onay durumu esas alındı.`);
     return sonuc.downloaded ? "tamam" : "bos";
   }
   // 2.8.68: INDIR modunda liste gercekten bossa (0 satir) "buraya" /
@@ -33849,6 +33850,8 @@ async function lucaMenuMetniVarMi(page, metin) {
 function lucaAkisHataMesaji(error) {
   const mesaj = String(error?.message || "");
   if (/Luca GIB islem takibi suresinde tamamlanmadi/.test(mesaj)) return "Luca GİB işlem takibi süresinde tamamlanmadı; sorgu devam ediyor olabilir. Durdur düğmesine basmadan yeniden sorgulamayın. Luca'da İşlem Takip penceresi kapandıysa Fatura Sorgulama > Kayıtlı fatura aktarım durumu bölümünden 'Luca'da işlem yok' düğmesine basıp 'Eksik adımları tamamla' ile sürdürün.";
+  if (/Luca iptal\/itiraz sorgusunda hata bildirdi/.test(mesaj)) return "Luca, GİB iptal/itiraz doğrulamasında hata bildirdi; belge indirme başlatılmadı. Luca'daki fatura listesini kontrol edip 'Eksik adımları tamamla' ile tekrar deneyin.";
+  if (/Luca fatura onay durumu doğrulanamadı/.test(mesaj)) return "Luca'daki faturaların onay durumu doğrulanamadı; iptal edilmiş olabilecekleri için indirme başlatılmadı. Luca fatura listesindeki 'Onay Durumu' kolonunu kontrol edin.";
   if (error?.code === "LUCA_UTTS_SELECTION_UNVERIFIED") return "UTTS listesinde seçilebilir fatura satırları 30 saniye içinde doğrulanamadı; indirme başlatılmadı. Bu sonuç belge bulunmadığını kesinleştirmez.";
   if (error?.code === "LUCA_UTTS_EXPORT_UNAVAILABLE") return "UTTS seçili satırları veya kullanılabilir Excel düğmesi doğrulanamadı; indirme başlatılamadı.";
   if (error?.code === "LUCA_UTTS_DOWNLOAD_TIMEOUT") return "UTTS Excel dosyası 120 saniye içinde indirilemedi; belge durumu doğrulanamadı.";
@@ -34411,7 +34414,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.402";
+var SURUM = "2.8.405";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

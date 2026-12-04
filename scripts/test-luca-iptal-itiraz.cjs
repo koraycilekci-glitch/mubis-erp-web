@@ -21,6 +21,10 @@ iptalTakipSonucunuOku(log.slice(0, log.indexOf('\n')), records, (sayi, toplam) =
 assert.deepEqual(progress, [[1, 2]])
 assert.throws(() => iptalTakipSonucunuOku(log.replace('[2/2]', '[2/3]'), records), /eşleşmedi/)
 assert.throws(() => iptalTakipSonucunuOku(log.replace('Ticari fatura iptal (RED)', 'bağlantı hatası'), records), /hata bildirdi/)
+// 2.8.404: GİB doğrulama servisinin kalıcı "Parametre hatası" döndürdüğü
+// belge bloke etmez; "bilinmiyor" olarak işaretlenip liste onay durumuna bırakılır.
+const dogrulamaHatasi = log.replace('Ticari fatura iptal (RED)', 'GİB doğrulama servisi Parametre hatası döndü. (EARSVDOGRULAMA)')
+assert.deepEqual([...iptalTakipSonucunuOku(dogrulamaHatasi, records).values()], ['gecerli', 'bilinmiyor'])
 assert.throws(() => iptalTakipSonucunuOku(log.replace('Ticari fatura iptal (RED)', 'bilinmeyen'), records), /tanınmadı/)
 assert.throws(() => iptalTakipSonucunuOku(log, [records[0], records[0]]), /birden fazla/)
 
@@ -77,6 +81,12 @@ async function simulate({ cancelledStatus = 'İptal Kabul Edildi', tracker = log
   const frame = {
     page: () => ({ frames: () => [frame] }),
     evaluate: async (fn, request) => {
+      // faturaListelemeKapsaminiAyarla, sayfa içinde çalışan hazır bir metin
+      // ifadesi gönderir ('filter' / 'verify'); bu testte doğrudan hazır yanıtı verilir.
+      if (typeof fn === 'string') {
+        const eylem = (fn.match(/"action":"(filter|verify)"/) || [])[1]
+        return eylem === 'filter' ? { hazir: false } : { hazir: true, adet: records.length }
+      }
       if (fn.name === 'iptalTakipEkrani') {
         if (request === 'kapat') { actions.push('kapat'); panel = null; return 'İşlem Takip' }
         return panel
@@ -107,6 +117,17 @@ async function simulate({ cancelledStatus = 'İptal Kabul Edildi', tracker = log
   const unknown = await simulate({ tracker: log.replace('Ticari fatura iptal (RED)', 'belirsiz') })
   await assert.rejects(unknown.run(), /tanınmadı/)
   assert.equal(unknown.downloaded.length, 0)
+  // GİB doğrulama servisi kalıcı parametre hatası: indirme bloke edilmez,
+  // Luca listesindeki onay durumu geçerliyse fatura indirilir.
+  const dogrulama = await simulate({ cancelledStatus: 'Onaylandı', tracker: log.replace('Ticari fatura iptal (RED)', 'GİB doğrulama servisi Parametre hatası döndü. (EARSVDOGRULAMA)') })
+  const dogrulamaSonuc = await dogrulama.run()
+  assert.equal(dogrulamaSonuc.downloaded, 2)
+  assert.equal(dogrulamaSonuc.bilinmeyenSayisi, 1)
+  // Doğrulama hatası olsa da Luca listesinde iptal görünen fatura yine indirilmez.
+  const dogrulamaIptal = await simulate({ tracker: log.replace('Ticari fatura iptal (RED)', 'GİB doğrulama servisi Parametre hatası döndü. (EARSVDOGRULAMA)') })
+  const dogrulamaIptalSonuc = await dogrulamaIptal.run()
+  assert.equal(dogrulamaIptalSonuc.downloaded, 1)
+  assert.deepEqual(dogrulamaIptal.downloaded.map(item => item.no), [records[0].no])
   const stale = await simulate({ stale: true })
   await assert.rejects(stale.run(), /önceki işlemin/)
   assert.equal(stale.actions.includes('iptal-sorgula'), false)

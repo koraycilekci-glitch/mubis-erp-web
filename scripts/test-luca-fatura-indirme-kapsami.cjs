@@ -89,6 +89,6 @@ function ornekCerceve({ yanit = [1, 2], liste = [1, 2] } = {}) {
   })
   assert.equal(filtreSayisi, 1, 'Liste filtresi indirmeden önce bir kez doğrulanmalı')
   assert.deepEqual(indirilen, ['A-1', 'A-2'], 'Her sayfanın seçili faturası indirilmeli')
-  assert.deepEqual(ozet, { listed: 2, pages: 2, downloaded: 2 })
+  assert.deepEqual(ozet, { listed: 2, pages: 2, downloaded: 2, bilinmeyenSayisi: 0 })
   console.log('PASS: Luca dönem filtresi, tüm sayfalar ve ZIP öncesi satır seçimi doğrulandı.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

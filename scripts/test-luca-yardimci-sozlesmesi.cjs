@@ -35,7 +35,9 @@ const keepAlive = setInterval(() => {}, 1000)
     'sorguDogrulandi: akisTamam && yonler.length > 0 && sorguDogrulananYonler === yonler.length',
     'bosDogrulandi: akisTamam && yonler.length > 0 && bosDogrulananYonler === yonler.length',
     'iptalItirazDogrulandi: akisTamam && yonler.length > 0 && iptalDogrulananYonler === yonler.length',
-    'p._sorguDogrulandi = await lucaGibIslemTakibiniBekle(browser, etiket) === "tamamlandi"',
+    'const takipSonuc = await lucaGibIslemTakibiniBekle(browser, etiket)',
+    'const liste = await lucaListeHazirBekle(',
+    'p._sorguDogrulandi = liste.durum === "hazir" || liste.durum === "bos"',
     'p._bosDogrulandi = isonuc === "bos"',
     'p._iptalItirazDogrulandi = true'
   ]) assert.ok(source.includes(snippet), `eksik sonuç sözleşmesi: ${snippet}`)

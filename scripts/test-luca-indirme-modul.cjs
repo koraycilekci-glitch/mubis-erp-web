@@ -21,7 +21,7 @@ async function kontrol(menu) {
     log: () => {}, iptal: () => {}
   })
   assert.deepEqual(actions, ['filter', 'verify'])
-  assert.deepEqual(result, { pages: 1, listed: 0, downloaded: 0 })
+  assert.deepEqual(result, { pages: 1, listed: 0, downloaded: 0, bilinmeyenSayisi: 0 })
 }
 
 ;(async () => {

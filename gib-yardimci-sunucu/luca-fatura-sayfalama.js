@@ -204,21 +204,44 @@ function iptalTakipEkrani(eylem) {
   return metin;
 }
 
-function iptalTakipSonucunuOku(metin, records, ilerleme) {
+function iptalTakipSonucunuOku(metin, records, ilerleme, log) {
   const expected = new Set(records.map((record) => record.no.toUpperCase()));
   if (expected.size !== records.length) throw new Error("Aynı fatura numarası birden fazla kez listelendi; iptal/itiraz sonucu eşleştirilemedi.");
-  const matches = [...String(metin || "").matchAll(/\[(\d+)\s*\/\s*(\d+)\]\s*([^\s:]+)\s*:\s*([^\r\n\[]+)/g)];
-  if (!matches.length) return null;
+  const ham = String(metin || "");
+  const matches = [...ham.matchAll(/\[(\d+)\s*\/\s*(\d+)\]\s*([^\s:]+)\s*:\s*([^\r\n\[]+)/g)];
+  if (!matches.length) {
+    log?.("iptal/itiraz paneli okunamadi: " + ham.replace(/\s+/g, " ").slice(0, 600));
+    return null;
+  }
   const found = new Map(), indexes = new Set();
   for (const match of matches) {
     const index = Number(match[1]), total = Number(match[2]), no = match[3].trim().toUpperCase(), status = match[4].trim();
-    if (total !== records.length || index < 1 || index > total || indexes.has(index) || !expected.has(no) || found.has(no)) throw new Error("Luca iptal/itiraz takip satırları seçilen faturalarla eşleşmedi.");
+    if (total !== records.length || index < 1 || index > total || indexes.has(index) || !expected.has(no) || found.has(no)) {
+      log?.("iptal/itiraz satir uyusmadi: " + ham.replace(/\s+/g, " ").slice(0, 600));
+      throw new Error("Luca iptal/itiraz takip satırları seçilen faturalarla eşleşmedi.");
+    }
     indexes.add(index);
     const normalized = status.toLocaleLowerCase("tr");
-    if (/hata|başarısız|basarisiz|sorgulanamad|zaman\s*aşım/.test(normalized)) throw new Error("Luca iptal/itiraz sorgusunda hata bildirdi; indirme başlatılmadı.");
+    if (/hata|başarısız|basarisiz|sorgulanamad|zaman\s*aşım/.test(normalized)) {
+      // 2.8.404: GİB doğrulama servisi (EARSVDOGRULAMA) bazı e-Arşiv
+      // belgelerinde kalıcı "Parametre hatası" döndürüyor. Bu, belgenin
+      // iptal edildiği anlamına gelmez ve tekrar denemek de düzeltmez;
+      // bu belge "bilinmiyor" olarak işaretlenir ve indirme kararı
+      // Luca listesindeki güncel onay durumuna göre verilir.
+      if (/parametre\s*hatas|EARSVDOGRULAMA|doğrulama\s*servisi/i.test(status)) {
+        log?.(`iptal/itiraz GIB dogrulama hatasi (bilinmiyor) [${index}/${total}] ${no}: ${status.slice(0, 200)}`);
+        found.set(no, "bilinmiyor");
+        continue;
+      }
+      log?.(`iptal/itiraz hata satiri [${index}/${total}] ${no}: ${status.slice(0, 300)}`);
+      throw new Error("Luca iptal/itiraz sorgusunda hata bildirdi; indirme başlatılmadı.");
+    }
     if (/iptal|itiraz|\bred\b|redded/.test(normalized)) found.set(no, "iptal");
     else if (/^fatura\s+var\s*\/\s*geçerli[.!]?$/.test(normalized)) found.set(no, "gecerli");
-    else throw new Error("Luca iptal/itiraz sonucu tanınmadı; indirme başlatılmadı.");
+    else {
+      log?.(`iptal/itiraz taninmayan durum [${index}/${total}] ${no}: ${status.slice(0, 300)}`);
+      throw new Error("Luca iptal/itiraz sonucu tanınmadı; indirme başlatılmadı.");
+    }
   }
   ilerleme?.(found.size, records.length);
   if (found.size !== records.length) return null;
@@ -246,7 +269,7 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
     for (const candidate of frames()) {
       const metin = await candidate.evaluate(iptalTakipEkrani).catch(() => null);
       if (!metin) continue;
-      const parsed = iptalTakipSonucunuOku(metin, records, ilerlemeyiBildir);
+      const parsed = iptalTakipSonucunuOku(metin, records, ilerlemeyiBildir, log);
       if (parsed) { result = parsed; takipFrame = candidate; break; }
     }
     if (result) break;
@@ -267,6 +290,7 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
   const yeniler = new Map(refreshed.records.map((record) => [record.no.toUpperCase(), record]));
   if (yeniler.size !== records.length || refreshed.records.length !== records.length) throw new Error("Luca yenilemesinde fatura listesi değişti; indirme başlatılmadı.");
   const allowed = [];
+  let bilinmeyenSayisi = 0;
   for (const original of records) {
     const key = original.no.toUpperCase(), updated = yeniler.get(key);
     if (!updated || String(original.ettn || "").toLowerCase() !== String(updated.ettn || "").toLowerCase()) throw new Error("Luca yenilemesinde fatura kimliği değişti; indirme başlatılmadı.");
@@ -275,10 +299,11 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
     if (result.get(key) === "iptal" && !cancelled) throw new Error("Luca iptal sonucu yenilenen listede doğrulanamadı; indirme başlatılmadı.");
     if (cancelled) continue;
     if (!/^onaylandı[.!]?$/i.test(status)) throw new Error("Luca fatura onay durumu doğrulanamadı; indirme başlatılmadı.");
+    if (result.get(key) === "bilinmiyor") bilinmeyenSayisi++;
     allowed.push(updated);
   }
-  log(`İptal/itiraz sorgusu tamamlandı: ${records.length - allowed.length} geçersiz fatura indirmeden çıkarıldı`);
-  return { records: allowed, page: refreshed };
+  log(`İptal/itiraz sorgusu tamamlandı: ${records.length - allowed.length} geçersiz fatura indirmeden çıkarıldı` + (bilinmeyenSayisi ? `; ${bilinmeyenSayisi} fatura GİB doğrulaması yapılamadı, Luca onay durumuna göre işlendi` : ""));
+  return { records: allowed, page: refreshed, bilinmeyenSayisi };
 }
 
 async function guardedFrame(frame, expression, timeoutMs) {
@@ -379,7 +404,7 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
     }
     throw new Error("Luca fatura sayfası veya sayfa geçişi 30 saniyede doğrulanamadı.");
   };
-  let page = await read(), pageCount = 0, batchCount = 0, expected = 0, downloaded = 0;
+  let page = await read(), pageCount = 0, batchCount = 0, expected = 0, downloaded = 0, bilinmeyenSayisi = 0;
   const backwards = new Set(), seenPages = new Set(), seenInvoices = new Set(), failed = [];
   const recover = async (batch) => {
     iptal();
@@ -419,6 +444,7 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
     }
     if (page.records.length) {
       const kontrol = await iptalItirazSorgula({ frame, menu, bas, bit, records: page.records, iptal, log, ilerleme });
+      bilinmeyenSayisi += kontrol.bilinmeyenSayisi || 0;
       if (kontrol.page.identities.length !== page.identities.length || page.pager.pageNumber && kontrol.page.pager.pageNumber !== page.pager.pageNumber) throw new Error("Luca yenilemesinde fatura sayfası değişti; indirme başlatılmadı.");
       page = kontrol.page;
       for (let offset = 0; offset < kontrol.records.length; offset += 500) {
@@ -433,7 +459,7 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
         error.failedInvoices = failed;
         throw error;
       }
-      return { pages: pageCount, listed: seenInvoices.size, downloaded };
+      return { pages: pageCount, listed: seenInvoices.size, downloaded, bilinmeyenSayisi };
     }
     const sonParmakIzi = JSON.stringify(page.identities);
     await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit, eylem: "next" });

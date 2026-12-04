@@ -9,6 +9,7 @@
 // mod='uygula' -> degisiklikleri toplu deger ata ile uygular ve kaydeder
 import { yardimciIsSunucu } from '../utils/gibOdemeHelper'
 import { lucaBilgileriGetir } from './efaturaService'
+import { vergiKimligi } from '../utils/mukellefKimlik'
 
 export const HATA_TURLERI = [
   { kod: '20041', ad: 'Belge türü boş', duzenlenir: true },
@@ -34,7 +35,7 @@ export async function topluBelgeDuzenle({ client, yil, mod = 'onizle', onDurum }
     lucaMember: luca.member,
     lucaUsername: luca.username,
     lucaPassword: luca.password,
-    vkn: client.vkn || client.tc || '',
+    vkn: vergiKimligi(client),
     shortName: client.shortName || client.name || '',
     fullName: client.name || client.company || '',
     yil: String(yil || new Date().getFullYear()),

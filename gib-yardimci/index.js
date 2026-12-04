@@ -33825,7 +33825,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.359";
+var SURUM = "2.8.360";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -34869,14 +34869,31 @@ document.getElementById('gir').addEventListener('click', async () => {
     return;
   }
   if (req.method === "GET" && req.url === "/dosyalar") {
+    // 2.8.360: Her dosyanin SHA-256 ozeti hesaplanmiyor. Indirme klasorunde
+    // binlerce dosya birikince tek is parcacikli yardimci kilitleniyor, /ping
+    // ve tum istekler zaman asimina ugruyordu. Yalnizca ad/boyut/tarih donulur.
     try {
-      const dosyalar = fs.readdirSync(indirmeKlasoru).filter((f) => /\.(pdf|xlsx|xls|xml|html?)$/i.test(f)).map((f) => {
-        const st = fs.statSync(path.join(indirmeKlasoru, f));
-        const ozet = dosyaOzeti(path.join(indirmeKlasoru, f));
-        return { ad: f, boyut: ozet.boyut, tarih: st.mtimeMs, sha256: ozet.sha256 };
-      }).sort((a, b) => b.tarih - a.tarih);
+      const istekUrl = new URL(req.url, "http://x");
+      const sha = istekUrl.searchParams.get("sha") === "1";
+      const limit = Math.max(1, Math.min(20000, Number(istekUrl.searchParams.get("limit")) || 20000));
+      const adlar = fs.readdirSync(indirmeKlasoru).filter((f) => /\.(pdf|xlsx|xls|xml|html?)$/i.test(f));
+      const liste = [];
+      for (const f of adlar) {
+        try {
+          const st = fs.statSync(path.join(indirmeKlasoru, f));
+          if (!st.isFile() || st.size === 0) continue;
+          liste.push({ ad: f, boyut: st.size, tarih: st.mtimeMs });
+        } catch (e) { }
+      }
+      liste.sort((a, b) => b.tarih - a.tarih);
+      const kirpik = liste.slice(0, limit);
+      if (sha) {
+        for (const d of kirpik.slice(0, 200)) {
+          try { d.sha256 = dosyaOzeti(path.join(indirmeKlasoru, d.ad), { denemeLimiti: 1, beklemeMs: 0 }).sha256; } catch (e) { }
+        }
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, dosyalar }));
+      res.end(JSON.stringify({ ok: true, toplam: liste.length, dosyalar: kirpik }));
     } catch (e) {
       res.writeHead(500, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: e.message }));

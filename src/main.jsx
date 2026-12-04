@@ -7,9 +7,13 @@ import { Trash2 } from 'lucide-react'
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', async () => {
-    // Eski cache'li service worker'lar eski chunk adlarini servis edip
-    // "Failed to load module script: MIME type text/html" beyaz ekranina
-    // yol aciyordu. Oncekileri kaldir, sonra yenisini kaydet.
+    // 2.8.391: Service worker artik KULLANILMIYOR. Eskiden burada SW her
+    // acilista yeniden kaydediliyordu; sw.js activate'te kendini kaldirip
+    // tum sekmeleri yeniden yukluyordu -> yeni yayin sonrasi eski JS
+    // parcalari onbellekten servis edilmeye devam ediyordu ("gönderim izni
+    // yok" gibi ESKI metinler goruluyordu). Artik sadece temizlik yapilir,
+    // yeniden KAYIT YAPILMAZ. /sw.js sunucuda "kendini kaldiran" surum
+    // olarak kalir; eski SW'si olan tarayicilar onu bir kez alip kurtulur.
     try {
       const regs = await navigator.serviceWorker.getRegistrations()
       await Promise.all(regs.map(r => r.unregister()))
@@ -18,7 +22,6 @@ if ('serviceWorker' in navigator) {
         await Promise.all(keys.map(k => caches.delete(k)))
       }
     } catch { /* yoksay */ }
-    navigator.serviceWorker.register('/sw.js').catch(() => {})
   })
 }
 

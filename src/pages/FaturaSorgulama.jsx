@@ -14,6 +14,7 @@ import { efaturaSorgula, dosyalariMubisYukle, edefterDokumleriniYukle, edefterTo
 import { faturaAktarimAsamaMetni, faturaAktarimDurumlariniGetir, faturaAktarimBekleyenKilidiniAc, faturaAktariminiCalistir, lucaIslemiBelirsiz } from '../services/faturaAktarimService'
 import { yardimciIsSunucu, gibLucaSorguDurdur } from '../utils/gibOdemeHelper'
 import FaturaListesiKarti from '../components/FaturaListesiKarti'
+import { vergiKimligi } from '../utils/mukellefKimlik'
 
 // 2.7.442: Fatura bazli aktarim durum tablosu — her adimda gelen
 // dosyaDurumlari birikir; fatura, Luca klasorune kopyalandi mi (luca) ve
@@ -223,7 +224,7 @@ export default function FaturaSorgulama() {
         if (iptalKontrol() || guvenliDurus) break
         const musteri = siraliMusteriler.find(c => String(c.id) === String(id))
         if (!musteri) continue
-        const client = { ...musteri, vkn: musteri.vkn || musteri.tc || '' }
+        const client = { ...musteri, vkn: vergiKimligi(musteri) }
         const ad = musteriAdi(musteri)
         if (!devam) {
           const dokumler = await edefterDokumleriniYukle({ client, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
@@ -295,7 +296,7 @@ export default function FaturaSorgulama() {
         const musteri = siraliMusteriler.find(c => String(c.id) === String(id))
         if (!musteri) continue
         const ad = musteriAdi(musteri)
-        const clientArg = { ...musteri, id: musteri.id, vkn: musteri.vkn || musteri.tc || '' }
+        const clientArg = { ...musteri, id: musteri.id, vkn: vergiKimligi(musteri) }
         for (const tur of turlar) {
           if (durdur) break
           const turYonleri = sorguYonleriniSec(tur, clientArg)
@@ -386,7 +387,7 @@ export default function FaturaSorgulama() {
         const musteri = siraliMusteriler.find(c => String(c.id) === String(id))
         if (!musteri) continue
         const ad = musteriAdi(musteri)
-        const clientArg = { ...musteri, id: musteri.id, vkn: musteri.vkn || musteri.tc || '' }
+        const clientArg = { ...musteri, id: musteri.id, vkn: vergiKimligi(musteri) }
         const dokumler = await edefterDokumleriniYukle({ client: clientArg, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
         toplam += dokumler.sayi
         notlar.push(...dokumler.notlar.map(metin => `${ad}: ${metin}`))

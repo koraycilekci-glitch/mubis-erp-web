@@ -10,6 +10,7 @@ import FisModal from '../components/FisModal'
 import { formatDateTR } from '../utils/dateUtils'
 import { dosyaIndir } from '../utils/dosyaIndir'
 import { fetchDocument, openDocument } from '../utils/storageUrl'
+import { vergiKimligi } from '../utils/mukellefKimlik'
 
 const TURLAR = { efatura: 'e-Fatura', earsiv: 'e-Arşiv', esmm: 'e-SMM', utts: 'UTTS' }
 
@@ -312,7 +313,7 @@ ${b.kalemler.map((k, i) => `<tr><td>${i + 1}</td><td>${k.ad}</td><td>${k.miktar}
     setAktarMesaj(`Yükleniyor... (${bekleyenDosyalar.length} dosya hazırlanıyor)`)
     try {
       const sonuc = await manuelFaturaYukle({
-        client: { ...c, vkn: c.vkn || c.tc || '' },
+        client: { ...c, vkn: vergiKimligi(c) },
         yil: new Date().getFullYear(),
         dosyalar: bekleyenDosyalar,
         onDurum: setAktarMesaj

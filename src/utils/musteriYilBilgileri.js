@@ -31,6 +31,15 @@ function boolDeger(v) {
   return v === true || v === 1 || (typeof v === 'string' && v.trim().toLowerCase() === 'true')
 }
 
+export function eimzaKullanimi(client) {
+  const deger = lucaBilgileri(client).eimzaKullanimi
+  return deger === 'musavir' || deger === 'mukellef' ? deger : ''
+}
+
+export function eimzaKullaniminiAyarla(client, deger) {
+  return { ...lucaBilgileri(client), eimzaKullanimi: deger === 'musavir' || deger === 'mukellef' ? deger : '' }
+}
+
 export function sinifYilHaritasi(client) {
   return harita(client, 'sinifYil')
 }

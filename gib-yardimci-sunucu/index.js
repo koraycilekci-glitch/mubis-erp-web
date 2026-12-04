@@ -12488,15 +12488,24 @@ const ISLER = {
         return false;
       };
       const sorgulaBas = async () => {
-        const rect = await page.evaluate(() => {
-          const btn = [...document.querySelectorAll("button, a, input[type=submit]")].find((b) => /sorgula/i.test(b.textContent || b.value || ""));
-          if (!btn) return null;
+        // 2.8.410: Bazi GIB ekranlarinda dugme "Sorgula" degil "Listele",
+        // "Getir" olabiliyor. Once /sorgula/, sonra /listele|getir|sorgu/.
+        // Hicbiri bulunamazsa gorunen dugmeler loglanir (tani).
+        const bulunan = await page.evaluate(() => {
+          const norm = (x) => String(x || "").replace(/\s+/g, " ").trim();
+          const adaylar = [...document.querySelectorAll("button, a, input[type=submit], [role=button]")]
+            .filter((b) => b.getClientRects().length > 0 && !b.disabled);
+          const sec = (rx) => adaylar.find((b) => rx.test(norm(b.textContent || b.value || "")));
+          const btn = sec(/sorgula/i) || sec(/listele/i) || sec(/getir/i) || sec(/sorgu/i);
+          if (!btn) return { yok: true, dugmeler: adaylar.map((b) => norm(b.textContent || b.value || "").slice(0, 30)).filter(Boolean).slice(0, 30) };
           const r = btn.getBoundingClientRect();
-          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), etiket: norm(btn.textContent || btn.value || "").slice(0, 30) };
         });
-        if (rect && rect.x > 0 && rect.y > 0) {
-          await page.mouse.click(rect.x, rect.y);
-          console.log("[dvs-sorgula] Sorgula butonuna tiklandi");
+        if (bulunan && bulunan.x > 0 && bulunan.y > 0) {
+          await page.mouse.click(bulunan.x, bulunan.y);
+          console.log("[dvs-sorgula] Sorgula butonuna tiklandi:", bulunan.etiket);
+        } else {
+          console.log("[dvs-sorgula] SORGULA BUTONU BULUNAMADI. Dugmeler:", JSON.stringify((bulunan && bulunan.dugmeler) || []));
         }
         let spinCount = 0;
         while (spinCount < 40) {
@@ -12656,6 +12665,30 @@ const ISLER = {
           await doldur();
         }
         await sorgulaBas();
+        // 2.8.410 TANI: sonuc tablosunun gercek yapisi (satir yoksa neden?)
+        try {
+          const ekranOzeti = await page.evaluate(() => {
+            const norm = (x) => String(x || "").replace(/\s+/g, " ").trim();
+            const tablolar = [...document.querySelectorAll("table")].map((t) => ({
+              satir: t.querySelectorAll("tbody tr").length,
+              basliklar: [...t.querySelectorAll("thead th")].map((th) => norm(th.textContent).slice(0, 24)).slice(0, 8),
+              ilk: norm(t.innerText).slice(0, 160)
+            }));
+            const gridler = [...document.querySelectorAll(".MuiDataGrid-root,[role=grid]")].map((g) => ({
+              satir: g.querySelectorAll("[data-rowindex]").length,
+              metin: norm(g.innerText).slice(0, 160)
+            }));
+            return {
+              url: location.href,
+              tabloSayisi: tablolar.length,
+              tablolar: tablolar.slice(0, 4),
+              gridSayisi: gridler.length,
+              gridler: gridler.slice(0, 3),
+              govde: norm(document.body.innerText).slice(0, 700)
+            };
+          }).catch((e) => ({ hata: e.message }));
+          console.log("[dvs-sorgula-pos] EKRAN OZETI:", JSON.stringify(ekranOzeti).slice(0, 3000));
+        } catch (e) { }
         const bankaSatirlar = await tumSatirlariOku();
         console.log("[dvs-sorgula] banka toplam satir:", bankaSatirlar.length);
         const bankaTani = await gridTanisi();
@@ -34422,7 +34455,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.408";
+var SURUM = "2.8.410";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -35466,14 +35499,35 @@ document.getElementById('gir').addEventListener('click', async () => {
     return;
   }
   if (req.method === "GET" && req.url === "/dosyalar") {
+    // 2.8.409: ONEMLI — bu uc eskiden HER dosyanin SHA-256 ozetini
+    // hesapliyordu. Indirme klasorunde 30 binden fazla dosya birikince
+    // (7+ GB) tek iş parçacikli sunucu dakikalarca kilitleniyor; bu sirada
+    // /ping ve tum istekler zaman asimina ugruyordu (web "VPS baglantisi
+    // dogrulanamadi" deyip yerel yardimciya dusuyordu).
+    // Artik yalnizca ad/boyut/tarih donulur (sha256 istege bagli ve
+    // sinirlidir); liste en yeni 5000 dosyayla sinirlanir.
     try {
-      const dosyalar = fs.readdirSync(indirmeKlasoru).filter((f) => /\.(pdf|xlsx|xls|xml|html?)$/i.test(f)).map((f) => {
-        const st = fs.statSync(path.join(indirmeKlasoru, f));
-        const ozet = dosyaOzeti(path.join(indirmeKlasoru, f));
-        return { ad: f, boyut: ozet.boyut, tarih: st.mtimeMs, sha256: ozet.sha256 };
-      }).sort((a, b) => b.tarih - a.tarih);
+      const istekUrl = new URL(req.url, "http://x");
+      const sha = istekUrl.searchParams.get("sha") === "1";
+      const limit = Math.max(1, Math.min(20000, Number(istekUrl.searchParams.get("limit")) || 20000));
+      const adlar = fs.readdirSync(indirmeKlasoru).filter((f) => /\.(pdf|xlsx|xls|xml|html?)$/i.test(f));
+      const liste = [];
+      for (const f of adlar) {
+        try {
+          const st = fs.statSync(path.join(indirmeKlasoru, f));
+          if (!st.isFile() || st.size === 0) continue;
+          liste.push({ ad: f, boyut: st.size, tarih: st.mtimeMs });
+        } catch (e) { /* okunamayan dosya listeye girmez */ }
+      }
+      liste.sort((a, b) => b.tarih - a.tarih);
+      const kirpik = liste.slice(0, limit);
+      if (sha) {
+        for (const d of kirpik.slice(0, 200)) {
+          try { d.sha256 = dosyaOzeti(path.join(indirmeKlasoru, d.ad), { denemeLimiti: 1, beklemeMs: 0 }).sha256; } catch (e) { }
+        }
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, dosyalar }));
+      res.end(JSON.stringify({ ok: true, toplam: liste.length, dosyalar: kirpik }));
     } catch (e) {
       res.writeHead(500, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: e.message }));

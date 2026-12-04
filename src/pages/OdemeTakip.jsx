@@ -22,6 +22,7 @@ import { validateTamiPaymentLink } from '../utils/tamiPaymentLink'
 import {
   esmmTaslakOlustur,
   faturaAciklamasi,
+  faturaKesenGetir,
   kapsananAylar,
   odemeBilgiMesaji,
   odemeGonderimKaydet,
@@ -579,7 +580,8 @@ export default function OdemeTakip() {
     }
     if (faturaTaslak) {
       try {
-        await esmmTaslakOlustur({ client: row, clientId: row.id, tutar, aciklama })
+        const satici = await faturaKesenGetir().catch(() => null)
+        await esmmTaslakOlustur({ client: row, clientId: row.id, tutar, aciklama, satici })
         await odemeGonderimKaydet({
           clientId: row.id,
           channel: 'fatura',
@@ -588,7 +590,7 @@ export default function OdemeTakip() {
           year: defterYil,
           month: typeof kalem === 'number' ? kalem : null
         })
-        notlar.push('e-SMM fatura taslağı hazırlandı.')
+        notlar.push(satici?.unvan ? `e-SMM fatura taslağı hazırlandı (faturayı kesen: ${satici.unvan}).` : 'e-SMM fatura taslağı hazırlandı.')
       } catch (e) {
         notlar.push('Fatura taslağı hazırlanamadı: ' + (e?.message || e))
       }

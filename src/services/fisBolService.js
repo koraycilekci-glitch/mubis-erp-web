@@ -9,6 +9,7 @@
 // Yalnizca kullanicinin acik onayiyla cagrilmalidir.
 import { yardimciIsSunucu } from '../utils/gibOdemeHelper'
 import { lucaBilgileriGetir } from './efaturaService'
+import { vergiKimligi } from '../utils/mukellefKimlik'
 
 export async function fisBol({ client, yil, ay, secenekler, voucherNo, onDurum }) {
   const durum = (m, yuzde) => { try { onDurum?.(m, yuzde) } catch { /* yoksay */ } }
@@ -24,7 +25,7 @@ export async function fisBol({ client, yil, ay, secenekler, voucherNo, onDurum }
     lucaMember: luca.member,
     lucaUsername: luca.username,
     lucaPassword: luca.password,
-    vkn: client.vkn || client.tc || '',
+    vkn: vergiKimligi(client),
     shortName: client.shortName || client.name || '',
     fullName: client.name || client.company || '',
     yil: String(yil || new Date().getFullYear()),

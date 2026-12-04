@@ -69,11 +69,11 @@ function satirNormalize(client, t) {
   }
 }
 
-// Musterinin tebligat listesini dondurur: once Supabase, hata olursa localStorage.
-// Bulut bos ama yerelde kayit varsa (tablolar sonradan kurulduysa) yerel veri
-// buluta tasinir — boylece diger bilgisayarlar da ayni listeyi gorur.
-export async function etebligatlariGetir(clientId) {
-  const yerel = lsOku(clientId)
+// 2.8.392: Listeyi SUNUCUDAN (Supabase) okur. localStorage'a ARTIK DUSULMEZ:
+// tarayicida kalan eski kayitlar "yerelde okuma" gibi gorunup guncel olmayan
+// tebligatlari gosteriyordu. Sunucuda kayit yoksa bos liste doner; sayfa
+// ardindan GIB (VPS) sorgusunu kendisi baslatir.
+async function buluttanOku(clientId) {
   try {
     const { data, error } = await supabase
       .from('etebligatlar')
@@ -81,14 +81,16 @@ export async function etebligatlariGetir(clientId) {
       .eq('client_id', clientId)
       .order('teblig_tarihi', { ascending: false })
       .limit(300)
-    if (!error && data && data.length > 0) return data
-    if (!error && yerel.length > 0) {
-      // Tablo yeni kuruldu / onceki yazimlar basarisizdi: yerel veriyi buluta tasi
-      bulutaYaz(clientId, yerel)
-      return yerel
-    }
-  } catch { /* tablo yok / baglanti yok */ }
-  return yerel
+    if (error) return []
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+}
+
+// Musterinin tebligat listesini dondurur — YALNIZCA sunucudan (Supabase).
+export async function etebligatlariGetir(clientId) {
+  return buluttanOku(clientId)
 }
 
 // Yardimci programdan DVS e-Tebligat listesini sorgular ve kaydeder.
@@ -131,7 +133,9 @@ export async function etebligatlariSorgula(client, giris = null, { belgeleriIndi
   if (!res.ok) return res
 
   const yeni = (res.tebligatlar || []).map(t => satirNormalize(client, t))
-  const mevcut = lsOku(client.id)
+  // 2.8.392: birlestirme tabani SUNUCUDAN okunur (localStorage'daki eski
+  // kayitlar listeye geri sizmasin).
+  const mevcut = await buluttanOku(client.id)
   const indeks = new Map(mevcut.map((s, i) => [s.belge_no, i]))
   // 2.7.521: "yeni" tanimi — onceki sorgudan SONRA gelen tebligatlar.
   // Onceki sorgu zamani referans alinir; tarihi okunamayan veya referanstan
@@ -288,7 +292,7 @@ export async function sgkEtebligatlariSorgula(client, onDurum = null) {
   }
 
   // Yeni dosyalari Storage'a yukle ve satir olarak kaydet
-  const mevcut = lsOku(client.id)
+  const mevcut = await buluttanOku(client.id)
   const mevcutDosyalar = new Set(mevcut.map(s => s.dosya_adi).filter(Boolean))
   let eklenen = 0
   for (let i = 0; i < yeniDosyalar.length; i++) {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useClients } from '../hooks/useClients'
 import { clientDisplayName, sortClients } from '../utils/clientDisplay'
@@ -60,6 +60,7 @@ export default function Tebligatlar() {
   const [topluIndiriliyor, setTopluIndiriliyor] = useState(false)
   const [islem, setIslem] = useState({ belgeNo: null, tip: null }) // satir ici islem gostergesi
   const [seciliSet, setSeciliSet] = useState(new Set()) // toplu gonderim secimi (belge_no)
+  const kayitYuklendiRef = useRef(null)
   const [toplu, setToplu] = useState({ aktif: false, toplam: 0, bitti: 0 })
   const [mesaj, setMesaj] = useState(null) // {tip: 'ok'|'hata', metin}
   const [settings, setSettings] = useState(null)
@@ -177,6 +178,7 @@ export default function Tebligatlar() {
     if (!seciliId) { setSatirlar([]); return }
     setSeciliSet(new Set())
     let iptal = false
+    kayitYuklendiRef.current = null
     if (seciliId === 'hepsi') {
       // Tum musterilerin tebligatlarini birlestir, tarihe gore azalan sirala
       const istekler = musteriler.map(c =>
@@ -193,10 +195,15 @@ export default function Tebligatlar() {
         })
         setSatirlar(birlesik)
         setOkunduSetim(new Set())
+        kayitYuklendiRef.current = 'hepsi'
       })
       return () => { iptal = true }
     }
-    etebligatlariGetir(seciliId).then(s => { if (!iptal) setSatirlar(s || []) })
+    etebligatlariGetir(seciliId).then(s => {
+      if (iptal) return
+      setSatirlar(s || [])
+      kayitYuklendiRef.current = String(seciliId)
+    })
     // 2.8.5: bu kullaniciya ozel okundu isaretleri (kim okuduysa onda okundu)
     kullaniciOkunduSeti(seciliId).then(s => { if (!iptal) setOkunduSetim(s || new Set()) }).catch(() => {})
     return () => { iptal = true }
@@ -276,14 +283,14 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         setYukleniyor(false)
         return
       }
-      // Vergi: Dijital Vergi Dairesi (DVS) uzerinden — tam otomatik
+      // Vergi: Dijital Vergi Dairesi (DVS) uzerinden — tam otomatik (VPS)
       const res = await etebligatlariSorgula(seciliMusteri)
       if (!res.ok) {
         const nedenler = {
-          'dvs-sifre-eksik': 'Müşteri kaydında Dijital Vergi Dairesi kullanıcı adı/şifresi eksik.',
-          'kurulu-degil': 'Yardımcı program çalışmıyor. Bilgisayarınızdan mubis-gib-yardimci.exe ile başlatın.',
-          'erisim-engelli': 'Yardımcı programın eski bir sürümü çalışıyor. Güncelleyin.',
-          'servis-yanit-vermedi': 'Yardımcı program yanıt vermedi, tekrar deneyin.'
+          'dvs-sifre-eksik': 'Müşteri kartında Dijital Vergi Dairesi kullanıcı adı/şifresi kayıtlı değil (Kurum Erişimi → Portal Şifreleri).',
+          'kurulu-degil': 'İstanbul sunucusuna (VPS) ulaşılamadı. Birkaç dakika sonra tekrar deneyin.',
+          'erisim-engelli': 'Sunucudaki yardımcı sürümü uyumsuz. Sunucu yöneticisine bildirin.',
+          'servis-yanit-vermedi': 'Sunucu yanıt vermedi; sorgu arka planda çalışıyor olabilir. Biraz sonra tekrar deneyin.'
         }
         setMesaj({ tip: 'hata', metin: nedenler[res.reason] || 'Sorgu başarısız: ' + (res.reason || res.hata || 'bilinmeyen') })
       } else {
@@ -307,9 +314,9 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
             } else {
               const nedenler = {
                 'dvs-sifre-eksik': 'DVS şifresi eksik',
-                'kurulu-degil': 'Yardımcı program çalışmıyor',
-                'erisim-engelli': 'Yardımcı program eski sürüm (2.7.387 gerekli)',
-                'servis-yanit-vermedi': 'Yardımcı program yanıt vermedi'
+                'kurulu-degil': 'İstanbul sunucusuna (VPS) ulaşılamadı',
+                'erisim-engelli': 'Sunucudaki yardımcı sürümü uyumsuz',
+                'servis-yanit-vermedi': 'Sunucu yanıt vermedi'
               }
               setMesaj({ tip: 'ok', metin: `${res.toplam} tebligat listelendi. Otomatik indirme başarısız (${nedenler[resI.reason] || resI.reason || resI.hata || 'bilinmeyen'}); Görüntüle ile tek tek indirebilirsiniz.` })
             }
@@ -328,6 +335,20 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
     setYukleniyor(false)
   }, [seciliMusteri, kaynakSecim])
 
+  // 2.8.390 / 2.8.392: Müşteri seçilir seçilmez (müşteri kartından gelinmese de)
+  // kayıtlı liste boşsa GİB (VPS) sorgusu KENDİLİĞİNDEN bir kez başlatılır.
+  // Böylece ekran "yereldeki" eski kayıtlara mahkum kalmaz; veri sunucudan gelir.
+  const otomatikSorguRef = useRef('')
+  useEffect(() => {
+    if (!seciliMusteri || yukleniyor) return
+    if (String(kayitYuklendiRef.current) !== String(seciliMusteri.id)) return
+    if (satirlar.length > 0) return
+    const anahtar = `${seciliMusteri.id}:${kaynakSecim}`
+    if (otomatikSorguRef.current === anahtar) return
+    otomatikSorguRef.current = anahtar
+    sorgula()
+  }, [uyariMusteriId, seciliMusteri, kaynakSecim, yukleniyor, satirlar.length, sorgula])
+
   // "Vergi Dairesi Toplu Tebligat": listelenen tebligatlarin PDF'lerini ayni
   // DVS oturumunda tek tek indirir (belge basina ~10-20 sn; 30 belge siniri).
   const vergiTopluIndir = useCallback(async () => {
@@ -338,7 +359,7 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       return
     }
     if (!window.confirm(
-      `${indirilecek} tebligat belgesi indirilecek. Bu işlem belge başına ~10-20 sn sürer ve pencere boyunca bilgisayarınızı kapatmamanız gerekir. Devam edilsin mi?`
+      `${indirilecek} tebligat belgesi indirilecek. Bu işlem belge başına ~10-20 sn sürer; indirme sunucuda çalışır, bu sekmeyi kapatmayın. Devam edilsin mi?`
     )) return
     setTopluIndiriliyor(true)
     setMesaj({ tip: 'ok', metin: `Toplu tebligat indiriliyor (${indirilecek} belge)… Bu sekme açık kalmalı; kapanırsa inen belgeler buluta yüklenmez.` })
@@ -346,10 +367,10 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       const res = await etebligatlariTopluBelgeIndir(seciliMusteri)
       if (!res.ok) {
         const nedenler = {
-          'dvs-sifre-eksik': 'Müşteri kaydında Dijital Vergi Dairesi kullanıcı adı/şifresi eksik.',
-          'kurulu-degil': 'Yardımcı program çalışmıyor.',
-          'erisim-engelli': 'Yardımcı programın eski bir sürümü çalışıyor. Güncelleyin (2.7.386+).',
-          'servis-yanit-vermedi': 'Yardımcı program yanıt vermedi, tekrar deneyin.'
+          'dvs-sifre-eksik': 'Müşteri kartında Dijital Vergi Dairesi kullanıcı adı/şifresi eksik (Kurum Erişimi → Portal Şifreleri).',
+          'kurulu-degil': 'İstanbul sunucusuna (VPS) ulaşılamadı. Birkaç dakika sonra tekrar deneyin.',
+          'erisim-engelli': 'Sunucudaki yardımcı sürümü uyumsuz. Sunucu yöneticisine bildirin.',
+          'servis-yanit-vermedi': 'Sunucu yanıt vermedi; indirme arka planda sürüyor olabilir. Biraz sonra tekrar deneyin.'
         }
         setMesaj({ tip: 'hata', metin: nedenler[res.reason] || 'Toplu indirme başarısız: ' + (res.reason || res.hata || 'bilinmeyen') })
       } else {

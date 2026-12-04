@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { clientDisplayName } from '../utils/clientDisplay'
 import { useClients } from '../hooks/useClients'
-import { krediKartiHasilatGetir } from '../services/dvsSorguService'
+import { krediKartiHasilatGetir, dvsSorgula } from '../services/dvsSorguService'
 import { CreditCard, Wallet, ChevronDown, ChevronUp, Loader2, RefreshCw, Users } from 'lucide-react'
 
 const AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
@@ -42,6 +42,9 @@ export default function KrediKartiHasilat() {
   const [yukleniyor, setYukleniyor] = useState(false)
   const [hata, setHata] = useState('')
   const [acik, setAcik] = useState(() => new Set()) // detayı açık müşteri id'leri
+  // GİB'den POS sorgulama (sunucu/VPS üzerinden)
+  const [sorguluyor, setSorguluyor] = useState(false)
+  const [sorguDurum, setSorguDurum] = useState('')
 
   const siraliMusteriler = useMemo(
     () => [...(clients || [])].sort((a, b) => musteriAdi(a).localeCompare(musteriAdi(b), 'tr')),
@@ -108,6 +111,35 @@ export default function KrediKartiHasilat() {
       if (yeni.has(id)) yeni.delete(id); else yeni.add(id)
       return yeni
     })
+  }
+
+  // GİB Dijital Vergi Dairesi'nden POS sorgusu — sunucu (VPS) yardımcısı
+  // üzerinden çalışır. Sonuç kredi_karti_hasilat tablosuna yazılır.
+  const posSorgula = async () => {
+    if (sorguluyor) return
+    const hedefler = hedefMusteriler
+    if (!hedefler.length) { setHata('Sorgulanacak müşteri seçin.'); return }
+    setSorguluyor(true)
+    setHata('')
+    const hatalar = []
+    let basarili = 0
+    try {
+      for (let i = 0; i < hedefler.length; i++) {
+        const c = hedefler[i]
+        setSorguDurum(`(${i + 1}/${hedefler.length}) ${musteriAdi(c)} — GİB'de sorgulanıyor…`)
+        try {
+          await dvsSorgula({ clientId: c.id, yil: Number(yil), ay: Number(ay), tur: 'pos' })
+          basarili++
+        } catch (e) {
+          hatalar.push(`${musteriAdi(c)}: ${e?.message || 'sorgu başarısız'}`)
+        }
+      }
+      setSorguDurum(`${basarili}/${hedefler.length} müşteri sorgulandı.` + (hatalar.length ? ` ${hatalar.length} hata.` : ''))
+      await yukle()
+    } finally {
+      setSorguluyor(false)
+      if (hatalar.length) setHata('Sorgulanamayanlar: ' + hatalar.slice(0, 4).join(' | ') + (hatalar.length > 4 ? ` (+${hatalar.length - 4})` : ''))
+    }
   }
 
   return (
@@ -177,11 +209,26 @@ export default function KrediKartiHasilat() {
               {yukleniyor ? 'Yükleniyor…' : 'Getir'}
             </button>
           </div>
+          <div>
+            <label className="block text-[11px] uppercase tracking-wide text-gray-500 mb-1.5">GİB Sorgusu</label>
+            <button
+              onClick={posSorgula}
+              disabled={sorguluyor || yukleniyor || (kapsam === 'tek' && !seciliId)}
+              title="Seçili kapsam ve dönem için GİB Dijital Vergi Dairesi'nden POS hasılatını sorgular (sunucu üzerinden)"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 text-white font-bold text-sm disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {sorguluyor ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+              {sorguluyor ? 'Sorgulanıyor…' : 'POS Sorgula'}
+            </button>
+          </div>
         </div>
       </div>
 
       {hata && (
         <div className="mb-5 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/40 text-red-300 text-sm">{hata}</div>
+      )}
+      {sorguDurum && (
+        <div className="mb-5 px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-sm">{sorguDurum}</div>
       )}
 
       {/* Özet kutuları */}

@@ -1,8 +1,10 @@
 import { supabase } from '../lib/supabase'
 import { getSettings, setAppSetting } from './settingsService'
+import { getMyOfficeId } from './officeService'
 import { sendEmail, sendShareDocumentsViaWhatsApp, getWhatsAppChannel } from './whatsappService'
 import { odemeGonderimAdresleri } from '../utils/odemeGonderimKuyrugu'
 import { ODEME_IMZA, bugunEtiketi, esmmTaslakPayload, faturaAciklamasi, kapsananAylar, odemeBilgiMesaji } from '../utils/odemeBildirimMetni'
+import { adresSadele, ilceTahmini, sahisMi, vergiKimligi } from '../utils/mukellefKimlik'
 
 // Ödeme kaydı sonrası otomatik bilgilendirme (WhatsApp / Mail) ve e-SMM
 // fatura taslağı hazırlama işlemleri.
@@ -16,9 +18,47 @@ export { ODEME_IMZA, bugunEtiketi, faturaAciklamasi, kapsananAylar, odemeBilgiMe
 
 export const ODEME_LOG_TURLERI = ['odeme_bildirimi', 'borc_bildirimi', 'esmm_taslak']
 
+/**
+ * Faturayı kesen serbest meslek erbabının (SMM) bilgileri.
+ * Ofis adıyla eşleşen mükellef kaydından (ör. "AZİZ KORAY ÇİLEKCİ") alınır;
+ * yoksa ofis kaydındaki ad/adres kullanılır.
+ */
+export async function faturaKesenGetir() {
+  let ofis = null
+  let kesen = null
+  try {
+    const ofisId = await getMyOfficeId()
+    const { data } = await supabase.from('offices').select('*').eq('id', ofisId).maybeSingle()
+    ofis = data || null
+    const { data: adaylar } = await supabase.from('clients').select('*').eq('office_id', ofisId)
+    const hedef = adresSadele(ofis?.name)
+    if (hedef) {
+      kesen = (adaylar || []).find((c) => adresSadele(c.name) === hedef) || null
+      if (!kesen) {
+        // Ünvan birebir yazılmamış olabilir: ofis sahibinin kendi kaydı.
+        kesen = (adaylar || []).find((c) => String(c.name || '').toLocaleUpperCase('tr').includes(hedef.slice(0, 10))) || null
+      }
+    }
+  } catch { /* ofis/mükellef okunamazsa ofis kaydıyla devam */ }
+  const adres = String(kesen?.address || ofis?.address || '').trim()
+  const il = String(kesen?.city || 'İSTANBUL').trim()
+  return {
+    unvan: String(kesen?.name || ofis?.name || '').trim(),
+    kimlik: vergiKimligi(kesen || {}),
+    sahis: sahisMi(kesen || {}),
+    vergiDairesi: String(kesen?.tax_office || '').trim(),
+    adres,
+    il,
+    ilce: ilceTahmini(il, adres, kesen?.district || ''),
+    telefon: String(ofis?.phone || '').trim(),
+    email: String(ofis?.email || '').trim(),
+    ofis: String(ofis?.code || '').trim()
+  }
+}
+
 /** e-SMM taslağını (e-Fatura kesim ekranındaki taslak biçimiyle) kaydeder. */
-export async function esmmTaslakOlustur({ client, clientId, tutar, aciklama, tarih = new Date() }) {
-  const { key, payload, toplamlar } = esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih })
+export async function esmmTaslakOlustur({ client, clientId, tutar, aciklama, tarih = new Date(), satici = null }) {
+  const { key, payload, toplamlar } = esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih, satici })
   await setAppSetting(key, JSON.stringify(payload))
   return { key, payload, toplamlar }
 }

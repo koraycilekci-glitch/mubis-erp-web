@@ -10,7 +10,7 @@ import {
   Zap, Star, CircleDot, Timer, CalendarDays, BookOpen, Receipt,
   ShieldCheck, FileSearch, Briefcase, Settings, Activity, Send,
   Megaphone, DollarSign, Menu as MenuIcon, ChevronLeft, LayoutDashboard,
-  Calculator, MessageSquareText, Inbox
+  Calculator, MessageSquareText, Inbox, Wallet
 } from 'lucide-react'
 import { getMonthName, getFormattedBeyanDeadline, getBeyanDeadline, getFormattedSgkOdemeGunu, getSgkOdemeGunu, formatDateTR } from '../utils/dateUtils'
 import { yardimciIsYerel } from '../utils/gibOdemeHelper'
@@ -1092,7 +1092,7 @@ export default function AdminDashboard() {
                 { to: '/admin/e-invoice', icon: Receipt, label: 'e-Fatura', color: 'from-indigo-500 to-indigo-600' },
                 { to: '/admin/documents', icon: FolderOpen, label: 'Evrak Merkezi', color: 'from-pink-500 to-pink-600' },
                 { to: '/admin/tax-calendar', icon: Calendar, label: 'Vergi Takvimi', color: 'from-red-500 to-red-600' },
-                { to: '/admin/tax-center', icon: Landmark, label: 'Vergi Merkezi', color: 'from-amber-500 to-amber-600' },
+                { to: '/admin/odeme-takip', icon: Wallet, label: 'Ödeme Takip', color: 'from-green-500 to-green-600' },
                 { to: '/admin/institutions', icon: Building2, label: 'Kurumlar', color: 'from-slate-500 to-slate-600' },
                 { to: '/admin/notifications', icon: Bell, label: 'Bildirimler', color: 'from-rose-500 to-rose-600' },
               ].map((item, i) => (

@@ -17,15 +17,17 @@ export const TUR_ETIKET = {
   'okc': 'ÖKC Hasılatı'
 }
 
-// ---------- SORGULA (yerel MUBiS yardımcı program üzerinden) ----------
+// ---------- SORGULA (İstanbul sunucusu / VPS yardımcısı üzerinden) ----------
 export async function dvsSorgula({ clientId, yil, ay, tur }) {
   const giris = await musteriGirisBilgileriGetir(clientId)
   if (!giris?.dvs_username || !giris?.dvs_password) {
     throw new Error('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil')
   }
   // 2.8.8: Sorgu once ISTANBUL sunucusundan (VPS) calisir — ofis bilgisayari
-  // kapaliyken de POS/KDV dokum sorgulanabilir; sunucuya ulasilamazsa yerel
-  // yardimciya duser (yardimciIsSunucu hata firlatmaz, ok:false doner).
+  // kapaliyken de POS/KDV dokum sorgulanabilir.
+  // 2.8.409: YEREL YARDIMCIYA DUSME YOK. VPS'e ulasilamazsa sorgu bu
+  // bilgisayarda calistirilmaz (ofis kapaliyken yanlis makinede oturum
+  // acilmasin, sonuc yanlis yere yazilmasin). Kullaniciya net hata verilir.
   const res = await yardimciIsSunucu('dvs-sorgula', {
     clientId,
     kullaniciKodu: giris.dvs_username,
@@ -33,9 +35,12 @@ export async function dvsSorgula({ clientId, yil, ay, tur }) {
     yil,
     ay,
     tur
-  }, 10 * 60 * 1000)
+  }, 10 * 60 * 1000, undefined, {
+    yerelYedek: false,
+    yerelYedekKapaliMesaj: 'Sunucu (VPS) bağlantısı doğrulanamadı; POS/KDV döküm sorgusu bu bilgisayarda çalıştırılmadı. Birkaç dakika sonra tekrar deneyin.'
+  })
   if (!res.ok) {
-    if (res.reason === 'kurulu-degil') throw new Error('MUBiS yardımcı programı bu bilgisayarda çalışmıyor. Lütfen başlatın.')
+    if (res.reason === 'kurulu-degil') throw new Error('Sunucu (VPS) yardımcısına ulaşılamadı; sorgu bu bilgisayarda çalıştırılmadı. Sunucu bağlantısını kontrol edin.')
     if (res.reason === 'servis-yanit-vermedi') throw new Error('Sunucu yanıt vermedi; sorgu arka planda çalışıyor olabilir. Biraz sonra yenileyin.')
     if (res.reason === 'servis-hatasi') throw new Error(res.error || 'Sunucu hatası')
     throw new Error(res.error || res.reason || res.not || 'Sorgu başarısız')

@@ -264,6 +264,7 @@ function AppContent() {
         {/* Guncelleme uyarisi: giris yapmis admin VE musteri sayfalarinda gorunur;
             giris yapilmamis herkese acik ana sayfada cikmaz */}
         {user && <YardimciSurumUyari />}
+        <HataSiniri key={location.pathname}>
         <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><div className="w-10 h-10 border-4 border-yellow-400 border-t-transparent rounded-full animate-spin" /></div>}>
         <Routes>
           <Route path="/musteri/kira-stopaj" element={<ClientKiraStopaj />} />
@@ -348,6 +349,7 @@ function AppContent() {
           <Route path="/portal/tax-center" element={<TaxCenter />} />
         </Routes>
         </Suspense>
+        </HataSiniri>
         </main>
       </div>
       <MobileNav />
@@ -363,7 +365,7 @@ function App() {
     <Router>
       <Analytics />
       <OturumRotaGeriYukle />
-      <AppContent />
+      <HataSiniri><AppContent /></HataSiniri>
     </Router>
   )
 }

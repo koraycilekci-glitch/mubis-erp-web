@@ -217,7 +217,8 @@ export async function sendEmail({
   month,
   documentType,
   settings = null,
-  emailStyle = null
+  emailStyle = null,
+  fallbackOnHelperFailure = true
 }) {
   // Ayarlar parametre gelmediyse veya eksikse ayarlardan yukle
   let smtpSettings = settings
@@ -249,7 +250,7 @@ export async function sendEmail({
       mesaj: message,
       html: emailStyle === 'announcement' ? createAnnouncementEmailHtml({ subject, message }) : undefined,
       documents: documents || (documentUrl ? [{ url: documentUrl, name: 'belge.pdf' }] : [])
-    }, 120000)
+    }, 120000, fallbackOnHelperFailure ? {} : { yerelYedek: false })
     if (res?.ok) {
       await logSend({
         clientId,
@@ -265,6 +266,7 @@ export async function sendEmail({
     }
     throw new Error(res?.error || res?.reason || 'Yardimci program mail gonderemedi')
   } catch (yardimciHatasi) {
+    if (!fallbackOnHelperFailure) throw new Error(`E-posta gönderimi doğrulanamadı; tekrar göndermeden önce kontrol edin: ${yardimciHatasi.message}`)
     console.warn('[send-email] yardimci yolu basarisiz, /api/send-email denenir:', yardimciHatasi.message)
   }
 
@@ -369,7 +371,7 @@ async function logSend({
  * Yardimci yoksa eski davranis: tarayicida hazir mesaj acilir, gonderi kullanici basar.
  * Otomatik PDF eklenemez; sadece metin ve link gonderilir.
  */
-export async function openWhatsAppWeb({ phone, message, kaynak = null }) {
+export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackOnHelperFailure = true }) {
   const to = normalizePhone(phone)
   if (!to) throw new Error('Gecerli telefon numarasi bulunamadi')
   const mesaj = message || ''
@@ -396,12 +398,20 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null }) {
   let yardimciSonuc = null
   try {
     const gonder = hedefKaynak === 'vps'
-      ? (p) => yardimciIsSunucu('whatsapp-web-gonder', p, 3 * 60 * 1000)
-      : (p) => gibYardimciIs('whatsapp-web-gonder', p, 3 * 60 * 1000)
+      ? (p) => yardimciIsSunucu('whatsapp-web-gonder', p, 3 * 60 * 1000, undefined, fallbackOnHelperFailure ? {} : { yerelYedek: false })
+      : (p) => gibYardimciIs('whatsapp-web-gonder', p, 3 * 60 * 1000, fallbackOnHelperFailure ? {} : { yerelYedek: false })
     const res = await gonder({ telefon: to, mesaj })
     yardimciSonuc = res
     if (res?.ok) {
-      return { ok: true, channel: 'whatsapp_web', otomatik: true, kaynak: hedefKaynak }
+      // 2.8.394: teslim durumu (gonderildi/iletildi/okundu) arayuze tasinir.
+      return {
+        ok: true,
+        channel: 'whatsapp_web',
+        otomatik: true,
+        kaynak: hedefKaynak,
+        teslimDurumu: res.teslimDurumu || 'gonderildi',
+        teslimIkonlari: res.teslimIkonlari || ''
+      }
     }
     // QR girisi gerekli: yardimci Chrome penceresi acik; fallback YAPILMAZ
     // (wa.me sekmesi acmak kullaniciyi iki pencereyle basbasa birakir)
@@ -530,18 +540,18 @@ export async function logWhatsAppWebSend({
  * - api: WhatsApp Business API uzerinden text mesaji olarak gonderir.
  * - web: web.whatsapp.com uzerinden hazir mesaj acar.
  */
-export async function sendShareDocumentsViaWhatsApp({ phone, message, settings = null }) {
+export async function sendShareDocumentsViaWhatsApp({ phone, message, settings = null, fallbackOnHelperFailure = true }) {
   const channel = getWhatsAppChannel(settings)
 
   if (channel === 'web') {
-    return openWhatsAppWeb({ phone, message })
+    return openWhatsAppWeb({ phone, message, fallbackOnHelperFailure })
   }
 
   const to = normalizePhone(phone)
   if (!to) throw new Error('Gecerli telefon numarasi bulunamadi')
 
   if (channel === 'masaustu') {
-    const result = await gibYardimciIs('whatsapp-desktop-gonder', { telefon: to, mesaj: message })
+    const result = await gibYardimciIs('whatsapp-desktop-gonder', { telefon: to, mesaj: message }, 10 * 60 * 1000, fallbackOnHelperFailure ? {} : { yerelYedek: false })
     if (result?.ok !== true || result?.gonderildi !== true) {
       throw new Error(result?.not || result?.reason || 'WhatsApp masaüstü gönderimi doğrulanamadı')
     }

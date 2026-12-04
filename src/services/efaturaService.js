@@ -14,6 +14,7 @@ import { driveDokumIstegi } from './googleDriveService'
 import { uttsSatirlariniOku, uttsOtomatikSatirlariniOku } from '../utils/uttsExcel'
 import { gumrukSatirlariniOku, afaDokumSatirlariniOku, zRaporuSatirlariniOku } from '../utils/gumrukExcel'
 import { fisDetaylariniDogrula } from '../utils/fisDetay'
+import { vergiKimligi } from '../utils/mukellefKimlik'
 
 // KDV2 otomatik aktifleşme: yuklenen/sorgulanan kayitlar icinde TEVKIFAT
 // fatura turunde ALINAN (gelen) fatura varsa, o faturanin ayi icin musterinin
@@ -608,7 +609,7 @@ export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yo
       lucaMember: luca.member,
       lucaUsername: luca.username,
       lucaPassword: luca.password,
-      vkn: client.vkn || client.tc || '',
+      vkn: vergiKimligi(client),
       // Luca'da musteri secimi musteri kaydindaki KISA AD ile yapilir
       shortName: client.shortName || client.name || '',
       // Edefter klasoru icin musterinin TAM ADI (unvan): diskteki klasor adi
@@ -1044,14 +1045,14 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
           // XML'de eslesmese bile kullanici secimi ESAS alinir (Luca satis
           // sorgusunda musteri saticidir; aksi halde tum satirlar 'gelen'
           // yazilip Kesilen listesi bos kaliyordu).
-          meta = faturaMetadatasiXml(await blob.text(), client.vkn || client.tc || '', yon)
+          meta = faturaMetadatasiXml(await blob.text(), vergiKimligi(client), yon)
         } catch (e) {
           console.warn('XML okunamadi:', ad, e)
         }
       } else if (ext === 'pdf' && !xmlSatir?.xml_url && !kayitliXml) {
         try {
           // 2.7.395: XML olmayan PDF'lerden de fatura no/unvan/tarih cikar
-          meta = await faturaMetadatasiPdf(blob, client.vkn || client.tc || '', yon)
+          meta = await faturaMetadatasiPdf(blob, vergiKimligi(client), yon)
         } catch (e) {
           console.warn('PDF meta okunamadi:', ad, e)
         }
@@ -1067,7 +1068,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
       // biliniyorsa yon yalnizca bundan belirlenir; klasor adi ("satis") veya
       // sorgu yonu yanlissa fatura ters sekmeye (Kesilen <-> Alinan) dusuyor
       // ve "Karsi Taraf" olarak yanlis taraf yaziliyordu.
-      const mvEsas = String(client.vkn || client.tc || '').replace(/\s/g, '')
+      const mvEsas = String(vergiKimligi(client)).replace(/\s/g, '')
       const sVkn = String(meta?.saticiVkn || '').replace(/\s/g, '')
       const aVkn = String(meta?.aliciVkn || '').replace(/\s/g, '')
       let faturaYon = xmlSatir?.yon || yonTespitEt(ad, meta?.yon, yon)
@@ -1104,7 +1105,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
       // (satis) faturalarda karsi taraf olarak SATICI — yani musterinin kendi
       // unvani — yaziliyordu. Artik iki taraf da meta'dan alinip yon ile
       // eslestiriliyor: giden -> ALICI, gelen -> SATICI.
-      const mv = String(client.vkn || client.tc || '').replace(/\s/g, '')
+      const mv = String(vergiKimligi(client)).replace(/\s/g, '')
       // 2.8.52: unvan karsilastirmasi noktalama/bicim farklarina dayanikli
       // (örn. "ELEKTRO-AK LTD. ŞTİ." ile "ELEKTRO AK" ayni kisi sayilir).
       const sadeles = (s) => String(s || '')
@@ -1502,7 +1503,7 @@ export async function klasordekiFaturalariAktar({ client, yil, onDurum }) {
 
       let meta = null
       if (ext === 'xml') {
-        try { meta = faturaMetadatasiXml(await blob.text(), client.vkn || client.tc || '') } catch { /* meta yoksa uuid ile devam */ }
+        try { meta = faturaMetadatasiXml(await blob.text(), vergiKimligi(client)) } catch { /* meta yoksa uuid ile devam */ }
       }
       const uuid = meta?.uuid || temelUuid
       const yon = yonTespitEt(ad, meta?.yon, null)
@@ -1935,7 +1936,7 @@ export async function manuelFaturaYukle({ client, yil, dosyalar = [], onDurum })
 
       let meta = null
       if (ext === 'xml') {
-        try { meta = faturaMetadatasiXml(await dosya.text(), client.vkn || client.tc || '') } catch { /* meta yoksa uuid ile devam */ }
+        try { meta = faturaMetadatasiXml(await dosya.text(), vergiKimligi(client)) } catch { /* meta yoksa uuid ile devam */ }
       }
       // UTTS Excel: once storage'a yukle, sonra EXCEL'IN HER SATIRINI ayri
       // fis/fatura kaydi olarak yaz (tarih, fatura no, VKN/TCKN, matrah, KDV,
@@ -2056,7 +2057,7 @@ export async function manuelFaturaYukle({ client, yil, dosyalar = [], onDurum })
       let yon = yonTespitEt(dosya.name, meta?.yon, null)
       let tur = meta?.tur || (temel.toLowerCase().includes('earsiv') ? 'earsiv' : 'efatura')
       if (esmm) {
-        const duzBenim = !!esmm.duzenleyenNo && String(esmm.duzenleyenNo) === String(client.vkn || client.tc || '')
+        const duzBenim = !!esmm.duzenleyenNo && String(esmm.duzenleyenNo) === String(vergiKimligi(client))
         yon = duzBenim ? 'giden' : 'gelen'
         tur = 'esmm'
       }
@@ -2199,7 +2200,7 @@ export async function karsiTarafOnar(clientId, adaylar = null) {
     const { data: c } = await supabase
       .from('clients').select('id,name,company,vkn,tc').eq('id', cid).single()
     if (!c) return 0
-    const mv = String(c.vkn || c.tc || '').replace(/\s/g, '')
+    const mv = String(vergiKimligi(c)).replace(/\s/g, '')
     const ad = String(c.name || c.company || '').trim().toLocaleUpperCase('tr')
     let liste = adaylar
     if (!Array.isArray(liste)) {

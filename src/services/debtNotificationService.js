@@ -123,7 +123,7 @@ async function createClientPaymentLink(client, ozet) {
 
 // Sirali (etkilesimli) WhatsApp gonderimi icin musteri verisini hazirlar
 // Borcu yoksa / ucret kaydi yoksa null doner
-export async function buildDebtPayload(clientId, { settings = null, bankInfo = null } = {}) {
+export async function buildDebtPayload(clientId, { settings = null, bankInfo = null, paymentLink = true } = {}) {
   try {
     const { data: client, error } = await supabase
       .from('clients')
@@ -149,7 +149,7 @@ export async function buildDebtPayload(clientId, { settings = null, bankInfo = n
       effBank = effHesaplar?.[0] || null
     }
 
-    const linkUrl = await createClientPaymentLink(client, ozet)
+    const linkUrl = paymentLink ? await createClientPaymentLink(client, ozet) : ''
     const message = buildDebtText(client, ozet, fee, effBank, linkUrl, effHesaplar)
 
     const waNumbers = []

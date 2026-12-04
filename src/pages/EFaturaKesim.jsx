@@ -7,6 +7,7 @@ import { getAppSetting, setAppSetting, listAppSettings, deleteAppSetting } from 
 import { gibYardimciIs, musteriGirisBilgileriGetir, gibYardimciDevamEt, gibYardimciIptal, gibYardimciGonderimDurumu } from '../utils/gibOdemeHelper'
 import { supabase } from '../lib/supabase'
 import { IL_LISTESI, ilIlceleri } from '../data/ilIlce'
+import { faturaKesenGetir } from '../services/odemeBildirimService'
 
 // E-Fatura / E-Arşiv / E-SMM fatura kesim formu.
 // Admin modunda (clientId verilmezse) musteri secici gosterilir.
@@ -168,6 +169,8 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   const [mesaj, setMesaj] = useState(null)
   const [taslaklar, setTaslaklar] = useState([])
   const [taslaklarAcik, setTaslaklarAcik] = useState(false)
+  // Faturayı kesen (SMM) bilgileri — e-SMM taslağında gösterilir ve kayda eklenir.
+  const [faturaKesen, setFaturaKesen] = useState(null)
   const [kaydediliyor, setKaydediliyor] = useState(false)
   const [gibGonderim, setGibGonderim] = useState(null)
   // 2.8.16: yardimcidan canli gonderim asamasi — bant "dolduruluyor" /
@@ -269,6 +272,13 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   }
 
   useEffect(() => { taslaklariYukle() }, [taslakOnek])
+
+  // Faturayı kesen (SMM) bilgilerini bir kez yükle.
+  useEffect(() => {
+    let canli = true
+    faturaKesenGetir().then((v) => { if (canli) setFaturaKesen(v) }).catch(() => {})
+    return () => { canli = false }
+  }, [])
 
   // ---- Hesaplamalar ----
   const satirHesap = (k) => {
@@ -786,7 +796,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         tur, durum, olusturma: eski?.olusturma || new Date().toISOString(),
         ...(duzeltmeKey ? { guncelleme: new Date().toISOString() } : {}),
         client_id: efektifClientId,
-        fatura: { ...form, kalemler: form.kalemler.map(k => tur === 'esmm'
+        fatura: { ...form, ...(faturaKesen ? { satici: faturaKesen } : {}), kalemler: form.kalemler.map(k => tur === 'esmm'
           ? { ...k, ...esmmSatirHesap(k) }
           : (() => { const h = satirHesap(k); return { ...k, matrah: h.matrah, kdvTutar: h.kdv } })()) },
         toplamlar: tur === 'esmm' ? esmmToplamlar : toplamlar
@@ -1039,6 +1049,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       aliciIlce: t.fatura.aliciIlce || t.fatura.ilce || ''
     })
     setMesaj({ tip: 'ok', metin: `Taslak yüklendi (${new Date(t.olusturma || '').toLocaleString('tr-TR')}) — düzeltme modu: Kaydet aynı taslağın üzerine yazar.` })
+    if (t.fatura?.satici) setFaturaKesen(t.fatura.satici)
     setDuzeltmeKey(t.key)
   }
 
@@ -1227,6 +1238,27 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
           </div>
         </div>
 
+        {/* ============ FATURAYI KESEN (e-SMM) ============ */}
+        {tur === 'esmm' && (
+          <div>
+            <p className="text-blue-300 text-xs font-semibold uppercase tracking-wide mb-3">Faturayı Kesen (Serbest Meslek Erbabı)</p>
+            <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 px-4 py-3 text-sm">
+              {faturaKesen?.unvan ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1">
+                  <div><span className="text-gray-400 text-xs">Ünvan</span><p className="text-white font-medium">{faturaKesen.unvan}</p></div>
+                  <div><span className="text-gray-400 text-xs">VKN / TCKN</span><p className="text-white">{faturaKesen.kimlik || '-'}</p></div>
+                  <div><span className="text-gray-400 text-xs">Vergi Dairesi</span><p className="text-white">{faturaKesen.vergiDairesi || '-'}</p></div>
+                  <div><span className="text-gray-400 text-xs">Telefon / E-posta</span><p className="text-white">{[faturaKesen.telefon, faturaKesen.email].filter(Boolean).join(' · ') || '-'}</p></div>
+                  <div className="md:col-span-2"><span className="text-gray-400 text-xs">Adres</span><p className="text-white">{faturaKesen.adres || '-'}{faturaKesen.ilce ? ` · ${faturaKesen.ilce}` : ''}{faturaKesen.il ? ` / ${faturaKesen.il}` : ''}</p></div>
+                </div>
+              ) : (
+                <p className="text-yellow-300 text-xs">Faturayı kesen bilgisi yüklenemedi. Ofis/mükellef kaydını kontrol edin.</p>
+              )}
+              <p className="text-teal-300/70 text-[11px] mt-2">GİB e-SMM formunda bu bilgiler e-imza oturumundan gelir; taslakta görünmesi için kaydedilir.</p>
+            </div>
+          </div>
+        )}
+
         {/* ============ ALICI ============ */}
         <div>
           <p className="text-blue-300 text-xs font-semibold uppercase tracking-wide mb-3 flex items-center gap-2">
@@ -1297,17 +1329,14 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
             </div>
             <div>
               <label className="text-gray-400 text-xs mb-1 block">İl</label>
-              <select value={form.aliciIl} onChange={e => { set('aliciIl', e.target.value); set('aliciIlce', '') }} className={cls}>
+              <select value={form.aliciIl} onChange={e => set('aliciIl', e.target.value)} className={cls}>
                 <option value="">Seçiniz</option>
                 {IL_LISTESI.map(i => <option key={i} value={i}>{i}</option>)}
               </select>
             </div>
             <div>
               <label className="text-gray-400 text-xs mb-1 block">İlçe</label>
-              <select value={form.aliciIlce} onChange={e => set('aliciIlce', e.target.value)} disabled={!form.aliciIl} className={`${cls} disabled:opacity-50`}>
-                <option value="">Seçiniz</option>
-                {ilIlceleri(form.aliciIl).map(c => <option key={c} value={c}>{c}</option>)}
-              </select>
+              <input value={form.aliciIlce} onChange={e => set('aliciIlce', e.target.value)} placeholder="İlçe adını yazın" className={cls} />
             </div>
             <div className="col-span-2">
               <label className="text-gray-400 text-xs mb-1 block">Adres (Bulvar/Cadde/Sokak) *</label>
@@ -1691,6 +1720,9 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
                       <span className="text-yellow-400 ml-2">· {fmt(t.tur === 'esmm' ? (t.toplamlar?.netTahsilat || 0) : (t.toplamlar?.genel || 0))} {t.fatura?.paraBirimi || 'TL'}</span>
                       {t.durum === 'gib_bekliyor' && <span className="ml-2 px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400 text-xs">GİB kuyrukta</span>}
                       {t.durum === 'gib_dolduruldu' && <span className="ml-2 px-2 py-0.5 rounded-full bg-teal-400/20 text-teal-300 text-xs">GİB'de dolduruldu</span>}
+                      {t.tur === 'esmm' && t.fatura?.satici?.unvan && (
+                        <span className="block text-[11px] text-teal-300/80 mt-0.5">Faturayı kesen: {t.fatura.satici.unvan}{t.fatura.satici.kimlik ? ` · ${t.fatura.satici.kimlik}` : ''}</span>
+                      )}
                     </div>
                     <div className="flex gap-2">
                       {(t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm') && (

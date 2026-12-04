@@ -1,4 +1,5 @@
 // Ödeme bilgilendirme metinleri — saf fonksiyonlar (yan etkisiz, test edilebilir).
+import { adSoyadAyir, ilceTahmini, sahisMi, vergiKimligi } from './mukellefKimlik'
 
 export const ODEME_IMZA = 'SMMM Aziz Koray Çilekci'
 
@@ -96,20 +97,15 @@ export function esmmKalemHesap(k = {}) {
   return { brut, gvStopaj, netUcret, kdv, tevkifat, tahsilEdilenKdv, netTahsilat: netUcret + tahsilEdilenKdv }
 }
 
-// Müşteri kaydından alıcı bilgileri (kurum/şahıs ayrımı VKN uzunluğuna göre).
+// Müşteri kaydından alıcı bilgileri.
+// Şahıs işletmeleri TCKN ile, şirketler VKN ile alıcı olur; ilçe adresten
+// otomatik çıkarılır (boş kalırsa e-SMM formu eksik kalıyordu).
 export function aliciBilgileri(client = {}) {
-  const vkn = String(client.vkn || client.tax_no || '').trim()
-  const tc = String(client.tc || client.tc_no || '').trim()
-  const kimlik = vkn || tc
+  const sahis = sahisMi(client)
+  const kimlik = vergiKimligi(client)
   const unvan = String(client.company || client.name || '').trim()
-  const sahis = kimlik.length === 11 || (!!tc && !vkn)
-  let ad = ''
-  let soyad = ''
-  if (sahis) {
-    const parcalar = unvan.split(/\s+/).filter(Boolean)
-    soyad = parcalar.length > 1 ? parcalar.pop() : ''
-    ad = parcalar.join(' ')
-  }
+  const { ad, soyad } = sahis ? adSoyadAyir(unvan) : { ad: '', soyad: '' }
+  const il = String(client.city || client.il || '').trim()
   return {
     aliciVknTckn: kimlik,
     aliciUnvan: sahis ? '' : unvan,
@@ -117,8 +113,8 @@ export function aliciBilgileri(client = {}) {
     aliciSoyad: sahis ? soyad : '',
     aliciVergiDairesi: String(client.tax_office || client.vergi_dairesi || '').trim(),
     aliciUlke: 'TÜRKİYE',
-    aliciIl: String(client.city || client.il || '').trim(),
-    aliciIlce: String(client.district || client.ilce || '').trim(),
+    aliciIl: il,
+    aliciIlce: ilceTahmini(il, client.address, client.district || client.ilce || ''),
     aliciAdres: String(client.address || '').trim()
   }
 }
@@ -126,8 +122,9 @@ export function aliciBilgileri(client = {}) {
 /**
  * e-SMM taslağı (e-Fatura kesim ekranındaki taslak biçimi).
  * Kalem: Muhasebe Hizmet Bedeli · G.V. stopajı %20 · KDV %20
+ * satici: faturayı kesen serbest meslek erbabı (SMM) bilgileri.
  */
-export function esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih = new Date() }) {
+export function esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih = new Date(), satici = null }) {
   const brut = Number(tutar) || 0
   if (brut <= 0) throw new Error('Fatura taslağı için geçerli bir tutar yok.')
   const kalem = {
@@ -166,7 +163,10 @@ export function esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih = n
     kalemler,
     vergiler: [],
     iadeFaturalari: [],
-    not: aciklama || ''
+    not: aciklama || '',
+    // Faturayı kesen serbest meslek erbabı (SMM). GİB formunda oturumdan gelir;
+    // MUBiS taslağında ve önizlemede görünmesi için saklanır.
+    ...(satici ? { satici } : {})
   }
   const sahipId = clientId || client?.id
   if (!sahipId) throw new Error('Fatura taslağı için müşteri bilgisi yok.')

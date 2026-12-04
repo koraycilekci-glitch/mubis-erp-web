@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useClients } from '../hooks/useClients'
 import TahakkukEvrakPaneli from '../components/TahakkukEvrakPaneli'
+import EimzaMusavirYildizi from '../components/EimzaMusavirYildizi'
 import { supabase } from '../lib/supabase'
 import * as clientService from '../services/clientService'
 import * as XLSX from 'xlsx'
@@ -51,6 +52,18 @@ const GIB_TUR_TESTLERI = {
   gelir_vergi: t => /gelir/.test(t),
   poset: t => /po[şs]et/.test(t)
 }
+
+// e-Defter listesinde kullanilan durum secenekleri. Beyan takipteki genel
+// durumlardan (Onaylandi/Gonderildi vb.) bagimsizdir; e-Defter berat durumu
+// yalnizca bu dort secenekle isaretlenir.
+const EDEFTER_DURUM_SECENEKLERI = [
+  { v: 'yapilmadi', label: 'Yapılmadı', cls: 'bg-gradient-to-b from-red-400 to-red-600 text-white border-red-700 shadow-[0_2px_0_#7f1d1d,0_4px_8px_rgba(239,68,68,0.3)]' },
+  { v: 'eksik', label: 'Eksik', cls: 'bg-gradient-to-b from-amber-300 to-yellow-500 text-white border-yellow-700 shadow-[0_2px_0_#92400e,0_4px_8px_rgba(250,204,21,0.35)]' },
+  { v: 'hazir', label: 'Hazır', cls: 'bg-gradient-to-b from-blue-400 to-blue-600 text-white border-blue-700 shadow-[0_2px_0_#1e3a8a,0_4px_8px_rgba(59,130,246,0.35)]' },
+  { v: 'yuklendi', label: 'Yüklendi', cls: 'bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700 shadow-[0_2px_0_#166534,0_4px_8px_rgba(34,197,94,0.35)]' }
+]
+
+const edefterDurumu = durum => !durum ? 'belirlenmedi' : durum === 'yapilamadi' ? 'yapilmadi' : durum
 
 // KDV2 otomatik acilma: secili yilda TEVKIFATLI ALIS faturasi olan musteri
 // icin ilgili ay KDV2 beyan satiri, beyan profilinde secili olmasa da acilir.
@@ -128,6 +141,8 @@ export default function AylikBeyanTakip() {
   
   const [selectedBeyan, setSelectedBeyan] = useState('kdv')
   const [selectedStatus, setSelectedStatus] = useState('all')
+  // e-Defter listesi icin ayri durum filtresi (Yapılmadı/Eksik/Hazır/Yüklendi).
+  const [edefterDurum, setEdefterDurum] = useState('all')
   const [searchTerm, setSearchTerm] = useState('')
   const [viewMode, setViewMode] = useState('matris')
   
@@ -362,11 +377,11 @@ export default function AylikBeyanTakip() {
     }
   }
 
-  const generateMonthlyBeyanlar = (client) => {
+  const generateMonthlyBeyanlar = (client, yil = selectedYear, ay = selectedMonth) => {
     const results = []
     const profile = client.beyanProfile || {}
-    const M = selectedMonth // AIT OLDUGU AY (beyan ayi)
-    const Y = selectedYear
+    const M = ay // AIT OLDUGU AY (beyan ayi)
+    const Y = yil
 
     // Verilme (filing) ayi = M + 1 (aylik beyanlar icin)
     const filingM = (M + 1) % 12
@@ -405,11 +420,11 @@ export default function AylikBeyanTakip() {
             : `${belongYear} Yili`
       const key = `${belongYear}_${belongMonths[0]}_${id}`
       results.push({
-        id: `${client.id}_${id}`,
+        id: id === 'edefter' ? `${client.id}_${id}_${belongYear}_${belongMonths[0]}` : `${client.id}_${id}`,
         type: id, label, icon,
         belongMonths,
         belongYear,
-        status: beyanDonemiAcilmadi(client, belongYear, belongMonths) ? 'acilmadi' : beyanDonemiKapandi(client, id, belongYear, belongMonths) ? 'kapandi' : (client.beyanDurumlari?.[key] || 'yapilamadi'),
+        status: beyanDonemiAcilmadi(client, belongYear, belongMonths) ? 'acilmadi' : beyanDonemiKapandi(client, id, belongYear, belongMonths) ? 'kapandi' : id === 'edefter' ? edefterDurumu(client.beyanDurumlari?.[key]) : (client.beyanDurumlari?.[key] || 'yapilamadi'),
         deadline,
         paymentDeadline: paymentDeadline || '',
         aitAy: `${aitLabel} ${tekAy !== null ? belongYear + 1 : belongYear}`,
@@ -533,41 +548,35 @@ export default function AylikBeyanTakip() {
     // Ayrica beyan profilinde edefter 'yok' / pasif ise liste disinda tutulur.
     // Yil bazli: 2026 e-Defter mukellefi olan musteri 2027'de defter beyan
     // mukellefi olabilir. Yil kaydi yoksa eski (legacy) bayraga dusulur.
-    const edefterAktif = edefterAktifYil(client, Y) && checkProfile('edefter', M).active
-    if (edefterAktif) {
-      const yilPeriyot = edefterPeriyotYil(client, Y)
-      const profilPeriyot = String(profile.edefter?.[0]?.period || '').toLowerCase()
-      const uc3Aylik = yilPeriyot === '3aylik' ||
-        (!client.edefterPeriod && (profilPeriyot === '3aylik' || profilPeriyot === 'ucaylik'))
+    const profilPeriyot = String(profile.edefter?.[0]?.period || '').toLowerCase()
+    const ucAylikYilda = yil => edefterPeriyotYil(client, yil) === '3aylik' ||
+      (!client.edefterPeriod && (profilPeriyot === '3aylik' || profilPeriyot === 'ucaylik'))
+    const edBelongM = (M + 9) % 12
+    const edBelongY = M <= 2 ? Y - 1 : Y
+    if (edefterAktifYil(client, edBelongY) && !ucAylikYilda(edBelongY) && checkProfile('edefter', edBelongM).active) {
+      const sahis = vergiMukellefTuru(client, edBelongY) === 'gelir'
+      addResult('edefter', `e-Defter Aylık (${sahis ? 'Şahıs' : 'Şirket'})`, '📓', [edBelongM], edBelongY,
+        getFormattedBeyanDeadline(filingY, filingM, sahis ? 10 : 14),
+        `${getMonthName(filingM)} ${filingY}`)
+    }
 
-      const sahis = vergiMukellefTuru(client, Y) === 'gelir'
-      const edDeadlineDay = sahis ? 10 : 14
-      const edTypeLabel = sahis ? 'Şahıs' : 'Şirket'
-
-      if (!uc3Aylik) {
-        // AYLIK E-DEFTER: her ay gosterilir
-        // Ait oldugu ay = M - 3 (cunku edBelong + 4 = filingM = M + 1)
-        const edBelongM = (M + 9) % 12
-        const edBelongY = M <= 2 ? Y - 1 : Y
-        addResult('edefter', `e-Defter Aylık (${edTypeLabel})`, '📓', [edBelongM], edBelongY,
-          getFormattedBeyanDeadline(filingY, filingM, edDeadlineDay),
-          `${getMonthName(filingM)} ${filingY}`)
-      } else {
-        // 3 AYLIK E-DEFTER: yukleme (filing) ayina gore donem belirlenir
-        const ucAylikTakvim = {
-          5:  { qMonths: [0, 1, 2],    yAdj: 0,  gun: edDeadlineDay, donem: '1. Dönem' },  // Haziran
-          8:  { qMonths: [3, 4, 5],    yAdj: 0,  gun: edDeadlineDay, donem: '2. Dönem' },  // Eylul
-          11: { qMonths: [6, 7, 8],    yAdj: 0,  gun: edDeadlineDay, donem: '3. Dönem' },  // Aralik
-          // Son ceyrek: sahis Nisan'da 10'u, sirket Mayis'ta 14'u
-          3:  { qMonths: [9, 10, 11],  yAdj: -1, gun: 10, donem: '4. Dönem', sadeceSahis: true },
-          4:  { qMonths: [9, 10, 11],  yAdj: -1, gun: 14, donem: '4. Dönem', sadeceSirket: true },
-        }
-        const cfg = ucAylikTakvim[filingM]
-        const uygun = cfg && !(cfg.sadeceSahis && !sahis) && !(cfg.sadeceSirket && sahis)
-        if (uygun) {
-          addResult('edefter', `e-Defter 3 Aylık ${cfg.donem} (${edTypeLabel})`, '📓',
-            cfg.qMonths, filingY + cfg.yAdj,
-            getFormattedBeyanDeadline(filingY, filingM, cfg.gun),
+    const ucAylikTakvim = {
+      5: { qMonths: [0, 1, 2], yAdj: 0, donem: '1. Dönem' },
+      8: { qMonths: [3, 4, 5], yAdj: 0, donem: '2. Dönem' },
+      11: { qMonths: [6, 7, 8], yAdj: 0, donem: '3. Dönem' },
+      3: { qMonths: [9, 10, 11], yAdj: -1, donem: '4. Dönem', sadeceSahis: true },
+      4: { qMonths: [9, 10, 11], yAdj: -1, donem: '4. Dönem', sadeceSirket: true },
+    }
+    const cfg = ucAylikTakvim[filingM]
+    if (cfg) {
+      const donemYili = filingY + cfg.yAdj
+      const sahis = vergiMukellefTuru(client, donemYili) === 'gelir'
+      const uygun = !(cfg.sadeceSahis && !sahis) && !(cfg.sadeceSirket && sahis)
+      if (uygun && edefterAktifYil(client, donemYili) && ucAylikYilda(donemYili) && checkProfile('edefter', cfg.qMonths[2]).active) {
+        for (const ay of cfg.qMonths) {
+          addResult('edefter', `e-Defter 3 Aylık ${cfg.donem} (${sahis ? 'Şahıs' : 'Şirket'})`, '📓',
+            [ay], donemYili,
+            getFormattedBeyanDeadline(filingY, filingM, sahis ? 10 : 14),
             `${getMonthName(filingM)} ${filingY}`)
         }
       }
@@ -604,7 +613,7 @@ export default function AylikBeyanTakip() {
   const getBeyanSummary = (beyanlar) => {
     const aktifBeyanlar = beyanlar.filter(b => b.status !== 'kapandi' && b.status !== 'acilmadi')
     const total = aktifBeyanlar.length
-    const yapildi = aktifBeyanlar.filter(b => b.status === 'yapildi' || b.status === 'onaylandi' || b.status === 'tahakkuk_gonderildi').length
+    const yapildi = aktifBeyanlar.filter(b => b.status === 'yapildi' || b.status === 'onaylandi' || b.status === 'tahakkuk_gonderildi' || b.status === 'yuklendi').length
     const onaylandi = aktifBeyanlar.filter(b => b.status === 'onaylandi').length
     const hazir = aktifBeyanlar.filter(b => b.status === 'hazir').length
     const tahakkukGonderildi = aktifBeyanlar.filter(b => b.status === 'tahakkuk_gonderildi').length
@@ -1008,9 +1017,11 @@ export default function AylikBeyanTakip() {
       }
 
       alert(`${documentType === 'tahakkuk' ? 'Tahakkuk' : documentType === 'bordro' ? 'Bordro' : 'Beyanname'} dosyasi yuklendi.`)
+      return true
     } catch (err) {
       console.error('Dosya yukleme hatasi:', err)
       alert('Dosya yuklenemedi: ' + (err.message || 'Bilinmeyen hata'))
+      return false
     }
   }
 
@@ -1622,9 +1633,12 @@ export default function AylikBeyanTakip() {
       'evrak_alindi': 'bg-sky-500/20 text-sky-400 border-sky-500/30',
       'dilekce': 'bg-teal-500/20 text-teal-400 border-teal-500/30',
       'hazir': 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30',
+      'yapilmadi': 'bg-red-500/20 text-red-400 border-red-500/30',
       'yapilamadi': 'bg-red-500/20 text-red-400 border-red-500/30',
       'onaylandi': 'bg-green-500/20 text-green-400 border-green-500/30',
       'onaylanmadi': 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30',
+      'eksik': 'bg-amber-500/20 text-amber-300 border-amber-500/30',
+      'yuklendi': 'bg-green-500/20 text-green-400 border-green-500/30',
       'tahakkuk_gonderildi': 'bg-purple-500/20 text-purple-400 border-purple-500/30',
       'tahakkuk_gonderilmedi': 'bg-orange-500/20 text-orange-400 border-orange-500/30',
     }
@@ -1640,6 +1654,8 @@ export default function AylikBeyanTakip() {
       'yapilamadi': <AlertTriangle className="w-4 h-4" />,
       'onaylandi': <CheckCircle className="w-4 h-4" />,
       'onaylanmadi': <Clock className="w-4 h-4" />,
+      'eksik': <AlertTriangle className="w-4 h-4" />,
+      'yuklendi': <CheckCircle className="w-4 h-4" />,
       'tahakkuk_gonderildi': <Send className="w-4 h-4" />,
       'tahakkuk_gonderilmedi': <Clock className="w-4 h-4" />,
     }
@@ -1654,9 +1670,13 @@ export default function AylikBeyanTakip() {
       'evrak_alindi': 'Evrak Alındı',
       'dilekce': 'Dilekçe',
       'hazir': 'Hazır',
+      'belirlenmedi': 'Durum belirlenmedi',
+      'yapilmadi': 'Yapılmadı',
       'yapilamadi': 'Yapılmadı',
       'onaylandi': 'Onaylandı',
       'onaylanmadi': 'Onaylanmadı',
+      'eksik': 'Eksik',
+      'yuklendi': 'Yüklendi',
       'tahakkuk_gonderildi': 'Tahakkuk Gönderildi',
       'tahakkuk_gonderilmedi': 'Tahakkuk Gönderilmedi',
     }
@@ -1744,6 +1764,44 @@ export default function AylikBeyanTakip() {
   // 2.7.502: kalan = toplam - tamamlanan (yapildi, onaylandi, gonderildi)
   totalStats.kalan = totalStats.totalBeyan - totalStats.yapildi
 
+  const edefterGruplari = ['aylik', '3aylik'].map(periyot => {
+    const kayitlar = filteredData.flatMap(c => (c.beyanlar || []).filter(b =>
+      b.type === 'edefter' && !['kapandi', 'acilmadi'].includes(b.status) &&
+      (viewMode !== 'edefter' || edefterDurum === 'all' || b.status === edefterDurum) &&
+      (b.label.includes('3 Aylık') ? '3aylik' : 'aylik') === periyot
+    ))
+    return {
+      periyot,
+      label: periyot === 'aylik' ? 'Aylık' : '3 aylık',
+      toplam: kayitlar.length,
+      kalan: kayitlar.filter(b => b.status !== 'yuklendi').length,
+      hazir: kayitlar.filter(b => b.status === 'hazir').length,
+      yuklendi: kayitlar.filter(b => b.status === 'yuklendi').length,
+      kayitlar
+    }
+  })
+  const bugun = new Date()
+  const buAy = `${bugun.getFullYear()}-${String(bugun.getMonth() + 1).padStart(2, '0')}`
+  const buAyEdefterKayitlari = new Set()
+  if (selectedBeyan === 'edefter') {
+    for (const client of clients) {
+      for (const oncekiAy of [1, 2]) {
+        const donem = new Date(bugun.getFullYear(), bugun.getMonth() - oncekiAy, 1)
+        for (const kayit of generateMonthlyBeyanlar(client, donem.getFullYear(), donem.getMonth())) {
+          if (kayit.type === 'edefter' && kayit.deadline?.startsWith(`${buAy}-`)) buAyEdefterKayitlari.add(kayit.id)
+        }
+      }
+    }
+  }
+  const edefterUyarilari = edefterGruplari.flatMap(grup => {
+    const tarihler = new Map()
+    for (const kayit of grup.kayitlar) {
+      if (kayit.status === 'yuklendi' || !/^\d{4}-\d{2}-\d{2}$/.test(kayit.deadline || '')) continue
+      tarihler.set(kayit.deadline, (tarihler.get(kayit.deadline) || 0) + 1)
+    }
+    return Array.from(tarihler, ([tarih, sayi]) => ({ periyot: grup.label, tarih, sayi }))
+  }).sort((a, b) => a.tarih.localeCompare(b.tarih))
+
   return (
     <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Header */}
@@ -1763,7 +1821,21 @@ export default function AylikBeyanTakip() {
       {/* 2.7.521: Donem sayaçları — kompakt kartlar tek tam satirda (eski buyuk
           kartlar kaldirildi); saginda Excel/PDF/Yenile düğmeleri */}
       <div className="flex flex-wrap items-center gap-3 mb-6 bg-blue-800/20 rounded-xl p-3 border border-blue-700/30">
-        <div className="flex flex-wrap items-stretch gap-3 flex-1 min-w-[320px]">
+        {selectedBeyan === 'edefter' ? (
+          <div className="flex flex-wrap gap-3 flex-1 min-w-[320px]">
+            {edefterGruplari.map(grup => (
+              <div key={grup.periyot} className={`rounded-lg px-4 py-2 border flex-1 min-w-[220px] ${grup.periyot === '3aylik' ? 'bg-amber-900/20 border-amber-500/40' : 'bg-blue-900/40 border-blue-700/40'}`}>
+                <div className={`text-sm font-bold mb-1 ${grup.periyot === '3aylik' ? 'text-amber-300' : 'text-blue-300'}`}>{grup.label} e-Defter <span className="font-normal text-xs">(ay kaydı)</span></div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-300">
+                  <span>Toplam: <b className="text-white">{grup.toplam}</b></span>
+                  <span>Kalan: <b className="text-yellow-300">{grup.kalan}</b></span>
+                  <span>Hazır: <b className="text-cyan-300">{grup.hazir}</b></span>
+                  <span>Yüklendi: <b className="text-green-300">{grup.yuklendi}</b></span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : <div className="flex flex-wrap items-stretch gap-3 flex-1 min-w-[320px]">
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
             <div className="text-lg font-bold text-blue-400">{totalStats.totalBeyan}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Toplam Beyan</div>
@@ -1784,7 +1856,7 @@ export default function AylikBeyanTakip() {
             <div className="text-lg font-bold text-purple-400">{totalStats.tahakkuk}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Gönderildi</div>
           </div>
-        </div>
+        </div>}
         <div className="flex flex-wrap items-center gap-2">
           <button onClick={exportToExcel} className="bg-gradient-to-r from-green-500 to-green-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:shadow-lg hover:shadow-green-500/30 transition-all duration-300 flex items-center space-x-2">
             <FileSpreadsheet className="w-4 h-4" />
@@ -1800,6 +1872,15 @@ export default function AylikBeyanTakip() {
           </button>
         </div>
       </div>
+      {selectedBeyan === 'edefter' && edefterUyarilari.length > 0 && (
+        <div role="status" className="mb-6 rounded-xl border border-amber-500/40 bg-amber-900/20 px-4 py-3 text-sm text-amber-200">
+          <div className="font-semibold">Yüklenmesi beklenen e-Defterler</div>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            {edefterUyarilari.map(uyari => <span key={`${uyari.periyot}-${uyari.tarih}`}>{uyari.periyot}: {uyari.sayi} ay kaydı · Son gün {uyari.tarih}</span>)}
+          </div>
+          <div className="mt-1 text-xs text-amber-200/80">Tarihler uygulama takvimine göredir; süre uzatımlarını resmî kaynaklardan doğrulayın.</div>
+        </div>
+      )}
 
       {/* Ay/Yıl Seçici */}
       <div className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 mb-6">
@@ -1841,8 +1922,11 @@ export default function AylikBeyanTakip() {
             <select value={selectedBeyan} onChange={(e) => {
               const v = e.target.value
               setSelectedBeyan(v)
-              // e-Defter gorunumunde baska bir beyan tipi secilirse liste görünümüne dön
-              if (viewMode === 'edefter' && v !== 'all' && v !== 'edefter') setViewMode('table')
+              setSelectedStatus('all')
+              // e-Defter secilince e-Defter listesi, baska bir tip secilince
+              // tablo gorunumune don (e-Defter listesi bos kalmasin).
+              if (v === 'edefter') setViewMode('edefter')
+              else if (viewMode === 'edefter') setViewMode('table')
             }} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
               {beyanSecenekleri.map(b => (
                 <option key={b.id} value={b.id}>{b.icon} {b.label}</option>
@@ -1851,11 +1935,23 @@ export default function AylikBeyanTakip() {
           </div>
           <div>
             <label className="text-gray-400 text-xs block mb-1">Durum</label>
-            <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
-              {statusOptions.map(s => (
-                <option key={s.id} value={s.id}>{s.label}</option>
-              ))}
-            </select>
+            {viewMode === 'edefter' ? (
+              <select value={edefterDurum} onChange={(e) => setEdefterDurum(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
+                <option value="all">Tüm Durumlar</option>
+                <option value="belirlenmedi">Durum belirlenmedi</option>
+                {EDEFTER_DURUM_SECENEKLERI.map(d => (
+                  <option key={d.v} value={d.v}>{d.label}</option>
+                ))}
+              </select>
+            ) : (
+              <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
+                {(selectedBeyan === 'edefter'
+                  ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'kapandi', label: 'KAPANDI' }, { id: 'belirlenmedi', label: 'Durum belirlenmedi' }, ...EDEFTER_DURUM_SECENEKLERI.map(d => ({ id: d.v, label: d.label }))]
+                  : statusOptions).map(s => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            )}
           </div>
           <div>
             <label className="text-gray-400 text-xs block mb-1">Ara</label>
@@ -1876,13 +1972,13 @@ export default function AylikBeyanTakip() {
               </select>
             </div>
             <div className="flex space-x-1">
-              <button onClick={() => setViewMode('matris')} title="Matris görünümü" className={`p-2 rounded-lg transition-all ${viewMode === 'matris' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
+              <button onClick={() => { setViewMode('matris'); setSelectedStatus('all') }} title="Matris görünümü" className={`p-2 rounded-lg transition-all ${viewMode === 'matris' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
                 <LayoutGrid className="w-5 h-5" />
               </button>
-              <button onClick={() => { setViewMode('edefter'); setSelectedBeyan('kdv') }} title="e-Defter listesi" className={`p-2 rounded-lg transition-all ${viewMode === 'edefter' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
+              <button onClick={() => { setViewMode('edefter'); setSelectedBeyan('edefter') }} title="e-Defter listesi" className={`p-2 rounded-lg transition-all ${viewMode === 'edefter' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
                 <BookOpen className="w-5 h-5" />
               </button>
-              <button onClick={() => setViewMode('table')} title="Liste görünümü" className={`p-2 rounded-lg transition-all ${viewMode === 'table' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
+              <button onClick={() => { setViewMode('table'); setSelectedStatus('all') }} title="Liste görünümü" className={`p-2 rounded-lg transition-all ${viewMode === 'table' ? 'bg-yellow-500/20 text-yellow-400' : 'text-gray-400 hover:text-white'}`}>
                 <List className="w-5 h-5" />
               </button>
             </div>
@@ -1899,7 +1995,8 @@ export default function AylikBeyanTakip() {
         const mLabel = tumModu ? 'Tüm Beyanlar' : ucAylikSecili ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === mType)?.label || mType
         // Liste gorunumuyle ayni anahtar: 3aylik -> ceyrek basi ay + muhtasar_3aylik; aylik -> ay + muhtasar
         const matrisTuru = ucAylikSecili ? 'muhtasar_3aylik' : mType
-        const mKey = (m) => yillikBeyanTekAyi(matrisTuru) !== null
+        const edefterUcAylik = c => edefterPeriyotYil(c, selectedYear) === '3aylik'
+        const mKey = m => yillikBeyanTekAyi(matrisTuru) !== null
           ? `${selectedYear - 1}_0_${matrisTuru}`
           : ucAylikSecili ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${mType}`
         const hucreDurumu = (c, m) => {
@@ -1995,7 +2092,8 @@ export default function AylikBeyanTakip() {
             const mdAy = c.beyanProfile?.muhtasar?.[m]
             return !mdAy || (mdAy.active !== false && (mdAy.period || 'aylik') === 'aylik')
           }
-          const md = c.beyanProfile?.[mType]?.[yillikBeyanTekAyi(matrisTuru) !== null ? 0 : m]
+          const profilAyi = mType === 'edefter' && edefterUcAylik(c) ? Math.floor(m / 3) * 3 + 2 : m
+          const md = c.beyanProfile?.[mType]?.[yillikBeyanTekAyi(matrisTuru) !== null ? 0 : profilAyi]
           if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false
           // Poset: profil anahtari hic yoksa da PASIF sayilir (opt-in tur)
@@ -2066,7 +2164,7 @@ export default function AylikBeyanTakip() {
               ? tumAktifTurlar(c, mSecili).some(t => uyum(c.beyanDurumlari?.[t.key] || 'yapilamadi'))
               : hucreKapandi(c, mSecili)
                 ? uyum(hucreDurumu(c, mSecili))
-                : hucreAktif(c, mSecili) && uyum(c.beyanDurumlari?.[mKey(mSecili)] || 'yapilamadi')
+                : hucreAktif(c, mSecili) && uyum(mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(mSecili)]) : (c.beyanDurumlari?.[mKey(mSecili)] || 'yapilamadi'))
             if (!eslesti) return false
           }
           if (!searchTerm) return true
@@ -2092,9 +2190,13 @@ export default function AylikBeyanTakip() {
           })
           return { tur, yapilan, hazir, gonderilen, kalan }
         }).filter(t => (t.yapilan + t.hazir + t.gonderilen + t.kalan) > 0) : []
-        const durumKisa = { yapildi: 'Verildi', evrak_alindi: 'Evrak A.', dilekce: 'Dilekçe', hazir: 'Hazır', onaylandi: 'Onaylandı', tahakkuk_gonderildi: 'Gönderildi', onaylanmadi: 'Onaylanmadı', yapilamadi: 'Yapılmadı' }
+        const durumKisa = { belirlenmedi: 'Belirlenmedi', yapilmadi: 'Yapılmadı', eksik: 'Eksik', yuklendi: 'Yüklendi', yapildi: 'Verildi', evrak_alindi: 'Evrak A.', dilekce: 'Dilekçe', hazir: 'Hazır', onaylandi: 'Onaylandı', tahakkuk_gonderildi: 'Gönderildi', onaylanmadi: 'Onaylanmadı', yapilamadi: 'Yapılmadı' }
         // 3B hucre stilleri: degrade + kabartma kenar + golge
         const durumRenk = {
+          belirlenmedi: 'bg-gray-700/50 text-gray-300 border-gray-500/40',
+          yapilmadi: 'bg-gradient-to-b from-red-400 to-red-600 text-white border-red-700',
+          eksik: 'bg-gradient-to-b from-amber-400 to-amber-600 text-white border-amber-700',
+          yuklendi: 'bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700',
           yapildi: 'bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700 shadow-[0_2px_0_#166534,0_4px_8px_rgba(34,197,94,0.35)]',
           evrak_alindi: 'bg-gradient-to-b from-sky-400 to-sky-600 text-white border-sky-700 shadow-[0_2px_0_#075985,0_4px_8px_rgba(14,165,233,0.35)]',
           dilekce: 'bg-gradient-to-b from-teal-400 to-teal-600 text-white border-teal-700 shadow-[0_2px_0_#115e59,0_4px_8px_rgba(20,184,166,0.35)]',
@@ -2120,8 +2222,8 @@ export default function AylikBeyanTakip() {
               return
             }
             if (!hucreAktif(c, m) || hucreKapandi(c, m)) return
-            const st = c.beyanDurumlari?.[mKey(m)] || 'yapilamadi'
-            if (st === 'yapildi' || st === 'onaylandi') yapilan++
+            const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(m)]) : (c.beyanDurumlari?.[mKey(m)] || 'yapilamadi')
+            if (st === 'yapildi' || st === 'onaylandi' || st === 'yuklendi') yapilan++
             else if (st === 'hazir') hazir++
             else if (st === 'tahakkuk_gonderildi') gonderilen++
             else kalan++
@@ -2138,10 +2240,17 @@ export default function AylikBeyanTakip() {
                 </div>
                 <div className="flex items-center gap-3 text-xs text-gray-400">
                   <span className="text-red-400">Yapılmadı</span>
-                  <span className="text-sky-400">Evrak Alındı</span>
-                  <span className="text-yellow-400">Hazır</span>
-                  <span className="text-green-400">Onaylandı</span>
-                  <span className="text-purple-400">Gönderildi</span>
+                  {mType === 'edefter' ? <>
+                    <span className="text-amber-400">Eksik</span>
+                    <span className="text-yellow-400">Hazır</span>
+                    <span className="text-green-400">Yüklendi</span>
+                    <span className="text-gray-400">Belirlenmedi</span>
+                  </> : <>
+                    <span className="text-sky-400">Evrak Alındı</span>
+                    <span className="text-yellow-400">Hazır</span>
+                    <span className="text-green-400">Onaylandı</span>
+                    <span className="text-purple-400">Gönderildi</span>
+                  </>}
                 </div>
               </div>
               <div className="overflow-auto max-h-[65vh]">
@@ -2157,7 +2266,7 @@ export default function AylikBeyanTakip() {
                       <tr><td colSpan="13" className="text-center py-8 text-gray-500">{loading ? 'Yükleniyor...' : 'Kayıt bulunamadı'}</td></tr>
                     ) : matrisRows.map(c => (
                       <tr key={c.id} className="border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors">
-                        <td className="px-3 py-1.5 whitespace-nowrap text-white font-medium text-xs" title={c.name}>{kisaAd(c.name)}</td>
+                        <td className={`px-3 py-1.5 whitespace-nowrap font-medium text-xs ${mType === 'edefter' && edefterUcAylik(c) ? 'text-amber-300' : 'text-white'}`} title={mType === 'edefter' && edefterUcAylik(c) ? `${c.name} · 3 aylık gönderim` : c.name}>{kisaAd(c.name)}{mType === 'edefter' && edefterUcAylik(c) && <span className="ml-1 text-[10px] text-amber-300">(3 aylık)</span>}<EimzaMusavirYildizi client={c} /></td>
                         {months.map((ay, m) => {
                           if (tumModu) {
                             const h = tumHucre(c, m)
@@ -2180,16 +2289,17 @@ export default function AylikBeyanTakip() {
                           }
                           const aktif = hucreAktif(c, m)
                           const pasifDurum = hucreDurumu(c, m)
-                          const st = c.beyanDurumlari?.[mKey(m)] || 'yapilamadi'
+                          const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(m)]) : (c.beyanDurumlari?.[mKey(m)] || 'yapilamadi')
+                          const buAyUyari = mType === 'edefter' && ['yapilmadi', 'hazir'].includes(st) && buAyEdefterKayitlari.has(`${c.id}_edefter_${selectedYear}_${m}`)
                           return (
                             <td key={m} className="px-1 py-1 text-center">
                               {pasifDurum ? (
                                 <span className="block w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border border-gray-500/40 bg-gray-700/50 text-gray-300 text-[10px] font-bold" title={pasifDurum === 'acilmadi' ? `İşyeri açılışından önceki dönem: ${c.openDate || c.open_date}` : `İşyeri kapanışından sonraki dönem: ${c.closeDate || c.close_date}`}>{getStatusLabel(pasifDurum)}</span>
                               ) : aktif ? (
                                 <button onClick={() => setMatrisCell({ clientId: c.id, clientName: c.name, month0: m })}
-                                  title={`${ay} ${selectedYear} - ${durumKisa[st] || st} (tıkla: durum + yükleme)`}
-                                  className={`relative w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:scale-105 hover:brightness-110 active:translate-y-[2px] ${durumRenk[st] || 'bg-gray-500/20 text-gray-400 border-gray-500/30'}`}>
-                                  {durumKisa[st] || '-'}
+                                  title={`${ay} ${selectedYear} - ${durumKisa[st] || st}${buAyUyari ? ' · Son günü bu ay' : ''} (tıkla: durum seç)`}
+                                  className={`relative w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:scale-105 hover:brightness-110 active:translate-y-[2px] ${buAyUyari ? 'motion-safe:animate-pulse ring-2 ring-yellow-300' : ''} ${durumRenk[st] || 'bg-gray-500/20 text-gray-400 border-gray-500/30'}`}>
+                                  {durumKisa[st] || '-'}{buAyUyari && <span className="sr-only">, son günü bu ay</span>}
                                   {yuklemeDurumlari[`${c.id}_${mKey(m)}`] === 'yukleniyor' && (
                                     <span className="absolute -top-1.5 -right-1.5 text-yellow-300 text-[12px] leading-none drop-shadow animate-pulse" title="Beyanname/tahakkuk GİB'den indirilip yükleniyor...">★</span>
                                   )}
@@ -2222,7 +2332,7 @@ export default function AylikBeyanTakip() {
                   </tfoot>
                 </table>
               </div>
-              <p className="text-gray-500 text-xs px-4 py-2">Y: Yapılan (Onaylandı) · H: Hazır · G: Gönderilen (tahakkuk) · K: Kalan. Hücreye tıklayınca durum seçme ve beyanname/tahakkuk yükleme penceresi açılır.</p>
+              <p className="text-gray-500 text-xs px-4 py-2">{mType === 'edefter' ? 'Y: Yüklendi · H: Hazır · K: Kalan. Hücreye tıklayarak durumu seçebilirsiniz.' : 'Y: Yapılan (Onaylandı) · H: Hazır · G: Gönderilen (tahakkuk) · K: Kalan. Hücreye tıklayınca durum seçme ve beyanname/tahakkuk yükleme penceresi açılır.'}</p>
               {tumModu && turOzetleri.length > 0 && (
                 <div className="px-4 py-3 border-t border-blue-700/30">
                   <p className="text-gray-400 text-xs mb-2">Beyan bazında özet ({selectedYear})</p>
@@ -2304,16 +2414,17 @@ export default function AylikBeyanTakip() {
               )
             })()}
             {matrisCell && !tumModu && (() => {
+              const cellClient = clients.find(c => c.id === matrisCell.clientId)
               const key = mKey(matrisCell.month0)
-              const dm = clients.find(c => c.id === matrisCell.clientId)?.beyanDurumlari || {}
+              const dm = cellClient?.beyanDurumlari || {}
               const beyanObj = {
-                id: `${matrisCell.clientId}_${matrisTuru}`,
+                id: mType === 'edefter' ? `${matrisCell.clientId}_edefter_${selectedYear}_${matrisCell.month0}` : `${matrisCell.clientId}_${matrisTuru}`,
                 type: matrisTuru,
                 label: mLabel,
                 belongYear: yillikBeyanTekAyi(matrisTuru) !== null ? selectedYear - 1 : selectedYear,
                 belongMonths: yillikBeyanTekAyi(matrisTuru) !== null ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [ucAylikSecili ? matrisCell.month0 - 2 : matrisCell.month0]
               }
-              const st = dm[key] || 'yapilamadi'
+              const st = mType === 'edefter' ? edefterDurumu(dm[key]) : (dm[key] || 'yapilamadi')
               return (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setMatrisCell(null)}>
                   <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-md" onClick={e => e.stopPropagation()}>
@@ -2328,14 +2439,14 @@ export default function AylikBeyanTakip() {
                       <div>
                         <p className="text-xs text-gray-400 mb-2">Durum</p>
                         <div className="grid grid-cols-2 gap-3">
-                          {[
+                          {(mType === 'edefter' ? EDEFTER_DURUM_SECENEKLERI.map(({ v, label, cls }) => ({ s: v, label, cls })) : [
                             { s: 'yapilamadi', label: 'Yapılmadı', icon: <AlertTriangle className="w-4 h-4" />, cls: 'bg-gradient-to-b from-red-400 to-red-600 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_0_#7f1d1d,0_8px_16px_rgba(239,68,68,0.35)]' },
                             { s: 'evrak_alindi', label: 'Evrak Alındı', icon: <FileCheck className="w-4 h-4" />, cls: 'bg-gradient-to-b from-sky-400 to-sky-600 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_0_#075985,0_8px_16px_rgba(14,165,233,0.35)]' },
                             { s: 'dilekce', label: 'Dilekçe', icon: <FileText className="w-4 h-4" />, cls: 'bg-gradient-to-b from-teal-400 to-teal-600 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_0_#115e59,0_8px_16px_rgba(20,184,166,0.35)]' },
                             { s: 'hazir', label: 'Hazır', icon: <Clock className="w-4 h-4" />, cls: 'bg-gradient-to-b from-amber-300 to-yellow-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_4px_0_#92400e,0_8px_16px_rgba(250,204,21,0.35)]' },
                             { s: 'onaylandi', label: 'Onaylandı', icon: <CheckCircle className="w-4 h-4" />, cls: 'bg-gradient-to-b from-green-400 to-green-600 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_0_#14532d,0_8px_16px_rgba(34,197,94,0.35)]' },
                             { s: 'tahakkuk_gonderildi', label: 'Gönderildi', icon: <Send className="w-4 h-4" />, cls: 'bg-gradient-to-b from-purple-400 to-purple-600 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_0_#581c87,0_8px_16px_rgba(168,85,247,0.35)]' },
-                          ].map(({ s, label, icon, cls }) => (
+                          ]).map(({ s, label, icon, cls }) => (
                             <button key={s} onClick={() => updateBeyanStatus(matrisCell.clientId, beyanObj, s)}
                               className={`relative flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-bold text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-[3px] active:shadow-[inset_0_2px_8px_rgba(0,0,0,0.4)] ${cls} ${st === s ? 'ring-2 ring-white/90 ring-offset-2 ring-offset-blue-900' : 'opacity-80 hover:opacity-100'}`}>
                               {icon}
@@ -2349,7 +2460,7 @@ export default function AylikBeyanTakip() {
                           ))}
                         </div>
                       </div>
-                      <div>
+                      {mType !== 'edefter' && <div>
                         <p className="text-xs text-gray-400 mb-2">Yükleme (birden fazla dosya eklenebilir)</p>
                         <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                           <label className="cursor-pointer bg-blue-800/40 hover:bg-blue-800/60 border border-blue-700/40 rounded-lg px-3 py-2 text-center text-xs text-white font-medium transition-colors">
@@ -2458,7 +2569,7 @@ export default function AylikBeyanTakip() {
                             </div>
                           )
                         })()}
-                      </div>
+                      </div>}
                     </div>
                   </div>
                 </div>
@@ -2479,20 +2590,15 @@ export default function AylikBeyanTakip() {
               (c.vkn || '').includes(searchTerm) ||
               (c.tc || '').includes(searchTerm)
           })
-          .map(c => ({ c, b: (generateMonthlyBeyanlar(c, selectedMonth) || []).find(x => x.type === 'edefter') }))
-          .filter(r => r.b)
+          .flatMap(c => (generateMonthlyBeyanlar(c) || []).filter(b => b.type === 'edefter').map(b => ({ c, b })))
+          .filter(r => edefterDurum === 'all' || r.b.status === edefterDurum)
           .sort((a, b) => (a.c.name || a.c.company || '').localeCompare(b.c.name || b.c.company || '', 'tr'))
-        const edDurumlar = [
-          { v: 'yapilmadi', label: 'Yapılmadı', cls: 'bg-gradient-to-b from-red-400 to-red-600 text-white border-red-700 shadow-[0_2px_0_#7f1d1d,0_4px_8px_rgba(239,68,68,0.3)]' },
-          { v: 'eksik', label: 'Eksik', cls: 'bg-gradient-to-b from-amber-300 to-yellow-500 text-white border-yellow-700 shadow-[0_2px_0_#92400e,0_4px_8px_rgba(250,204,21,0.35)]' },
-          { v: 'hazir', label: 'Hazır', cls: 'bg-gradient-to-b from-blue-400 to-blue-600 text-white border-blue-700 shadow-[0_2px_0_#1e3a8a,0_4px_8px_rgba(59,130,246,0.35)]' },
-          { v: 'yuklendi', label: 'Yüklendi', cls: 'bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700 shadow-[0_2px_0_#166534,0_4px_8px_rgba(34,197,94,0.35)]' }
-        ]
+        const edDurumlar = EDEFTER_DURUM_SECENEKLERI
         const edKey = (r) => `${r.b.belongYear}_${r.b.belongMonths?.[0]}_edefter`
         return (
           <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden mb-6">
             <div className="px-4 py-3 border-b border-blue-700/30 flex items-center justify-between flex-wrap gap-2">
-              <p className="text-white text-sm font-medium">e-Defter Berat Yüklemeleri - {getMonthName(selectedMonth)} {selectedYear}</p>
+              <p className="text-white text-sm font-medium">e-Defter Durum Takibi - {getMonthName(selectedMonth)} {selectedYear}</p>
               <div className="flex items-center gap-3 text-xs text-gray-400">
                 <span className="text-red-400">Yapılmadı</span>
                 <span className="text-yellow-400">Eksik</span>
@@ -2509,19 +2615,19 @@ export default function AylikBeyanTakip() {
                     <th className="px-2 py-2 text-center">Hangi Ayın Defteri</th>
                     <th className="px-2 py-2 text-center">Son Gün</th>
                     <th className="px-2 py-2 text-center">Durum</th>
-                    <th className="px-2 py-2 text-center">Dosyalar</th>
                   </tr>
                 </thead>
                 <tbody>
                   {edRows.length === 0 ? (
-                    <tr><td colSpan="6" className="text-center py-8 text-gray-500">{loading ? 'Yükleniyor...' : 'Bu dönem için e-defteri olan mükellef bulunamadı'}</td></tr>
+                    <tr><td colSpan="5" className="text-center py-8 text-gray-500">{loading ? 'Yükleniyor...' : edefterDurum === 'all' ? 'Bu dönem için e-defteri olan mükellef bulunamadı' : 'Bu durumda e-Defter kaydı bulunamadı'}</td></tr>
                   ) : edRows.map(({ c, b }) => {
                     const k = edKey({ c, b })
-                    const st = c.beyanDurumlari?.[k] || 'yapilmadi'
-                    const beyanObj = { id: `${c.id}_edefter`, type: 'edefter', label: 'e-Defter', belongYear: b.belongYear, belongMonths: b.belongMonths }
+                    const st = b.status
+                    const buAyUyari = ['yapilmadi', 'hazir'].includes(st) && buAyEdefterKayitlari.has(b.id)
+                    const beyanObj = { id: b.id, type: 'edefter', label: 'e-Defter', belongYear: b.belongYear, belongMonths: b.belongMonths }
                     return (
-                      <tr key={c.id} className="border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors">
-                        <td className="px-3 py-2 whitespace-nowrap text-white font-medium text-xs" title={c.name}>{kisaAd(c.name)}</td>
+                      <tr key={`${c.id}_${k}`} className="border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors">
+                        <td className={`px-3 py-2 whitespace-nowrap font-medium text-xs ${edefterPeriyotYil(c, b.belongYear) === '3aylik' ? 'text-amber-300' : 'text-white'}`} title={c.name}>{kisaAd(c.name)}{edefterPeriyotYil(c, b.belongYear) === '3aylik' && <span className="ml-1">(3 aylık)</span>}<EimzaMusavirYildizi client={c} /></td>
                         <td className="px-2 py-2 text-center text-xs whitespace-nowrap">
                           <span className={c.type === 'individual' ? 'text-yellow-300' : 'text-blue-300'}>{c.type === 'individual' ? 'Şahıs' : 'Şirket'}</span>
                         </td>
@@ -2529,40 +2635,14 @@ export default function AylikBeyanTakip() {
                         <td className="px-2 py-2 text-center text-xs text-yellow-300 whitespace-nowrap">{b.deadline || '-'}</td>
                         <td className="px-2 py-2">
                           <div className="flex flex-wrap justify-center gap-1">
-                            {edDurumlar.map(d => (
+                            {st === 'belirlenmedi' && <span className="text-gray-400 text-[10px]">Durum belirlenmedi</span>}
+                            {['kapandi', 'acilmadi'].includes(st) ? <span className="text-gray-300 text-xs">{getStatusLabel(st)}</span> : edDurumlar.map(d => (
                               <button key={d.v} onClick={() => updateBeyanStatus(c.id, beyanObj, d.v)}
-                                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:brightness-110 active:translate-y-[2px] ${st === d.v ? d.cls : 'bg-blue-900/30 border-blue-700/40 text-gray-500 hover:text-white'}`}>
-                                {d.label}
+                                title={buAyUyari && st === d.v ? 'Son günü bu ay' : d.label}
+                                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:brightness-110 active:translate-y-[2px] ${buAyUyari && st === d.v ? 'motion-safe:animate-pulse ring-2 ring-yellow-300' : ''} ${st === d.v ? d.cls : 'bg-blue-900/30 border-blue-700/40 text-gray-500 hover:text-white'}`}>
+                                {d.label}{buAyUyari && st === d.v && <span className="sr-only">, son günü bu ay</span>}
                               </button>
                             ))}
-                          </div>
-                        </td>
-                        <td className="px-2 py-2">
-                          <div className="flex flex-col items-center gap-1">
-                            <label className="cursor-pointer bg-blue-800/40 hover:bg-blue-800/60 border border-blue-700/40 rounded px-2 py-1 text-[10px] text-white font-medium transition-colors whitespace-nowrap">
-                              📓 Berat Yükle
-                              <input type="file" accept=".pdf,.png,.jpg,.jpeg,.zip" className="hidden"
-                                onChange={async e => {
-                                  const file = e.target.files?.[0]
-                                  if (!file) return
-                                  await handleDocumentUpload(c.id, beyanObj, 'beyanname', file)
-                                  updateBeyanStatus(c.id, beyanObj, 'yuklendi')
-                                }} />
-                            </label>
-                            {(() => {
-                              const bl = getBeyanList(c.beyanDurumlari || {}, k)
-                              if (bl.length === 0) return null
-                              return (
-                                <div className="space-y-0.5">
-                                  {bl.map((bf, i) => (
-                                    <div key={i} className="flex items-center gap-1 text-[10px]">
-                                      <a href={bf.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Dosya #{i + 1}</a>
-                                      <button onClick={() => handleDeleteBeyan(c.id, beyanObj, bf.url)} className="text-red-400 hover:text-red-300"><Trash2 className="w-3 h-3" /></button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )
-                            })()}
                           </div>
                         </td>
                       </tr>
@@ -2571,7 +2651,7 @@ export default function AylikBeyanTakip() {
                 </tbody>
               </table>
             </div>
-            <p className="text-gray-500 text-xs px-4 py-2">Sadece e-defteri olan mükellefler listelenir. Yükleme yapıldığında durum otomatik "Yüklendi" olur. Birden fazla berat yüklenebilir.</p>
+            <p className="text-gray-500 text-xs px-4 py-2">Sadece e-defteri olan mükellefler listelenir. Kayıt bulunmayan dönemlerde durum belirlenmedi gösterilir.</p>
           </div>
         )
       })()}
@@ -2615,30 +2695,31 @@ export default function AylikBeyanTakip() {
                         <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${client.type === 'company' ? 'bg-yellow-500/20 text-yellow-400' : 'bg-blue-500/20 text-blue-400'}`}>
                           {client.name?.charAt(0) || '?'}
                         </div>
-                        <span className="text-white text-sm font-medium" title={client.name}>{kisaAd(client.name)}</span>
+                        <span className="text-white text-sm font-medium" title={client.name}>{kisaAd(client.name)}<EimzaMusavirYildizi client={client} /></span>
                       </div>
                     </td>
                     <td className="px-4 py-3 text-center text-gray-300 text-sm">{client.summary?.total || 0}</td>
                     <td className="px-4 py-3 text-center text-green-400 text-sm">{client.summary?.yapildi || 0}</td>
                     <td className="px-4 py-3 text-center">
-                      <div className="flex items-center justify-center space-x-2">
+                      {selectedBeyan === 'edefter' && client.beyanlar?.some(b => b.status === 'belirlenmedi') ? <span className="text-gray-400 text-xs" title="Durum belirlenmedi">—</span> : <div className="flex items-center justify-center space-x-2">
                         <div className="w-16 h-1.5 bg-blue-900/50 rounded-full overflow-hidden">
                           <div className={`h-full rounded-full ${(client.summary?.completionRate || 0) >= 80 ? 'bg-green-400' : (client.summary?.completionRate || 0) >= 50 ? 'bg-yellow-400' : 'bg-red-400'}`} style={{ width: `${client.summary?.completionRate || 0}%` }} />
                         </div>
                         <span className={`text-xs font-medium ${(client.summary?.completionRate || 0) >= 80 ? 'text-green-400' : (client.summary?.completionRate || 0) >= 50 ? 'text-yellow-400' : 'text-red-400'}`}>
                           %{client.summary?.completionRate || 0}
                         </span>
-                      </div>
+                      </div>}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <div className="flex flex-wrap justify-center gap-1">
                         {client.beyanlar?.map((b, i) => {
-                          const isDone = ['yapildi','onaylandi','tahakkuk_gonderildi'].includes(b.status)
+                          const isDone = ['yapildi','onaylandi','tahakkuk_gonderildi','yuklendi'].includes(b.status)
+                          const dotColor = b.status === 'belirlenmedi' ? 'bg-gray-500 border-gray-400' : b.status === 'eksik' ? 'bg-amber-400 border-amber-500' : b.status === 'hazir' ? 'bg-blue-400 border-blue-500' : isDone ? 'bg-green-400 border-green-500' : 'bg-red-400 border-red-500'
                           return (
                             <div key={i} className="relative group">
                               {['kapandi', 'acilmadi'].includes(b.status)
                                 ? <span className="rounded border border-gray-500/40 bg-gray-700/50 px-1.5 py-0.5 text-[10px] font-bold text-gray-300">{getStatusLabel(b.status)}</span>
-                                : <div className={`w-4 h-4 rounded-full cursor-pointer border ${isDone ? 'bg-green-400 border-green-500' : 'bg-red-400 border-red-500'}`} />}
+                                : <div className={`w-4 h-4 rounded-full cursor-pointer border ${dotColor}`} title={getStatusLabel(b.status)} />}
                               <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 bg-gray-900 text-white text-[10px] rounded-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50 shadow-lg border border-gray-700">
                                 <div className="font-semibold">{b.label}</div>
                                 <div className={['kapandi', 'acilmadi'].includes(b.status) ? 'text-gray-300' : isDone ? 'text-green-400' : 'text-red-400'}>{getStatusLabel(b.status)}</div>
@@ -2944,6 +3025,11 @@ export default function AylikBeyanTakip() {
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex space-x-1">
+                              {beyan.type === 'edefter' ? EDEFTER_DURUM_SECENEKLERI.map(d => (
+                                <button key={d.v} onClick={() => updateBeyanStatus(selectedClient.id, beyan, d.v)} className={`px-2 py-1 rounded-lg border text-xs font-medium ${beyan.status === d.v ? d.cls : 'bg-blue-900/30 border-blue-700/40 text-gray-400 hover:text-white'}`}>
+                                  {d.label}
+                                </button>
+                              )) : <>
                               <button onClick={() => updateBeyanStatus(selectedClient.id, beyan, 'yapilamadi')} className={`p-1 rounded-lg transition-colors ${beyan.status === 'yapilamadi' ? 'bg-red-500/20 text-red-400' : 'text-gray-500 hover:text-red-400'}`} title="Yapilmadi">
                                 <AlertTriangle className="w-4 h-4" />
                               </button>
@@ -2961,6 +3047,7 @@ export default function AylikBeyanTakip() {
                                   <Send className="w-4 h-4" />
                                 </button>
                               )}
+                              </>}
                             </div>
                           </td>
                         </tr>

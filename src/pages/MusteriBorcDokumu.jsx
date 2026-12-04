@@ -478,9 +478,7 @@ export default function MusteriBorcDokumu() {
 
     if (secili === 'whatsapp' || secili === 'ikisi') {
       const tel = telefonlar(client)
-      if (client?.whatsappOptOut || client?.whatsapp_opt_out) {
-        hatalar.push('müşteri WhatsApp mesajı almak istemiyor')
-      } else if (!tel.length) {
+      if (!tel.length) {
         hatalar.push('telefon yok')
       } else {
         for (const t of tel) {

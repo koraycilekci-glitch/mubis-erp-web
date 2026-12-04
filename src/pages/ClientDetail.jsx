@@ -28,7 +28,7 @@ import { normalizeClientDate, normalizeRentalDates } from '../utils/clientForm'
 import { aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
 import {
   musteriSinifiYil, sinifYilHaritasi, sinifYiliniAyarla, edefterAktifYil, edefterPeriyotYil,
-  edefterYiliniAyarla, yilSecenekleri
+  edefterYiliniAyarla, yilSecenekleri, eimzaKullanimi, eimzaKullaniminiAyarla
 } from '../utils/musteriYilBilgileri'
 import { supabase } from '../lib/supabase'
 import KiraTalepOnay from '../components/KiraTalepOnay'
@@ -101,6 +101,7 @@ export default function ClientDetail() {
   const [tecilliYukleniyor, setTecilliYukleniyor] = useState(false)
   const [tahakkukTercihKaydediyor, setTahakkukTercihKaydediyor] = useState(false)
   const [waOptOutKaydediyor, setWaOptOutKaydediyor] = useState(false)
+  const [eimzaKullanimiKaydediyor, setEimzaKullanimiKaydediyor] = useState(false)
   const [tecilliDurum, setTecilliDurum] = useState('')
   const tecilliFileRef = useRef(null)
   const [hesapKodlari, setHesapKodlari] = useState([])
@@ -276,6 +277,10 @@ export default function ClientDetail() {
 
   // DVS otomatik giris
   const handleDVSLogin = async (portalType = 'dvs') => {
+    if (portalType === 'dvs-etebligat') {
+      navigate(`/admin/etebligatlar?musteri=${encodeURIComponent(client.id)}`)
+      return
+    }
     if (proxyReady && client?.dvsUsername && client?.dvsPassword) {
       await proxyLogin(portalType, { username: client.dvsUsername, password: client.dvsPassword })
     } else {
@@ -1210,6 +1215,16 @@ export default function ClientDetail() {
     const yama = { ...client, lucaBilgileri }
     if (yil === String(new Date().getFullYear())) yama.edefterPeriod = periyot
     await saveClient(yama)
+  }
+
+  const eimzaKullanimiDegistir = async (deger) => {
+    if (!client || eimzaKullanimiKaydediyor) return
+    setEimzaKullanimiKaydediyor(true)
+    try {
+      await saveClient({ lucaBilgileri: eimzaKullaniminiAyarla(client, deger) })
+    } finally {
+      setEimzaKullanimiKaydediyor(false)
+    }
   }
 
   // Musteri sinifi yil bazli secim
@@ -2536,7 +2551,7 @@ export default function ClientDetail() {
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <div>
                   <span className="text-gray-400 text-sm block">WhatsApp Otomatik Bildirim</span>
-                  <span className="text-gray-600 text-xs">Hatırlatmalar kapalıyken e-posta + portal bildirimi yine de gönderilir.</span>
+                  <span className="text-gray-600 text-xs">Yalnızca otomatik hatırlatmaları kapatır. Ödeme/borç ekranından elle yapılan WhatsApp ve e-posta gönderimleri bu ayardan etkilenmez; hatırlatmalar kapalıyken e-posta + portal bildirimi yine de gönderilir.</span>
                 </div>
                 <div className="flex items-center gap-2">
                   {waOptOutKaydediyor && <span className="text-yellow-400 text-xs">kaydediliyor...</span>}
@@ -3157,6 +3172,17 @@ export default function ClientDetail() {
                 )}
               </div>
             ))}
+          </div>
+          <div className="mt-3 p-3 bg-blue-900/20 rounded-xl">
+            <label className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-gray-400 text-sm">E-İmza Kullanımı</span>
+              <select value={eimzaKullanimi(client)} onChange={(e) => eimzaKullanimiDegistir(e.target.value)} disabled={eimzaKullanimiKaydediyor || isEditing} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm focus:outline-none focus:border-yellow-400 disabled:opacity-50">
+                <option value="">Seçilmedi</option>
+                <option value="mukellef">Mükellef</option>
+                <option value="musavir">Müşavir</option>
+              </select>
+            </label>
+            <p className="mt-2 text-xs text-gray-500">Müşavir seçilen müşteriler beyan ve e-Defter listelerinde yıldızla gösterilir.{isEditing ? ' Seçim için önce düzenlemeyi kaydedin veya iptal edin.' : ''}</p>
           </div>
           <div className="mt-3 p-3 bg-blue-900/20 rounded-xl space-y-2">
             <div className="flex items-center justify-between gap-3 flex-wrap">

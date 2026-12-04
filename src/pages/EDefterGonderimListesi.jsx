@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
+import EimzaMusavirYildizi from '../components/EimzaMusavirYildizi'
 import { musteriGirisBilgileriGetir } from '../utils/gibOdemeHelper'
 import { edefterSorgusuBaslat, edefterSorgusuBekle, edefterSorgusuDurdur } from '../services/edefterSorguService'
 import { EDEFTER_AYLAR, edefterAktif, edefterAyAraligi, edefterDonemEtiketi, edefterPeriyot } from '../utils/edefterGonderim'
@@ -79,6 +80,7 @@ function GonderimTablosu() {
   const mountedRef = useRef(true)
   const sonuclarRef = useRef({})
   const kayitZamanlayiciRef = useRef(null)
+  const kayitZinciriRef = useRef(Promise.resolve())
   const ayAraligi = useMemo(() => edefterAyAraligi(aylar), [aylar])
   const liste = useMemo(() => (clients || [])
     .filter(musteri => musteri.id != null && edefterAktif(musteri, yil))
@@ -136,24 +138,27 @@ function GonderimTablosu() {
     return () => { iptal = true }
   }, [])
 
-  // Sonuçları app_settings'e yaz (gecikmeli; çok sayıda hızlı yazmayı birleştirir)
+  const sonuclariKaliciKaydet = () => {
+    const simdi = new Date().getFullYear()
+    const temiz = {}
+    for (const [anahtar, deger] of Object.entries(sonuclarRef.current)) {
+      const kayitYili = Number(anahtar.split(':')[1])
+      if (Number.isFinite(kayitYili) && kayitYili >= simdi - 2) temiz[anahtar] = deger
+    }
+    const veri = JSON.stringify(temiz)
+    const islem = kayitZinciriRef.current.catch(() => {}).then(() => setAppSetting(SONUC_ANAHTARI, veri))
+    kayitZinciriRef.current = islem
+    return islem
+  }
+
   const sonuclariKaydet = () => {
     if (kayitZamanlayiciRef.current) clearTimeout(kayitZamanlayiciRef.current)
-    kayitZamanlayiciRef.current = setTimeout(async () => {
-      try {
-        const simdi = new Date().getFullYear()
-        const temiz = {}
-        for (const [anahtar, deger] of Object.entries(sonuclarRef.current)) {
-          const kayitYili = Number(anahtar.split(':')[1])
-          // Sadece son 2 yılı sakla; kayıt şişmesin.
-          if (Number.isFinite(kayitYili) && kayitYili >= simdi - 2) temiz[anahtar] = deger
-        }
-        sonuclarRef.current = temiz
-        await setAppSetting(SONUC_ANAHTARI, JSON.stringify(temiz))
+    kayitZamanlayiciRef.current = setTimeout(() => {
+      sonuclariKaliciKaydet().then(() => {
         if (mountedRef.current) setKayitHatasi('')
-      } catch (hata) {
+      }).catch(hata => {
         if (mountedRef.current) setKayitHatasi('Sonuçlar kaydedilemedi: ' + (hata?.message || 'bilinmeyen hata'))
-      }
+      })
     }, 700)
   }
 
@@ -297,8 +302,16 @@ function GonderimTablosu() {
       const temel = iptalRef.current
         ? `Sorgu durduruldu. ${tamamlanan} mükellef tamamlandı${ekler}.`
         : `${tamamlanan} mükellef sorgulandı${ekler}.`
+      try {
+        if (kayitZamanlayiciRef.current) clearTimeout(kayitZamanlayiciRef.current)
+        await sonuclariKaliciKaydet()
+      } catch (hata) {
+        setKayitHatasi('Sonuçlar kaydedilemedi: ' + (hata?.message || 'bilinmeyen hata'))
+        setOzet(`${temel} Kayıt başarısız; beyan takibe aktarılmadı.`)
+        return
+      }
       const aktarim = await beyanTakipeAktar(true)
-      const aktarimNotu = aktarim?.guncellenen ? ` ${aktarim.ayrinti}` : ''
+      const aktarimNotu = !aktarim ? ' Beyan takibe aktarım doğrulanamadı.' : aktarim.guncellenen ? ` ${aktarim.ayrinti}` : ''
       setOzet((hataMesajlari.length ? `${temel} Hata: ${hataMesajlari.join(' | ')}` : temel) + aktarimNotu)
     }
   }
@@ -588,7 +601,7 @@ function GonderimTablosu() {
                               className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500 focus:ring-offset-slate-900"
                             />
                             <span className="min-w-0">
-                              <span className="block whitespace-nowrap text-slate-100" title={musteriAdi(musteri)}>{musteriKisaAdi(musteri)}</span>
+                              <span className="block whitespace-nowrap text-slate-100" title={musteriAdi(musteri)}>{musteriKisaAdi(musteri)}<EimzaMusavirYildizi client={musteri} /></span>
                               <span className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500">
                                 {kimlikNo(musteri)}
                                 {sonuc?.atlandi && (

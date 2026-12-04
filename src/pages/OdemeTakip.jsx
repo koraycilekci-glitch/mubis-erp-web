@@ -3,7 +3,8 @@ import { useClients } from '../hooks/useClients'
 import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, deleteAylikUcretTarifesi, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
 import {
   DollarSign, Users, Search, FileSpreadsheet, FileText,
-  CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil
+  CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil,
+  Check, CheckCheck, LogOut
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import jsPDF from 'jspdf'
@@ -11,11 +12,22 @@ import autoTable from 'jspdf-autotable'
 import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdisi } from '../utils/numberFormat'
 import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
-import { sendBulkDebtNotifications, buildDebtPayload } from '../services/debtNotificationService'
+import { buildDebtPayload } from '../services/debtNotificationService'
+import { getClient } from '../services/clientService'
+import { ODEME_TEST_MESAJI, odemeGonderimAdresleri, odemeGonderimKuyrugunuCalistir } from '../utils/odemeGonderimKuyrugu'
 import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretBaslangicOncesiAy, ucretTarifeleri } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 import { validateTamiPaymentLink } from '../utils/tamiPaymentLink'
+import {
+  esmmTaslakOlustur,
+  faturaAciklamasi,
+  kapsananAylar,
+  odemeBilgiMesaji,
+  odemeGonderimKaydet,
+  odemeGonderimleriGetir,
+  odemeMesajiGonderWhatsApp,
+} from '../services/odemeBildirimService'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
@@ -112,12 +124,28 @@ export default function OdemeTakip() {
   // Toplu borc bildirimi (WhatsApp / Mail)
   const [selectedIds, setSelectedIds] = useState([])
   const [topluGonderiyor, setTopluGonderiyor] = useState(false)
-  // Sirali WhatsApp gonderim kuyrugu
-  const [waQueue, setWaQueue] = useState(null) // { liste: [{clientId, clientName, phone, message, opened}], index }
+  const [gonderimKuyrugu, setGonderimKuyrugu] = useState(null)
+  const [otomatikGonder, setOtomatikGonder] = useState(false)
+  const [mesajOnizleme, setMesajOnizleme] = useState('')
+  const kuyrukRef = useRef(null)
+  const durdurRef = useRef(false)
+  const calisiyorRef = useRef(false)
+  const ekranAcikRef = useRef(true)
+
+  useEffect(() => {
+    ekranAcikRef.current = true
+    return () => { ekranAcikRef.current = false; durdurRef.current = true }
+  }, [])
 
   // Ay hucrelerindeki Odeme Kaydi modal
-  const [odemeModal, setOdemeModal] = useState(null) // { clientId, name, ay, aylikUcret }
-  const [odemeForm, setOdemeForm] = useState({ tutar: '', odeme_tipi: 'nakit', odeme_tarihi: new Date().toISOString().split('T')[0], aciklama: '' })
+  const [odemeModal, setOdemeModal] = useState(null) // { clientId, name, kalem, aylikUcret }
+  const [odemeForm, setOdemeForm] = useState({ tutar: '', odeme_tipi: 'nakit', odeme_tarihi: new Date().toISOString().split('T')[0], aciklama: '', mesajGonder: true, faturaTaslak: true })
+  // Ödeme sonrası gönderim/taslak sonucu (modal kapanınca üstte gösterilir)
+  const [bildirimSonuc, setBildirimSonuc] = useState(null)
+  // Gönderilen ödeme mesajları listesi
+  const [mesajListesiAcik, setMesajListesiAcik] = useState(false)
+  const [mesajListesi, setMesajListesi] = useState([])
+  const [mesajListesiYukleniyor, setMesajListesiYukleniyor] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
 
@@ -132,6 +160,7 @@ export default function OdemeTakip() {
   const [borcSilinenId, setBorcSilinenId] = useState(null)
   const [oncekiModalId, setOncekiModalId] = useState(null)
   const [tasdikModalId, setTasdikModalId] = useState(null)
+  const [tasdikMesaj, setTasdikMesaj] = useState(true)
   const [tasdikSilinenId, setTasdikSilinenId] = useState(null)
 
   const FEE_ALANLARI = {
@@ -398,9 +427,10 @@ export default function OdemeTakip() {
 
   // ============ ODEME KAYDI MODAL ============
   // kalem: 1-12 (ay) veya 'Onceki Donem' / 'Defter Tasdik'
-  const openOdemeModal = (row, kalem) => {
+  const openOdemeModal = (row, kalem, secenekler = {}) => {
     setOncekiModalId(null)
     setTasdikModalId(null)
+    setBildirimSonuc(null)
     const donemKey = donemAnahtari(kalem)
     const mevcut = donemOdemeleri(row.clientPayments, donemKey)
     const oncekiYil = typeof kalem === 'string' ? /^Onceki Donem ([1-9]\d{3})$/.exec(kalem)?.[1] : null
@@ -421,9 +451,12 @@ export default function OdemeTakip() {
       tutar: varsayilanTutar > 0 ? formatTurkishInput(varsayilanTutar.toFixed(2)) : '',
       odeme_tipi: 'nakit',
       odeme_tarihi: new Date().toISOString().split('T')[0],
-      aciklama: ''
+      aciklama: '',
+      // Defter tasdik penceresinden gelindiyse o penceredeki seçim kullanılır.
+      mesajGonder: secenekler.defterMesaji ?? true,
+      faturaTaslak: true
     })
-    setOdemeModal({ clientId: row.id, name: row.name || row.company || 'Musteri', kalem, varsayilanTutar, mevcut, donemKey })
+    setOdemeModal({ clientId: row.id, name: row.name || row.company || 'Musteri', kalem, varsayilanTutar, mevcut, donemKey, musteri: row })
     setFormError('')
   }
 
@@ -480,13 +513,98 @@ export default function OdemeTakip() {
           donem
         })
       }
+      const mesajGonder = odemeForm.mesajGonder
+      const faturaTaslak = odemeForm.faturaTaslak
+      const musteri = odemeModal.musteri
       setOdemeModal(null)
-      const p = await getAllPayments()
-      setPayments(p)
+      const notlar = await odemeSonrasiBildirimler({ row: musteri, kalem, tutar, donem, mesajGonder, faturaTaslak })
+      setBildirimSonuc({ baslik: `${kalemBaslik(kalem)} ödemesi kaydedildi.`, notlar })
     } catch (err) {
       setFormError(err?.message || 'Ödeme kaydedilemedi.')
     } finally {
       setSaving(false)
+    }
+  }
+
+  // Ödeme kaydından sonra: güncel borç dökümüyle WhatsApp bilgi mesajı ve
+  // e-SMM fatura taslağı (seçilenlere göre).
+  const odemeSonrasiBildirimler = async ({ row, kalem, tutar, donem, mesajGonder, faturaTaslak }) => {
+    const notlar = []
+    const tasdikEslesme = /^Defter Tasdik(?: ([1-9]\d{3}))?$/.exec(String(kalem))
+    const oncekiEslesme = /^Onceki Donem(?: ([1-9]\d{3}))?$/.exec(String(donem || ''))
+    const tur = tasdikEslesme ? 'defter' : typeof kalem === 'number' ? 'aylik' : 'onceki'
+    const defterYil = tasdikEslesme?.[1] ? Number(tasdikEslesme[1]) : yil
+    const oncekiYil = oncekiEslesme?.[1] ? Number(oncekiEslesme[1]) : null
+
+    // Güncel borç: ödeme sonrası kayıtlardan yeniden hesaplanır.
+    let ozet = row
+    try {
+      const [f, p] = await Promise.all([getAllAccountingFees(), getAllPayments()])
+      setFees(f)
+      setPayments(p)
+      const fee = f.find(kayit => kayit.client_id === row.id) || null
+      ozet = hesaplaBorcOzeti(fee, p.filter(kayit => kayit.client_id === row.id), new Date(), row, yil)
+    } catch (e) {
+      console.warn('Ödeme sonrası borç özeti hesaplanamadı:', e)
+    }
+
+    const aylar = tur === 'aylik'
+      ? kapsananAylar({ baslangicAy: kalem, tutar, aylikTutarlar: ozet.aylikTutarlar || row.aylikTutarlar })
+      : []
+    const mesaj = odemeBilgiMesaji({
+      ad: row.name || row.company || 'Değerli Müşterimiz',
+      tur,
+      yil: defterYil,
+      aylar,
+      oncekiYil,
+      tutar,
+      ozet
+    })
+    const aciklama = faturaAciklamasi({ tur, yil: defterYil, aylar, oncekiYil })
+
+    if (mesajGonder) {
+      try {
+        await odemeMesajiGonderWhatsApp({
+          client: row,
+          clientId: row.id,
+          message: mesaj,
+          yil: defterYil,
+          ay: typeof kalem === 'number' ? kalem : null
+        })
+        notlar.push('WhatsApp ödeme bilgi mesajı gönderildi.')
+      } catch (e) {
+        notlar.push('WhatsApp mesajı gönderilemedi: ' + (e?.message || e))
+      }
+    }
+    if (faturaTaslak) {
+      try {
+        await esmmTaslakOlustur({ client: row, clientId: row.id, tutar, aciklama })
+        await odemeGonderimKaydet({
+          clientId: row.id,
+          channel: 'fatura',
+          status: 'hazir',
+          documentType: 'esmm_taslak',
+          year: defterYil,
+          month: typeof kalem === 'number' ? kalem : null
+        })
+        notlar.push('e-SMM fatura taslağı hazırlandı.')
+      } catch (e) {
+        notlar.push('Fatura taslağı hazırlanamadı: ' + (e?.message || e))
+      }
+    }
+    return notlar
+  }
+
+  const mesajListesiniAc = async () => {
+    setMesajListesiAcik(true)
+    setMesajListesiYukleniyor(true)
+    try {
+      setMesajListesi(await odemeGonderimleriGetir({ limit: 500 }))
+    } catch (e) {
+      console.error('Gönderilen mesajlar yüklenemedi:', e)
+      setMesajListesi([])
+    } finally {
+      setMesajListesiYukleniyor(false)
     }
   }
 
@@ -540,10 +658,7 @@ export default function OdemeTakip() {
 
   const sendLinkViaWhatsApp = async () => {
     if (!linkUrl) return
-    if (selectedClient?.whatsappOptOut || selectedClient?.whatsapp_opt_out) {
-      alert('Müşteri WhatsApp mesajı almak istemiyor; gönderim yapılmadı.')
-      return
-    }
+    // Elle gönderim: müşterinin otomatik bildirim izni burada engel DEĞİL.
     const phone = selectedClient?.phone || selectedClient?.telefon || ''
     if (!phone) {
       alert('Musterinin telefon numarasi kayitli degil. Musteri kartindan telefon girin.')
@@ -763,77 +878,100 @@ export default function OdemeTakip() {
 
   const tumunuSec = () => setSelectedIds(selectedIds.length === rows.length ? [] : rows.map(r => r.id))
 
-  const handleTopluGonder = async (channel) => {
-    if (selectedIds.length === 0) return
+  const kuyruguAyarla = (kuyruk) => {
+    kuyrukRef.current = kuyruk
+    if (ekranAcikRef.current) setGonderimKuyrugu(kuyruk)
+  }
+
+  const handleTopluGonder = (channel) => {
+    if (!selectedIds.length || calisiyorRef.current) return
+    const liste = selectedIds.map(id => {
+      const client = clients.find(item => String(item.id) === String(id))
+      return { clientId: id, clientName: client?.company || client?.name || 'Müşteri', durum: 'bekliyor', aciklama: '' }
+    })
+    durdurRef.current = false
+    setOtomatikGonder(false)
+    kuyruguAyarla({ channel, liste, mod: '', durduruldu: false })
+  }
+
+  const kuyrukDurumunuGuncelle = (index, durum) => {
+    const kuyruk = kuyrukRef.current
+    if (!kuyruk) return
+    const liste = [...kuyruk.liste]
+    liste[index] = { ...liste[index], ...durum }
+    kuyruguAyarla({ ...kuyruk, liste })
+  }
+
+  const kuyrukMesajiGonder = async (item, durduruldu, mod, channel) => {
+    const client = await getClient(item.clientId)
+    if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
+    // Elle/kuyrukla yapılan ödeme gönderimidir; otomatik bildirim izni engel değil.
+    const adresler = odemeGonderimAdresleri(client, channel)
+    if (!adresler.length) return { durum: 'atlandi', aciklama: channel === 'whatsapp' ? 'WhatsApp numarası yok' : 'E-posta adresi yok' }
+    const payload = mod === 'test' ? null : await buildDebtPayload(item.clientId)
+    if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
+    if (mod !== 'test' && !payload) return { durum: 'atlandi', aciklama: 'Borç yok veya borç bilgisi alınamadı' }
+    const mesaj = mod === 'test' ? ODEME_TEST_MESAJI : payload.message
     if (channel === 'whatsapp') {
-      // Sirali gonderim: her mesaj tek tek yazilir, siz gonderdikce siradakine gecilir
-      if (!confirm(`${selectedIds.length} müşteri için sıralı WhatsApp gönderimi başlatılsın mı?\n\nHer müşterinin mesajı tek tek açılacak; gönderdikçe "Sıradaki" ile devam edeceksiniz.\nBorcu olmayan müşteriler atlanır.`)) return
-      setTopluGonderiyor(true)
-      try {
-        const liste = []
-        for (const cid of selectedIds) {
-          const p = await buildDebtPayload(cid)
-          if (p) liste.push({ ...p, opened: false })
-        }
-        if (liste.length === 0) {
-          alert('Seçilen müşterilerde borç bulunamadı veya ücret kaydı yok.')
-          return
-        }
-        setWaQueue({ liste, index: 0 })
-        setSelectedIds([])
-      } catch (err) {
-        alert('Hazırlık hatası: ' + (err.message || 'Bilinmeyen hata'))
-      } finally {
-        setTopluGonderiyor(false)
+      const settings = await getSettings()
+      if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
+      const sonuc = await sendShareDocumentsViaWhatsApp({ phone: adresler[0], message: mesaj, settings, fallbackOnHelperFailure: false })
+      if (sonuc?.ok === false) throw new Error(sonuc.not || sonuc.reason || 'WhatsApp gönderimi doğrulanamadı')
+      if (getWhatsAppChannel(settings) === 'web') {
+        await logWhatsAppWebSend({ clientId: item.clientId, beyanType: 'muhasebe_borc', documentType: mod === 'test' ? 'test' : 'borc_bildirimi', target: adresler[0], status: sonuc?.otomatik ? 'sent' : 'pending' })
+        if (!sonuc?.otomatik) return { durum: 'bekliyor_onay', aciklama: 'WhatsApp açıldı; gönderim doğrulanmadı' }
       }
-      return
+      // 2.8.394: teslim durumu (gonderildi / iletildi / okundu) kuyruk satirina
+      // tasinir; arayuz WhatsApp'taki gibi tik gosterir.
+      return {
+        durum: 'gonderildi',
+        teslim: sonuc?.teslimDurumu || 'gonderildi',
+        aciklama: '',
+      }
     }
-    if (!confirm(`${selectedIds.length} müşteriye borç bildirimi (E-posta) göndermek istiyor musunuz?\n\nBorcu olmayan müşteriler atlanır.`)) return
+    let basarili = 0
+    const hatalar = []
+    for (const adres of adresler) {
+      if (durduruldu()) break
+      try {
+        await sendEmail({ toEmail: adres, toName: item.clientName, subject: mod === 'test' ? 'MUBİS test mesajı' : 'Muhasebe Borç Hatırlatması - MUBİS ERP', message: mesaj, clientId: item.clientId, beyanType: 'muhasebe_borc', documentType: mod === 'test' ? 'test' : 'borc_bildirimi', fallbackOnHelperFailure: false })
+        basarili++
+      } catch (error) {
+        hatalar.push(error?.message || 'Gönderim doğrulanamadı')
+      }
+    }
+    if (!basarili && !hatalar.length) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
+    if (hatalar.length || basarili < adresler.length) return { durum: 'kismi', aciklama: `${basarili}/${adresler.length} adres kabul edildi. ${hatalar[0] || 'Kalan adresler durduruldu.'}` }
+    return { durum: 'gonderildi', aciklama: `${basarili} adres için gönderim kabul edildi; teslim ayrıca doğrulanmalı` }
+  }
+
+  const kuyruguBaslat = async (mod) => {
+    const kuyruk = kuyrukRef.current
+    if (!kuyruk || calisiyorRef.current || (kuyruk.mod && kuyruk.mod !== mod)) return
+    if (!kuyruk.mod && !confirm(mod === 'test'
+      ? `Seçili ${kuyruk.liste.length} müşteriye gerçek test mesajı gönderilecek. Devam edilsin mi?`
+      : `Seçili ${kuyruk.liste.length} müşteri için borç bildirimi gönderilecek. Devam edilsin mi?`)) return
+    calisiyorRef.current = true
+    durdurRef.current = false
+    kuyruguAyarla({ ...kuyruk, mod, durduruldu: false })
     setTopluGonderiyor(true)
     try {
-      const result = await sendBulkDebtNotifications(selectedIds, channel)
-      if (result.failed === 0) {
-        alert(`${result.sent} müşteriye borç bildirimi gönderildi.`)
-      } else {
-        const ilkHata = result.errors[0]?.error || ''
-        alert(`${result.sent} gönderildi, ${result.failed} başarısız.${ilkHata ? `\nÖrnek hata: ${ilkHata}` : ''}`)
-      }
-      setSelectedIds([])
-    } catch (err) {
-      alert('Gönderim hatası: ' + (err.message || 'Bilinmeyen hata'))
+      await odemeGonderimKuyrugunuCalistir({
+        liste: kuyrukRef.current.liste,
+        otomatik: otomatikGonder,
+        durduruldu: () => durdurRef.current,
+        durumGuncelle: kuyrukDurumunuGuncelle,
+        gonder: (item, durduruldu) => kuyrukMesajiGonder(item, durduruldu, mod, kuyruk.channel)
+      })
     } finally {
-      setTopluGonderiyor(false)
+      calisiyorRef.current = false
+      if (ekranAcikRef.current) setTopluGonderiyor(false)
     }
   }
 
-  // Sirali WhatsApp: mesaji wa.me uzerinden ac
-  const waMesajiAc = async () => {
-    const aktif = waQueue?.liste[waQueue.index]
-    if (!aktif) return
-    if (!aktif.phone) { alert('Müşterinin WhatsApp numarası kayıtlı değil.'); return }
-    const waSonuc = await openWhatsAppWeb({ phone: aktif.phone, message: aktif.message })
-    if (waSonuc?.ok === false) {
-      alert(waSonuc?.not || waSonuc?.reason || 'WhatsApp mesajı gönderilemedi.')
-      return
-    }
-    setWaQueue(q => {
-      const liste = [...q.liste]
-      liste[q.index] = { ...liste[q.index], opened: true }
-      return { ...q, liste }
-    })
-  }
-
-  // Siradaki musteriye gec (veya bitir)
-  const waIlerle = () => {
-    setWaQueue(q => {
-      if (!q) return null
-      if (q.index + 1 >= q.liste.length) {
-        const acilan = q.liste.filter(x => x.opened).length
-        setTimeout(() => alert(`Tamamlandı! ${acilan}/${q.liste.length} müşteriye mesaj açıldı.`), 0)
-        return null
-      }
-      return { ...q, index: q.index + 1 }
-    })
+  const kuyruguDurdur = () => {
+    durdurRef.current = true
+    if (kuyrukRef.current) kuyruguAyarla({ ...kuyrukRef.current, durduruldu: true })
   }
 
   const HucreIkon = ({ durum }) => {
@@ -847,7 +985,45 @@ export default function OdemeTakip() {
     }
   }
 
-  const waAktif = waQueue ? waQueue.liste[waQueue.index] : null
+  const onizlemeMusterisi = gonderimKuyrugu?.liste.find(item => item.durum === 'bekliyor')
+  useEffect(() => {
+    let aktif = true
+    if (!onizlemeMusterisi || topluGonderiyor || gonderimKuyrugu?.mod === 'test') {
+      setMesajOnizleme('')
+      return () => { aktif = false }
+    }
+    setMesajOnizleme('Mesaj hazırlanıyor...')
+    buildDebtPayload(onizlemeMusterisi.clientId, { paymentLink: false }).then(payload => {
+      if (aktif) setMesajOnizleme(payload?.message || 'Borç yok veya borç bilgisi alınamadı.')
+    }).catch(() => { if (aktif) setMesajOnizleme('Mesaj önizlemesi hazırlanamadı.') })
+    return () => { aktif = false }
+  }, [onizlemeMusterisi?.clientId, topluGonderiyor, gonderimKuyrugu?.mod])
+
+  const kuyruktaBekleyen = gonderimKuyrugu?.liste.filter(item => item.durum === 'bekliyor').length || 0
+  // 2.8.394: kuyruk tamamlandi mi? (bekleyen yok ve en az bir islem yapildi)
+  const kuyrukTamamlandi = !!gonderimKuyrugu && kuyruktaBekleyen === 0 &&
+    gonderimKuyrugu.liste.some(item => ['gonderildi', 'hata', 'atlandi', 'kismi', 'bekliyor_onay'].includes(item.durum))
+  const kuyrukOzet = (() => {
+    if (!gonderimKuyrugu) return null
+    const say = (...d) => gonderimKuyrugu.liste.filter(i => d.includes(i.durum)).length
+    return {
+      gonderildi: say('gonderildi'),
+      hata: say('hata'),
+      atlandi: say('atlandi'),
+      kismi: say('kismi'),
+      toplam: gonderimKuyrugu.liste.length,
+    }
+  })()
+  const kuyrukDurumEtiketleri = { bekliyor: 'Bekliyor', gonderiliyor: 'Gönderiliyor', gonderildi: 'Gönderildi', bekliyor_onay: 'Gönderim doğrulanmadı', atlandi: 'Atlandı', kismi: 'Kısmen tamamlandı', hata: 'Hata' }
+  // 2.8.394: WhatsApp'taki gibi teslim tiki — tek tik: gönderildi,
+  // çift tik: iletildi, mavi çift tik: okundu.
+  const kuyrukTiki = (teslim) => {
+    const d = String(teslim || 'gonderildi')
+    if (d === 'okundu') return <CheckCheck className="w-4 h-4 text-sky-400" title="Okundu" aria-label="Okundu" />
+    if (d === 'iletildi') return <CheckCheck className="w-4 h-4 text-gray-400" title="İletildi" aria-label="İletildi" />
+    if (d === 'bekliyor') return <Clock className="w-4 h-4 text-gray-500" title="Bekliyor" aria-label="Bekliyor" />
+    return <Check className="w-4 h-4 text-gray-400" title="Gönderildi" aria-label="Gönderildi" />
+  }
 
   return (
     <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -887,6 +1063,10 @@ export default function OdemeTakip() {
               </button>
             </>
           )}
+          <button onClick={mesajListesiniAc} className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-blue-700 border border-blue-600/50 transition-colors"
+            title="Ödeme mesajlarının kime, hangi tarih/saatte ve hangi kanaldan gönderildiğini gösterir">
+            <MessageCircle className="w-4 h-4" /> Gönderilen Mesajlar
+          </button>
           <button onClick={exportExcel} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-green-500 transition-colors">
             <FileSpreadsheet className="w-4 h-4" /> Excel
           </button>
@@ -895,6 +1075,26 @@ export default function OdemeTakip() {
           </button>
         </div>
       </div>
+
+      {bildirimSonuc && (
+        <div className="mb-4 rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-3 text-sm text-green-200">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="font-semibold text-green-100">{bildirimSonuc.baslik}</p>
+              {bildirimSonuc.notlar?.length ? (
+                <ul className="mt-1 space-y-0.5 text-xs text-green-200/90">
+                  {bildirimSonuc.notlar.map((not, i) => <li key={i}>• {not}</li>)}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-green-200/80">Mesaj ve fatura taslağı seçilmedi.</p>
+              )}
+            </div>
+            <button type="button" onClick={() => setBildirimSonuc(null)} className="text-green-300/70 hover:text-white" aria-label="Kapat">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Ozet kartlari */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4 my-6">
@@ -1260,7 +1460,7 @@ export default function OdemeTakip() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>
-                    <button type="button" onClick={() => { setTasdikModalId(null); openOdemeModal(tasdikModalRow, kayit.donem) }}
+                    <button type="button" onClick={() => { setTasdikModalId(null); openOdemeModal(tasdikModalRow, kayit.donem, { defterMesaji: tasdikMesaj }) }}
                       className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
                       {kayit.kalan > 0 ? 'Ödeme gir' : 'Ödemeler'}
                     </button>
@@ -1279,6 +1479,13 @@ export default function OdemeTakip() {
               <div className="flex flex-wrap gap-2 pt-2">
                 <button type="button" onClick={() => openFeeModal(tasdikModalRow, 'defter_tasdik_ucreti')} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500">Tasdik ücreti gir / düzenle</button>
               </div>
+              <label className="flex items-start gap-2 rounded-lg border border-blue-700/40 bg-blue-950/30 p-3 cursor-pointer">
+                <input type="checkbox" checked={tasdikMesaj} onChange={(e) => setTasdikMesaj(e.target.checked)} className="mt-0.5 w-4 h-4 accent-green-500" />
+                <span className="text-xs text-gray-300">
+                  <span className="text-white font-medium">Ödeme girildiğinde dijital dönüşüm katkı payı mesajı gönder</span>
+                  <span className="block text-[11px] text-gray-400">"Sayın …, 2027 yılı dijital dönüşüm katkı payı olarak … TL kayıtlara işlenmiştir" biçiminde WhatsApp mesajı gönderilir. Fatura taslağı seçimi ödeme penceresindedir.</span>
+                </span>
+              </label>
             </div>
           </div>
         </div>
@@ -1418,6 +1625,30 @@ export default function OdemeTakip() {
                   placeholder="Açıklama"
                   className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400" />
               </label>
+              <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 p-3 space-y-2">
+                <p className="text-xs text-gray-300">Ödeme kaydedilince otomatik yapılacaklar</p>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input type="checkbox" checked={odemeForm.mesajGonder}
+                    onChange={(e) => setOdemeForm(f => ({ ...f, mesajGonder: e.target.checked }))}
+                    className="mt-0.5 w-4 h-4 accent-green-500" />
+                  <span className="text-xs text-gray-300">
+                    <span className="text-white font-medium flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5 text-green-400" /> WhatsApp ödeme bilgi mesajı gönder</span>
+                    Güncel borç dökümü (dönem / defter / önceki dönem) ile birlikte gönderilir.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input type="checkbox" checked={odemeForm.faturaTaslak}
+                    onChange={(e) => setOdemeForm(f => ({ ...f, faturaTaslak: e.target.checked }))}
+                    className="mt-0.5 w-4 h-4 accent-yellow-500" />
+                  <span className="text-xs text-gray-300">
+                    <span className="text-white font-medium flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-yellow-400" /> e-SMM fatura taslağı hazırla</span>
+                    Mal/hizmet: Muhasebe Hizmet Bedeli · G.V. stopajı %20 · KDV %20. e-SMM düzenleme ekranındaki Taslaklar listesine eklenir.
+                  </span>
+                </label>
+                {/^Defter Tasdik/.test(String(odemeModal.kalem)) && (
+                  <p className="text-[11px] text-blue-300">Defter tasdik ödemesi: mesaj "2026 yılı dijital dönüşüm katkı payı" olarak gönderilir.</p>
+                )}
+              </div>
               {odemeModal.mevcut?.length > 0 && (
                 <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 p-3">
                   <p className="text-xs text-gray-400 mb-2">Bu dönem için kayıtlı ödemeler (yanlış işaretlemeyi silebilirsiniz):</p>
@@ -1523,34 +1754,122 @@ export default function OdemeTakip() {
         </div>
       )}
 
-      {/* Sirali WhatsApp Gonderim Modal */}
-      {waAktif && (
+      {gonderimKuyrugu && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-blue-900 rounded-2xl border border-green-700/50 shadow-2xl w-full max-w-xl">
+          <div role="dialog" aria-modal="true" aria-labelledby="gonderim-baslik" className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
               <div>
-                <h3 className="text-lg font-bold text-white flex items-center gap-2"><MessageCircle className="w-5 h-5 text-green-400" /> Sıralı WhatsApp Gönderimi</h3>
-                <p className="text-gray-400 text-sm">{waQueue.index + 1} / {waQueue.liste.length} • {kisaAd(waAktif.clientName)} • Kalan Borç: {fmt(waAktif.kalanBorc)} TL</p>
+                <h3 id="gonderim-baslik" className="text-lg font-bold text-white flex items-center gap-2">{gonderimKuyrugu.channel === 'whatsapp' ? <MessageCircle className="w-5 h-5 text-green-400" /> : <Mail className="w-5 h-5 text-blue-300" />} Sıralı {gonderimKuyrugu.channel === 'whatsapp' ? 'WhatsApp' : 'E-posta'} Gönderimi</h3>
+                <p className="text-gray-300 text-sm">{gonderimKuyrugu.liste.length} müşteri • {kuyruktaBekleyen} bekliyor{gonderimKuyrugu.mod === 'test' ? ' • Test mesajı' : ''}</p>
               </div>
-              <button onClick={() => { if (confirm('Gönderimden çıkmak istiyor musunuz? Kalan müşteriler atlanacak.')) setWaQueue(null) }} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
+              <button type="button" aria-label="Gönderim penceresini kapat" disabled={topluGonderiyor && !kuyrukTamamlandi} onClick={() => kuyruguAyarla(null)} className="text-gray-400 hover:text-white p-1 disabled:opacity-40"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-5 space-y-4">
-              <textarea readOnly value={waAktif.message} rows={9}
-                className="w-full bg-blue-950/50 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm" />
-              {!waAktif.phone && <p className="text-red-400 text-xs">Bu müşterinin WhatsApp numarası kayıtlı değil — atlayabilirsiniz.</p>}
-              <div className="flex flex-wrap justify-end gap-2">
-                <button onClick={waIlerle} className="px-4 py-2 rounded-lg bg-blue-800/40 text-gray-300 text-sm hover:bg-blue-800/60">Atla</button>
-                {!waAktif.opened ? (
-                  <button onClick={waMesajiAc} disabled={!waAktif.phone} className="px-5 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-500 disabled:opacity-50">
-                    WhatsApp'ta Aç
-                  </button>
-                ) : (
-                  <button onClick={waIlerle} className="px-5 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-500">
-                    Gönderildi - Sıradaki
-                  </button>
-                )}
+              <p className="text-gray-300 text-sm">{gonderimKuyrugu.mod === 'test' ? ODEME_TEST_MESAJI : 'Her müşterinin güncel borç mesajı gönderim sırasında hazırlanır. Borcu olmayanlar atlanır.'}</p>
+              {gonderimKuyrugu.mod !== 'test' && onizlemeMusterisi && !topluGonderiyor && <div><p className="text-gray-300 text-xs mb-1">{onizlemeMusterisi.clientName} — mesaj önizlemesi</p><textarea readOnly value={mesajOnizleme} rows={6} className="w-full bg-blue-950/50 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm" /><p className="text-gray-400 text-xs">Gönderimde ödeme bağlantısı eklenebilir ve güncel borç yeniden hesaplanır.</p></div>}
+              <label className="flex items-center gap-2 text-white text-sm">
+                <input type="checkbox" checked={otomatikGonder} disabled={topluGonderiyor} onChange={event => setOtomatikGonder(event.target.checked)} /> Otomatik gönder
+              </label>
+              <p className="text-gray-300 text-xs">{otomatikGonder ? 'Bekleyen müşterilere sırayla gönderilir.' : 'Her müşteri için MUBİS’te gönder düğmesine tekrar basmanız gerekir.'} WhatsApp yardımcı/API üzerinden gönderilir; kabul edilmesi teslim edildiği anlamına gelmez.</p>
+              <div className="max-h-64 overflow-y-auto border border-blue-700/50 rounded-lg" aria-live="polite">
+                {gonderimKuyrugu.liste.map(item => (
+                  <div key={item.clientId} className="px-3 py-2 border-b border-blue-700/30 last:border-0 flex flex-wrap justify-between gap-2 text-sm">
+                    <span className="text-white break-words">{item.clientName}</span>
+                    <span className="flex items-center gap-1.5">
+                      {item.durum === 'gonderildi' && kuyrukTiki(item.teslim)}
+                      <span className={item.durum === 'hata' || item.durum === 'kismi' ? 'text-orange-300' : item.durum === 'gonderildi' ? 'text-green-300' : 'text-gray-300'}>{kuyrukDurumEtiketleri[item.durum]}{item.aciklama ? ` — ${item.aciklama}` : ''}</span>
+                    </span>
+                  </div>
+                ))}
               </div>
-              <p className="text-gray-500 text-[11px]">WhatsApp sekmesi açılır, mesaj otomatik yazılır. Gönderdikten sonra "Gönderildi - Sıradaki" ile devam edin.</p>
+              {gonderimKuyrugu.durduruldu && !kuyrukTamamlandi && <p className="text-yellow-300 text-xs">Durdurma istendi. Başlamış bir gönderim geri alınamaz; sonucu bekleyin. Bekleyenler siz yeniden başlatmadıkça gönderilmez.</p>}
+              {/* 2.8.394: gonderim bitti — ozet + cikis */}
+              {kuyrukTamamlandi && kuyrukOzet && (
+                <div role="status" className="rounded-lg border border-green-600/40 bg-green-500/10 p-3 text-sm text-green-200">
+                  <p className="font-semibold">Gönderim bitti.</p>
+                  <p className="mt-1 text-xs text-green-100/80">
+                    {kuyrukOzet.gonderildi} gönderildi
+                    {kuyrukOzet.hata ? ` · ${kuyrukOzet.hata} hata` : ''}
+                    {kuyrukOzet.atlandi ? ` · ${kuyrukOzet.atlandi} atlandı` : ''}
+                    {kuyrukOzet.kismi ? ` · ${kuyrukOzet.kismi} kısmi` : ''}
+                    {' '}(toplam {kuyrukOzet.toplam})
+                  </p>
+                </div>
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
+                {!kuyrukTamamlandi && <button type="button" onClick={kuyruguDurdur} disabled={!topluGonderiyor || gonderimKuyrugu.durduruldu} className="px-4 py-2 rounded-lg bg-red-700 text-white text-sm hover:bg-red-600 disabled:opacity-40">Durdur</button>}
+                {!gonderimKuyrugu.mod && <button type="button" onClick={() => kuyruguBaslat('test')} disabled={topluGonderiyor} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm hover:bg-blue-500 disabled:opacity-40">TEST</button>}
+                {!kuyrukTamamlandi && (!gonderimKuyrugu.mod || gonderimKuyrugu.mod === 'borc') && <button type="button" onClick={() => kuyruguBaslat('borc')} disabled={topluGonderiyor || !kuyruktaBekleyen} className="px-5 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-500 disabled:opacity-40">{gonderimKuyrugu.mod ? 'Sıradakini Gönder' : 'Gönder'}</button>}
+                {!kuyrukTamamlandi && gonderimKuyrugu.mod === 'test' && <button type="button" onClick={() => kuyruguBaslat('test')} disabled={topluGonderiyor || !kuyruktaBekleyen} className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-500 disabled:opacity-40">Sıradaki Testi Gönder</button>}
+                {/* Bitti: cikis dugmesi */}
+                {kuyrukTamamlandi && <button type="button" onClick={() => kuyruguAyarla(null)} className="px-5 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-500 inline-flex items-center gap-2"><LogOut className="w-4 h-4" /> Çıkış</button>}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gönderilen ödeme mesajları: kime, ne zaman, hangi kanaldan */}
+      {mesajListesiAcik && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setMesajListesiAcik(false)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between p-5 border-b border-blue-700/30">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2"><MessageCircle className="w-5 h-5 text-green-400" /> Gönderilen Mesajlar</h3>
+                <p className="text-sm text-gray-400">Ödeme bildirimleri, borç bildirimleri ve e-SMM taslakları — tarih/saat ve alıcı bilgisiyle.</p>
+              </div>
+              <button type="button" onClick={() => setMesajListesiAcik(false)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 overflow-y-auto">
+              {mesajListesiYukleniyor ? (
+                <p className="text-sm text-gray-400">Yükleniyor…</p>
+              ) : mesajListesi.length === 0 ? (
+                <p className="text-sm text-gray-400">Henüz gönderilmiş ödeme mesajı yok.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs uppercase tracking-wide text-gray-400 border-b border-blue-700/40">
+                        <th className="py-2 pr-3 whitespace-nowrap">Tarih / Saat</th>
+                        <th className="py-2 pr-3">Müşteri</th>
+                        <th className="py-2 pr-3 whitespace-nowrap">Kanal</th>
+                        <th className="py-2 pr-3">Kime</th>
+                        <th className="py-2 pr-3 whitespace-nowrap">Durum</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mesajListesi.map((kayit) => {
+                        const musteri = musteriById.get(String(kayit.client_id))
+                        const kanal = kayit.channel === 'email' ? 'Mail'
+                          : kayit.channel === 'fatura' ? 'Fatura taslağı'
+                            : 'WhatsApp'
+                        const durum = kayit.status === 'sent' ? 'Gönderildi'
+                          : kayit.status === 'pending' ? 'Onay bekliyor'
+                            : kayit.status === 'failed' ? 'Hata'
+                              : kayit.status === 'hazir' ? 'Taslak hazır' : kayit.status
+                        const hedef = kayit.channel === 'email' ? kayit.email
+                          : kayit.channel === 'fatura' ? (musteri ? 'Taslaklar listesinde' : '')
+                            : kayit.phone
+                        const tarih = kayit.sent_at ? new Date(kayit.sent_at).toLocaleString('tr-TR') : '-'
+                        return (
+                          <tr key={kayit.id} className="border-b border-blue-800/30 last:border-0 text-gray-300">
+                            <td className="py-2 pr-3 whitespace-nowrap">{tarih}</td>
+                            <td className="py-2 pr-3 text-white">{musteri ? (musteri.company || musteri.name) : `Müşteri ${kayit.client_id}`}</td>
+                            <td className={`py-2 pr-3 whitespace-nowrap ${kayit.channel === 'email' ? 'text-blue-300' : kanal === 'Fatura taslağı' ? 'text-yellow-300' : 'text-green-300'}`}>{kanal}</td>
+                            <td className="py-2 pr-3">{hedef || '-'}</td>
+                            <td className={`py-2 pr-3 whitespace-nowrap ${kayit.status === 'failed' ? 'text-red-300' : kayit.status === 'pending' ? 'text-yellow-300' : 'text-green-300'}`} title={kayit.error_message || ''}>
+                              {durum}{kayit.error_message ? ' — ' + kayit.error_message : ''}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="mt-4 flex justify-end">
+                <button type="button" onClick={mesajListesiniAc} disabled={mesajListesiYukleniyor} className="px-4 py-2 rounded-lg bg-blue-700 text-white text-sm hover:bg-blue-600 disabled:opacity-40">Yenile</button>
+              </div>
             </div>
           </div>
         </div>

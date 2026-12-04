@@ -517,6 +517,7 @@ export default function OdemeTakip() {
       const faturaTaslak = odemeForm.faturaTaslak
       const musteri = odemeModal.musteri
       setOdemeModal(null)
+      if (mesajGonder || faturaTaslak) setBildirimSonuc({ baslik: `${kalemBaslik(kalem)} ödemesi kaydedildi — mesaj/fatura hazırlanıyor…`, notlar: [] })
       const notlar = await odemeSonrasiBildirimler({ row: musteri, kalem, tutar, donem, mesajGonder, faturaTaslak })
       setBildirimSonuc({ baslik: `${kalemBaslik(kalem)} ödemesi kaydedildi.`, notlar })
     } catch (err) {

@@ -11,7 +11,7 @@ import { useClients } from '../hooks/useClients'
 import { clientDisplayName } from '../utils/clientDisplay'
 import { donemParcalari, yedekParcalari } from '../utils/faturaSorguDonemi'
 import { efaturaSorgula, dosyalariMubisYukle, edefterDokumleriniYukle, edefterTopluKopyala, faturaKopyalamaDosyalari, sorguYonleri, lucaDurumMetni, faturaIlerlemeMetni } from '../services/efaturaService'
-import { faturaAktarimAsamaMetni, faturaAktarimDurumlariniGetir, faturaAktariminiCalistir, lucaIslemiBelirsiz } from '../services/faturaAktarimService'
+import { faturaAktarimAsamaMetni, faturaAktarimDurumlariniGetir, faturaAktarimBekleyenKilidiniAc, faturaAktariminiCalistir, lucaIslemiBelirsiz } from '../services/faturaAktarimService'
 import { yardimciIsSunucu, gibLucaSorguDurdur } from '../utils/gibOdemeHelper'
 import FaturaListesiKarti from '../components/FaturaListesiKarti'
 
@@ -185,6 +185,24 @@ export default function FaturaSorgulama() {
       .catch(() => { if (aktif) setAktarimDurumHatasi(true) })
     return () => { aktif = false }
   }, [topluYil, topluAy, seciliId, sorguKapsam, topluSorguluyor])
+
+  const handleBekleyenKilidiAc = async (satir) => {
+    if (!confirm('Luca\'da İşlem Takip penceresinin kapandığını ve çalışan bir sorgu olmadığını doğruladınız mı? Onaylarsanız bu adım "Eksik adımları tamamla" ile yeniden sorgulanır.')) return
+    try {
+      await faturaAktarimBekleyenKilidiniAc({
+        clientId: satir.client_id,
+        yil: satir.yil || topluYil,
+        ay: satir.ay || topluAy,
+        tur: satir.tur,
+        yon: satir.yon,
+      })
+      const kayitlar = await faturaAktarimDurumlariniGetir({ yil: satir.yil || topluYil, ay: satir.ay || topluAy, clientId: sorguKapsam === 'tek' ? seciliId : null })
+      setKaliciAktarimlar(kayitlar)
+      setTopluMesaj('Luca işlem kilidi açıldı. "Eksik adımları tamamla" ile bu aktarımı sürdürebilirsiniz.')
+    } catch (hata) {
+      alert('Kilit açılamadı: ' + (hata.message || hata))
+    }
+  }
 
   const handleTopluSorgula = async (devam = sorguSecimi === 'eksik') => {
     const hedefler = sorguKapsam === 'tek' ? (seciliId ? [seciliId] : []) : topluSecili
@@ -1240,6 +1258,20 @@ if (hatalar.length) ozet.push('Hatalar: ' + hatalar.join(' | '))
                 <div className="font-medium">{musteri ? musteriAdi(musteri) : 'Müşteri ' + satir.client_id} / {etiket} / {satir.yon === 'alis' ? 'Alış' : 'Satış'}</div>
                 <div className="text-xs text-gray-300">{faturaAktarimAsamaMetni(satir.durum)}</div>
                 {satir.durum?.not && <div className="text-xs text-gray-400">{satir.durum.not}</div>}
+                {satir.durum?.sorun === 'bekliyor' && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-amber-300">Luca işlemi doğrulanamadı.</span>
+                    <button
+                      type="button"
+                      onClick={() => handleBekleyenKilidiAc(satir)}
+                      disabled={topluSorguluyor || tekSorguluyor}
+                      className="rounded-lg border border-amber-500/60 px-2.5 py-1 text-xs text-amber-200 hover:bg-amber-500/10 disabled:opacity-40"
+                      title="Luca'da İşlem Takip penceresi kapandıysa bu kaydın kilidini açar; ardından Eksik adımları tamamla ile sürdürün"
+                    >
+                      Luca'da işlem yok — kilidi aç
+                    </button>
+                  </div>
+                )}
               </li>
             })}
           </ul>

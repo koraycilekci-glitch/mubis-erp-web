@@ -37,6 +37,23 @@ export async function faturaAktarimDurumlariniGetir({ yil, ay, clientId }) {
   return data || []
 }
 
+// Luca'da İşlem Takip penceresi kapandığı halde "bekliyor" olarak kalan
+// aktarım kaydının kilidini açar. Kullanıcı Luca'da çalışan sorgu olmadığını
+// doğruladıktan sonra çağrılır; sonrasında "Eksik adımları tamamla" ile
+// doğrulanmamış adım yeniden sorgulanır.
+export async function faturaAktarimBekleyenKilidiniAc({ clientId, yil, ay, tur, yon }) {
+  const anahtar = { client_id: clientId, yil: Number(yil), ay: Number(ay), tur, yon }
+  const { data, error } = await supabase.from(tablo).select('durum').match(anahtar).maybeSingle()
+  if (error) throw error
+  if (!data) return false
+  const durum = { ...(data.durum || {}), is: null, sorun: null }
+  const { error: hata } = await supabase.from(tablo)
+    .update({ durum, updated_at: new Date().toISOString() })
+    .match(anahtar)
+  if (hata) throw hata
+  return true
+}
+
 export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parcalar, devam, onarim = false, iptalKontrol, onDurum, onKayit }) {
   const anahtar = { client_id: client.id, yil: Number(yil), ay: Number(ay), tur, yon }
   const lease = crypto.randomUUID()
@@ -94,7 +111,7 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
   let kapsam = parcalar.map(parcaAnahtari).join(';')
   try {
     if (devam && durum.sorun === 'bekliyor' && !durum.is) {
-      throw Object.assign(new Error('Önceki Luca işleminin sonucu izlenemiyor. Luca’da işlemin bittiğini veya durdurulduğunu doğrulamadan yeni sorgu başlatmayın.'), { code: 'AKTARIM_BEKLIYOR' })
+      throw Object.assign(new Error('Önceki Luca işleminin sonucu izlenemiyor. Luca’da İşlem Takip penceresinin kapandığını doğruladıysanız "Kayıtlı fatura aktarım durumu" bölümünden "Luca’da işlem yok" düğmesine basın; ardından "Eksik adımları tamamla" ile sürdürün.'), { code: 'AKTARIM_BEKLIYOR' })
     }
     if (durum.is && (!devam || durum.kapsam !== kapsam)) {
       throw Object.assign(new Error('Önceki VPS işi izlenmeli. Aynı dönem ve sorgu aralığıyla Eksik adımları tamamla seçeneğini kullanın.'), { code: 'AKTARIM_BEKLIYOR' })

@@ -4,6 +4,7 @@
 // sonucunu taşır: toplam, detay (SGK: gz/sadeceBorclar; vergi: vadesiGecmis/
 // vadesiGelmemis) ve mesaj.
 import { supabase } from '../lib/supabase'
+import { sgkBorcKaydiDuzelt } from '../utils/sgkBorc'
 
 const sayi = (v) => {
   const n = Number(v)
@@ -86,7 +87,22 @@ export function borcOzetle(kayitlar) {
       if (storedAy) k.detayAy = storedAy
     }
   }
-  return sonuc
+  // Eski/bozuk SGK kayıtlarında tekrarlanan borç satırlarını düzelt
+  return sonuc.map((k) => {
+    if (k.tip !== 'sgk' || !k.detay) return k
+    const duz = sgkBorcKaydiDuzelt({
+      kalemler: k.detay.kalemler,
+      toplam: k.toplam,
+      sadeceBorclar: sayi(k.detay.sadeceBorclar),
+      gz: sayi(k.detay.gz)
+    })
+    if (!duz.duzeltildi) return k
+    return {
+      ...k,
+      toplam: duz.toplam,
+      detay: { ...k.detay, sadeceBorclar: duz.sadeceBorclar, gz: duz.gz, kalemler: duz.kalemler }
+    }
+  })
 }
 
 // 2.8.39: Belirtilen günden eski borç sonuçlarını SİLER. Borç anlık bir

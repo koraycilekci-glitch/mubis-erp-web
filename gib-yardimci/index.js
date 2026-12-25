@@ -16090,8 +16090,16 @@ const ISLER = {
             let emanetToplam = 0;
             let borcToplam = 0;
             let gzToplam = 0;
+            let sgkToplamSadece = null;
+            let sgkToplamGz = null;
             const yuvarla = (n) => n == null ? null : Math.round(n * 100) / 100;
+            const kurusOlarak = (n) => (Number(n) || 0);
             for (const tb of document.querySelectorAll("table")) {
+              // 2.8.483: SGK sayfasi ic ice (layout) tablolar kullaniyor; dis tablolar
+              // ic tablonun satirlarini da icerir. Yalnizca yaprak (icinde tablo
+              // olmayan) tabloyu oku ki ayni borc satiri 2-3 kez sayilmasin
+              // (or. 130.351,68 -> 260.039,59).
+              if (tb.querySelector("table")) continue;
               const trlar = [...tb.querySelectorAll("tr")];
               const baslikTr = trlar.find((tr) => /DONEM YIL|DONEM NO|PRIM BORCU|SADECE BORCLAR|AYLIK PRIM|TAHSIL|EMANET/i.test(normalize(tr.textContent)));
               if (!baslikTr) continue;
@@ -16132,6 +16140,15 @@ const ISLER = {
               } else if (gzIndeksler.length) {
                 gzIdx = gzIndeksler[gzIndeksler.length - 1];
               }
+              // Borc kalemi kolonlari: Prim, Isizlik, Egitime Katki, Ozel Islem,
+              // Idari Para Cezasi, Damga... (GZ ve toplam kolonlari haric).
+              const borcKolonlari = [];
+              for (const [i, ad] of kolonAdi) {
+                if (!ad.includes("BORCU")) continue;
+                if (ad.includes("GZ") || ad.includes("GECIKME")) continue;
+                if (ad.includes("SADECE") || ad.includes("TOPLAM")) continue;
+                borcKolonlari.push(i);
+              }
               const veriTrleri = trlar.filter((tr) => tr !== baslikTr && [...tr.querySelectorAll("td")].some((td) => parsePara(td.textContent) !== null));
               if (!veriTrleri.length) {
                 tabloBos = true;
@@ -16151,7 +16168,7 @@ const ISLER = {
                     const vals = [...degerMap.values()];
                     if (vals.length) tutar = vals[vals.length - 1];
                   }
-                  if (tutar !== null) emanetToplam += tutar;
+                  if (tutar !== null) emanetToplam += kurusOlarak(tutar);
                 }
                 continue;
               }
@@ -16166,21 +16183,37 @@ const ISLER = {
                 const hucreOku = (idx) => idx >= 0 && degerMap.has(idx) ? degerMap.get(idx) : null;
                 const metinler = [...tr.querySelectorAll("td, th")].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim());
                 const metin = normalize(tr.textContent);
-                if (/TOPLAM|SADECE BORCLAR TOPLAMI|GENEL TOPLAM|OZET/i.test(metin)) continue;
                 const sadece = hucreOku(sadeceIdx);
                 const kalan = hucreOku(kalanIdx);
-                const prim = hucreOku(primIdx);
-                const issizlik = hucreOku(issizlikIdx);
                 const odenen = hucreOku(odenenIdx);
-                let tutar = null;
-                if (kalan !== null) tutar = kalan;
-                else if (sadece !== null) tutar = sadece;
-                else if (prim !== null || issizlik !== null) tutar = (prim || 0) + (issizlik || 0) - (odenen || 0);
-                if (tutar === null) continue;
-                const gz2 = hucreOku(gzIdx) || 0;
                 const donemYil = donemIdx >= 0 && metinler[donemIdx] ? metinler[donemIdx] : "";
                 const donemAy = ayIdx >= 0 && metinler[ayIdx] ? metinler[ayIdx] : "";
                 const donem = donemAy ? (donemYil + "/" + String(donemAy).padStart(2, "0")) : donemYil;
+                // Toplam/ozet satiri: donem bos. SGK'nin kendi "Sadece Borclar
+                // Toplami" ve GZ toplamini buradan al; borc satiri olarak ekleme.
+                if (!donemYil && !donemAy) {
+                  if (sadece !== null) sgkToplamSadece = (sgkToplamSadece || 0) + kurusOlarak(sadece);
+                  if (gzIdx >= 0) {
+                    const tgz = hucreOku(gzIdx);
+                    if (tgz !== null) sgkToplamGz = (sgkToplamGz || 0) + kurusOlarak(tgz);
+                  }
+                  continue;
+                }
+                if (/TOPLAM|SADECE BORCLAR TOPLAMI|GENEL TOPLAM|OZET/i.test(metin)) continue;
+                let tutar = null;
+                if (kalan !== null) tutar = kurusOlarak(kalan);
+                else if (sadece !== null) tutar = kurusOlarak(sadece);
+                else if (borcKolonlari.length) {
+                  let toplamKalem = 0;
+                  let bulundu = false;
+                  for (const idx of borcKolonlari) {
+                    const v = hucreOku(idx);
+                    if (v !== null) { toplamKalem += kurusOlarak(v); bulundu = true; }
+                  }
+                  if (bulundu) tutar = yuvarla(toplamKalem - kurusOlarak(odenen || 0));
+                }
+                if (tutar === null) continue;
+                const gz2 = kurusOlarak(hucreOku(gzIdx) || 0);
                 const durum = durumIdx >= 0 && metinler[durumIdx] ? metinler[durumIdx] : "";
                 const tur = turIdx >= 0 && metinler[turIdx] ? metinler[turIdx] : "";
                 satirVerileri.push({ donem, durum, tur, tutar, gz2 });
@@ -16189,26 +16222,21 @@ const ISLER = {
                 tabloBos = true;
                 continue;
               }
-              // Toplam row tespiti: bir satirin tutari digerlerinin toplamina esitse at
-              const filtreli = satirVerileri.filter((r, i) => {
-                if (satirVerileri.length <= 1) return true;
-                const digerleri = satirVerileri.filter((_, j) => j !== i).reduce((a, r2) => a + r2.tutar, 0);
-                if (Math.abs(r.tutar - digerleri) < 0.02) return false;
-                return true;
-              });
-              for (const r of filtreli) {
+              for (const r of satirVerileri) {
                 const satirToplam = yuvarla(r.tutar + r.gz2);
                 kalemler.push({ donem: r.donem, durum: r.durum, tur: r.tur, borc: yuvarla(r.tutar), gz: yuvarla(r.gz2), toplam: satirToplam });
               }
-              borcToplam += filtreli.reduce((a, r) => a + r.tutar, 0);
-              gzToplam += filtreli.reduce((a, r) => a + r.gz2, 0);
+              borcToplam += satirVerileri.reduce((a, r) => a + r.tutar, 0);
+              gzToplam += satirVerileri.reduce((a, r) => a + r.gz2, 0);
             }
             const netBorc = Math.max(0, borcToplam - emanetToplam);
             if (emanetToplam > 0) {
               kalemler.push({ donem: "", durum: "Emanet", tur: "Emanetteki tahsilatlar (borcu azaltir)", borc: -yuvarla(emanetToplam), gz: 0, toplam: -yuvarla(emanetToplam) });
             }
-            borcDeger = yuvarla(netBorc);
-            gzDeger = yuvarla(Math.max(0, gzToplam));
+            // SGK'nin kendi toplam satiri (Sadece Borclar Toplami) varsa onu kullan;
+            // eski donemlerin kucuk negatif/duzeltme satirlari bu toplama dahil degildir.
+            borcDeger = yuvarla(sgkToplamSadece !== null ? Math.max(0, sgkToplamSadece - emanetToplam) : netBorc);
+            gzDeger = yuvarla(Math.max(0, sgkToplamGz !== null ? sgkToplamGz : gzToplam));
             if (borcDeger === 0 && gzDeger === 0) tabloBos = (kalemler.length === 0);
             return { borcDeger, gzDeger, tabloBos, kalemler, emanetToplam };
 
@@ -34091,7 +34119,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.482";
+var SURUM = "2.8.483";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

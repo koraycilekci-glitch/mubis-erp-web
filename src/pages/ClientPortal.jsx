@@ -64,6 +64,7 @@ import { krediKartiHasilatGetir, dvsSorgula } from '../services/dvsSorguService'
 import { ublAyikla, faturaHtmlOlustur, gomuluXsltGorunumu } from '../utils/faturaGorunum'
 import FisModal from '../components/FisModal'
 import { gibBorcSorgula, sgkBorcSorgula, borcSonucuKaydet, borcSonucuGetir } from '../utils/gibOdemeHelper'
+import { sgkBorcKaydiDuzelt } from '../utils/sgkBorc'
 import { YARDIMCI_EXE_URL } from '../config/indirmeLinkleri'
 // YardimciSurumUyari App.jsx'te global render ediliyor; burada import gerekmez
 
@@ -294,7 +295,9 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
       if (kalemler.length) setBorcKalemler(prev => ({ ...prev, vergi: kalemler }))
       if (v.ts) setBorcSorguTs(prev => ({ ...prev, vergi: v.ts }))
     }
-    const uygulaSgk = (s) => {
+    const uygulaSgk = (sHam) => {
+      // Eski/bozuk kayıtlarda (iç içe tablo) tekrarlanan borç satırlarını düzelt
+      const s = sgkBorcKaydiDuzelt(sHam) || sHam
       setSgkBorcu(s.toplam || 0)
       setSgkSadeceBorclar(s.sadeceBorclar || 0)
       setSgkGecikmeZammi(s.gz || 0)

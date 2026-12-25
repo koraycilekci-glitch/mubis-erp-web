@@ -1,6 +1,6 @@
 {
-  "surum": "2.8.482",
+  "surum": "2.8.483",
   "notlar": [
-    "Mail gonderimi: gonderim kaydina SMTP Message-ID (Kayit No) yazilir; boylece mailin sunucuya teslim edildigi kayittan izlenir."
+    "SGK borc sorgusu: ic ice tablolarda ayni donemin birden fazla kez toplanmasi duzeltildi; toplam SGK 'Sadece Borclar Toplami' satirindan alinir."
   ]
 }

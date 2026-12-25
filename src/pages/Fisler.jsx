@@ -89,7 +89,7 @@ export default function Fisler() {
       const res = await okcBildirimGetir({ clientId: Number(yukMusteri), yil: yukYil, ay: yukAy, detay: true })
       const kayitlar = Array.isArray(res?.kayitlar) ? res.kayitlar : []
       setOkcKayitlar(kayitlar)
-      setOkcSorguTarihi(new Date().toISOString().slice(0, 10))
+      setOkcSorguTarihi(res?.kaydedildi === false ? '' : new Date().toISOString().slice(0, 10))
       if (res?.kayitHatasi) { setOkcHata(res.kayitHatasi); setOkcMesaj(''); return }
       setOkcMesaj(res?.mesaj || (kayitlar.length
         ? `${kayitlar.length} ÖKC bildirimi ayrıntılarıyla alındı.`
@@ -142,6 +142,31 @@ export default function Fisler() {
       return { kalemler: oranlariTopla(kalemler), etiket: `Elle girilen Z raporu satırları (${dolu.length} satır)` }
     }
     return { kalemler: zRaporuKalemleri(zRaporlari), etiket: `Kayıtlı günlük Z raporları (${zRaporlari.length} kayıt)` }
+  }, [elleSatirlar, zRaporlari])
+
+  // Z raporlarında toplanan kredi kartı / nakit hasılat (ÖKC GİB sorgusuyla karşılaştırma için).
+  // Elle girilen Z raporu satırında kart = toplam − nakit; kayıtlı Z raporlarında alanlar okunur.
+  const zOdemeler = useMemo(() => {
+    const yuvarla = (v) => Math.round((Number(v) || 0) * 100) / 100
+    const dolu = (elleSatirlar || []).filter(s => elleSatirHesap(s).toplam > 0)
+    if (dolu.length) {
+      let nakit = 0, kart = 0
+      for (const s of dolu) {
+        const h = elleSatirHesap(s)
+        nakit += h.nakit
+        kart += h.kredi
+      }
+      return { nakit: yuvarla(nakit), kart: yuvarla(kart), nakitEksik: 0, kartEksik: 0 }
+    }
+    const topla = (alan) => {
+      const varOlan = zRaporlari.filter(f => f[alan] != null && Number.isFinite(Number(f[alan])))
+      return {
+        tutar: varOlan.length ? yuvarla(varOlan.reduce((a, f) => a + Number(f[alan]), 0)) : null,
+        eksik: zRaporlari.length - varOlan.length
+      }
+    }
+    const nakit = topla('nakit'), kart = topla('kredi')
+    return { nakit: nakit.tutar, kart: kart.tutar, nakitEksik: nakit.eksik, kartEksik: kart.eksik }
   }, [elleSatirlar, zRaporlari])
 
   const ozet = useMemo(() => {
@@ -766,22 +791,21 @@ export default function Fisler() {
         />
       )}
 
-      {/* ÖKC Hasılat Sorgulama Dökümü + Z Raporu Karşılaştırması
-          (Elle Ekle → Z Raporu seçilince otomatik görünür; düğmeyle canlı sorgulanır) */}
-      {(okcKayitlar.length > 0 || okcYukleniyor || okcHata || (elleAcik && elleTip === 'z')) && (
-        <div className="mb-4">
-          <OkcHasilatKarsilastirma
-            okcKayitlar={okcKayitlar}
-            okcYukleniyor={okcYukleniyor}
-            okcHata={okcHata}
-            okcMesaj={okcMesaj}
-            okcSorguTarihi={okcSorguTarihi}
-            zKalemler={okcZKalemleri.kalemler}
-            zEtiket={okcZKalemleri.etiket}
-            onSorgula={okcSorgula}
-          />
-        </div>
-      )}
+      {/* ÖKC Hasılat Sorgulama Dökümü + Z Raporu Satış / Kredi Kartı Karşılaştırması
+          (Henüz sorgulama yapılmadıysa da "Durum Sorgula" düğmesi görünür) */}
+      <div className="mb-4">
+        <OkcHasilatKarsilastirma
+          okcKayitlar={okcKayitlar}
+          okcYukleniyor={okcYukleniyor}
+          okcHata={okcHata}
+          okcMesaj={okcMesaj}
+          okcSorguTarihi={okcSorguTarihi}
+          zKalemler={okcZKalemleri.kalemler}
+          zEtiket={okcZKalemleri.etiket}
+          zOdemeler={zOdemeler}
+          onSorgula={okcSorgula}
+        />
+      </div>
 
       {/* Tablo */}
       <div className="bg-blue-950/40 border border-blue-800/40 rounded-2xl overflow-hidden">

@@ -1,4 +1,4 @@
-import { Receipt, RefreshCw, Loader2, ArrowRightLeft } from 'lucide-react'
+import { Receipt, RefreshCw, Loader2, ArrowRightLeft, CreditCard } from 'lucide-react'
 import { okcHasilatOzeti } from '../utils/okcHasilat'
 import { fisDetaylariniDogrula } from '../utils/fisDetay'
 
@@ -67,6 +67,7 @@ export default function OkcHasilatKarsilastirma({
   okcSorguTarihi = '',
   zKalemler = [],
   zEtiket = '',
+  zOdemeler = null,
   onSorgula = null,
 }) {
   const kayitlar = Array.isArray(okcKayitlar) ? okcKayitlar : []
@@ -78,11 +79,17 @@ export default function OkcHasilatKarsilastirma({
   const okcVar = kayitlar.length > 0
   const zVar = (zKalemler || []).length > 0
 
+  // Karşılaştırma tablosunun TOPLAM satırı, yukarıdaki oran satırlarının toplamı
+  // olmalıdır; aksi halde GİB'in "Toplam KDV Tutarı" kalemiyle oran bazlı KDV
+  // toplamı farklı olduğunda KDV Farkı satırlarla tutarsız çıkar.
   const zToplamSatis = (zKalemler || []).reduce((s, k) => s + (Number(k.satis) || 0), 0)
   const zToplamKdv = (zKalemler || []).reduce((s, k) => s + (Number(k.kdv) || 0), 0)
-  const okcSatis = ozet.bildirilen.satis != null ? ozet.bildirilen.satis : okcKalemler.reduce((s, k) => s + k.satis, 0)
-  const okcKdv = ozet.bildirilen.kdv != null ? ozet.bildirilen.kdv : okcKalemler.reduce((s, k) => s + k.kdv, 0)
-  const okcMatrah = ozet.bildirilen.matrah != null ? ozet.bildirilen.matrah : okcKalemler.reduce((s, k) => s + k.matrah, 0)
+  const okcKalemSatis = okcKalemler.reduce((s, k) => s + k.satis, 0)
+  const okcKalemKdv = okcKalemler.reduce((s, k) => s + k.kdv, 0)
+  const okcKalemMatrah = okcKalemler.reduce((s, k) => s + k.matrah, 0)
+  const okcSatis = okcKalemler.length ? okcKalemSatis : ozet.bildirilen.satis
+  const okcKdv = okcKalemler.length ? okcKalemKdv : ozet.bildirilen.kdv
+  const okcMatrah = okcKalemler.length ? okcKalemMatrah : ozet.bildirilen.matrah
 
   return (
     <div className="bg-blue-950/40 border border-blue-700/50 rounded-2xl p-4 space-y-4">
@@ -103,10 +110,18 @@ export default function OkcHasilatKarsilastirma({
       {okcHata && <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-sm text-red-300">{okcHata}</div>}
 
       {!okcVar && !okcYukleniyor && (
-        <p className="text-xs text-gray-400">
-          Bu müşteri ve dönem için kayıtlı ÖKC hasılat sorgusu yok. <b className="text-gray-300">ÖKC Fiş Hasılat Sorgula</b> düğmesiyle
-          GİB ÖKC Aylık Satış Rapor Bildirimlerini sorgulayabilirsiniz.
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+          <span>
+            Bu müşteri ve dönem için kayıtlı ÖKC hasılat sorgusu yok. <b className="text-gray-300">Durum Sorgula</b> düğmesiyle
+            GİB ÖKC Aylık Satış Rapor Bildirimlerini sorgulayabilirsiniz.
+          </span>
+          {onSorgula && (
+            <button type="button" onClick={onSorgula}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-600/80 text-white hover:bg-amber-500 transition">
+              <RefreshCw className="w-3.5 h-3.5" /> Durum Sorgula
+            </button>
+          )}
+        </div>
       )}
 
       {okcVar && (
@@ -125,6 +140,12 @@ export default function OkcHasilatKarsilastirma({
               </div>
             ))}
           </div>
+          {ozet.kdvFarki != null && Math.abs(ozet.kdvFarki) >= 0.01 && (
+            <p className="text-[11px] text-amber-300">
+              Not: GİB’in bildirdiği toplam KDV ({para(ozet.bildirilen.kdv)} ₺) ile KDV oranlarından hesaplanan toplam ({para(ozet.toplam.kdv)} ₺)
+              arasında {isaretli(ozet.kdvFarki)} ₺ fark bulunuyor. Karşılaştırma tablosu oran bazlı toplamları kullanır.
+            </p>
+          )}
 
           {okcKalemler.length > 0 ? (
             <div className="overflow-x-auto rounded-lg border border-blue-800/40">
@@ -224,6 +245,57 @@ export default function OkcHasilatKarsilastirma({
           <p className="text-[11px] text-gray-500 mt-2">
             Fark = Z Raporu − ÖKC Sorgu. <span className="text-amber-300 font-semibold">+</span> Z raporu ÖKC'den fazla,
             <span className="text-rose-300 font-semibold"> −</span> Z raporu ÖKC'den az demektir. Tutarlar KDV dahildir.
+          </p>
+        </div>
+      )}
+
+      {/* Z Raporu ↔ ÖKC Kredi Kartı / Nakit Hasılat Karşılaştırması */}
+      {(zVar || okcVar || okcMesaj) && (
+        <div className="pt-3 border-t border-blue-800/40">
+          <h4 className="text-sm font-semibold text-white flex items-center gap-2 mb-2">
+            <CreditCard className="w-4 h-4 text-amber-400" />
+            Günlük Z Raporları ↔ ÖKC Kredi Kartı Hasılatı Karşılaştırması
+            <span className="text-xs font-normal text-gray-400">{zEtiket}</span>
+          </h4>
+          <div className="overflow-x-auto rounded-lg border border-blue-800/40">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-[#13224a] text-gray-300">
+                  <th className="px-3 py-2 text-left font-semibold">Ödeme Türü</th>
+                  <th className="px-3 py-2 text-right font-semibold">Z Raporu</th>
+                  <th className="px-3 py-2 text-right font-semibold">ÖKC (GİB)</th>
+                  <th className="px-3 py-2 text-right font-semibold">Fark (Z − ÖKC)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  { etiket: 'Kredi Kartı Hasılatı', z: zOdemeler?.kart ?? null, okc: ozet.odemeler?.kart?.tutar ?? null, eksik: zOdemeler?.kartEksik || 0 },
+                  { etiket: 'Nakit Hasılat', z: zOdemeler?.nakit ?? null, okc: ozet.odemeler?.nakit?.tutar ?? null, eksik: zOdemeler?.nakitEksik || 0 },
+                ].map((satir) => {
+                  const fark = satir.z != null && satir.okc != null ? Number(satir.z) - Number(satir.okc) : null
+                  return (
+                    <tr key={satir.etiket} className="border-t border-blue-900/40">
+                      <td className="px-3 py-1.5 text-cyan-300 font-medium">
+                        {satir.etiket}
+                        {satir.eksik > 0 && <span className="ml-2 text-[10px] text-amber-300">{satir.eksik} kayıtta tutar yok</span>}
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-white tabular-nums">{satir.z == null ? '—' : para(satir.z)}</td>
+                      <td className="px-3 py-1.5 text-right text-gray-300 tabular-nums">
+                        {satir.okc == null ? (okcVar ? 'Bilgi alınamadı' : '—') : para(satir.okc)}
+                      </td>
+                      <td className={`px-3 py-1.5 text-right tabular-nums font-semibold ${fark == null ? 'text-gray-500' : farkSinifi(fark)}`}>
+                        {fark == null ? '—' : isaretli(fark)}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[11px] text-gray-500 mt-2">
+            ÖKC (GİB) kredi kartı tutarı, GİB “BANKA / KREDİ KARTI İLE YAPILAN SATIŞLARIN TOPLAM TUTARI” kaleminden okunur.
+            Fark = Z Raporu − ÖKC Sorgu; <span className="text-amber-300 font-semibold">+</span> Z raporu fazla,
+            <span className="text-rose-300 font-semibold"> −</span> Z raporu eksik demektir.
           </p>
         </div>
       )}

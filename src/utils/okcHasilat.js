@@ -19,6 +19,26 @@ function bildirilenToplamKurus(kayitlar, etiketDeseni) {
   return toplam
 }
 
+// GİB (DVS) POS sorgusundan (kredi_karti_hasilat) kredi kartı hasılatı.
+// Kural "Kredi Kartı Hasılatı (POS)" sayfası ve KDV dökümüyle aynıdır:
+// Banka POS = banka_pos_tutar − ödeme/e-para (negatife düşmez),
+// Toplam = Banka POS + ödeme/e-para; banka_pos 0 ise toplam = ödeme/e-para.
+export function gibPosHasilat(kayit) {
+  if (!kayit) return { var: false, tutar: null, bankaPos: null, odemePara: null, sorguTarihi: '' }
+  const yuvarla = (v) => Math.round((Number(v) || 0) * 100) / 100
+  const banka = Number(kayit.banka_pos_tutar) || 0
+  const odeme = Number(kayit.odeme_para_tutar) || 0
+  const bankaPos = Math.max(0, banka - odeme)
+  const tutar = banka > 0 ? bankaPos + odeme : odeme
+  return {
+    var: Boolean(kayit.sorgu_tarihi) || banka > 0 || odeme > 0,
+    tutar: yuvarla(tutar),
+    bankaPos: yuvarla(bankaPos),
+    odemePara: yuvarla(odeme),
+    sorguTarihi: kayit.sorgu_tarihi || ''
+  }
+}
+
 export function okcBildirilenSatisToplami(kayitlar) {
   const kurus = bildirilenToplamKurus(kayitlar, /^toplam satis tutari[:\s]*$/)
   return kurus === null ? null : kurus / 100

@@ -8,7 +8,7 @@ import { fisDetaylariniDogrula, fisOranSatirlari } from '../utils/fisDetay'
 import FisElleEkleTablosu, { elleBosSatir, elleSatirHesap, donemUyumsuz, sayiAl } from '../components/FisElleEkleTablosu'
 import OkcHasilatKarsilastirma, { zRaporuKalemleri, oranlariTopla } from '../components/OkcHasilatKarsilastirma'
 import { okcBildirimGetir } from '../services/okcSorguService'
-import { kdvDokumGetir } from '../services/dvsSorguService'
+import { kdvDokumGetir, krediKartiHasilatGetir } from '../services/dvsSorguService'
 
 const AYLAR = ['OCAK', 'ŞUBAT', 'MART', 'NİSAN', 'MAYIS', 'HAZİRAN', 'TEMMUZ', 'AĞUSTOS', 'EYLÜL', 'EKİM', 'KASIM', 'ARALIK']
 const SIMDI = new Date()
@@ -49,6 +49,8 @@ export default function Fisler() {
   const [okcHata, setOkcHata] = useState('')
   const [okcMesaj, setOkcMesaj] = useState('')
   const [okcSorguTarihi, setOkcSorguTarihi] = useState('')
+  // GİB (DVS) POS sorgusu — kredi kartı hasılatının doğru kaynağı (kredi_karti_hasilat)
+  const [gibPos, setGibPos] = useState(null)
   const dosyaRef = useRef(null)
 
   const yukle = async () => {
@@ -71,8 +73,11 @@ export default function Fisler() {
   // Seçili müşteri/dönem için daha önce kaydedilmiş ÖKC hasılat sorgusunu getir
   useEffect(() => {
     let iptal = false
-    setOkcKayitlar([]); setOkcHata(''); setOkcMesaj(''); setOkcSorguTarihi('')
+    setOkcKayitlar([]); setOkcHata(''); setOkcMesaj(''); setOkcSorguTarihi(''); setGibPos(null)
     if (!yukMusteri) return
+    krediKartiHasilatGetir({ clientId: Number(yukMusteri), yil: yukYil, ay: yukAy })
+      .then(d => { if (!iptal) setGibPos(d) })
+      .catch(() => { if (!iptal) setGibPos(null) })
     kdvDokumGetir({ clientId: Number(yukMusteri), yil: yukYil, ay: yukAy, tur: 'okc' }).then(dokum => {
       if (iptal || !dokum?.sorgu_tarihi) return
       setOkcKayitlar(Array.isArray(dokum.detaylar) ? dokum.detaylar : [])
@@ -803,6 +808,7 @@ export default function Fisler() {
           zKalemler={okcZKalemleri.kalemler}
           zEtiket={okcZKalemleri.etiket}
           zOdemeler={zOdemeler}
+          gibPos={gibPos}
           onSorgula={okcSorgula}
         />
       </div>

@@ -15,7 +15,7 @@ import {
 } from '../services/dvsSorguService'
 import { kdvOzelDokumler, tevkifatDurumOku, tevkifatOdendiYaz } from '../services/tevkifatService'
 import { okcBildirimGetir } from '../services/okcSorguService'
-import { okcHasilatOzeti } from '../utils/okcHasilat'
+import { okcHasilatOzeti, gibPosHasilat } from '../utils/okcHasilat'
 
 function paraYaz(v) {
   const n = Number(v)
@@ -73,6 +73,7 @@ export default function KdvDokumTab({ clientId, oranDokumuGoster = false }) {
   const [okcDonem, setOkcDonem] = useState(() => ({ anahtar: okcDonemAnahtari, ...okcDonemOku(okcDonemAnahtari, varsayilanDonem) }))
   const { y: okcYil, m: okcAy } = okcDonem.anahtar === okcDonemAnahtari ? okcDonem : okcDonemOku(okcDonemAnahtari, varsayilanDonem)
   const [okcKayitlar, setOkcKayitlar] = useState([])
+  const [okcPos, setOkcPos] = useState(null) // GİB (DVS) POS sorgusu — OKC dönemi için
   const [okcYukleniyor, setOkcYukleniyor] = useState(false)
   const [okcHata, setOkcHata] = useState('')
   const [okcMesaj, setOkcMesaj] = useState('')
@@ -93,6 +94,10 @@ export default function KdvDokumTab({ clientId, oranDokumuGoster = false }) {
     if (!clientId) return
     let iptal = false
     const istek = okcIstek.current
+    setOkcPos(null)
+    krediKartiHasilatGetir({ clientId, yil: okcYil, ay: okcAy })
+      .then(d => { if (!iptal) setOkcPos(d) })
+      .catch(() => { if (!iptal) setOkcPos(null) })
     kdvDokumGetir({ clientId, yil: okcYil, ay: okcAy, tur: 'okc' }).then(dokum => {
       if (iptal || istek !== okcIstek.current || !dokum.sorgu_tarihi) return
       const kayitlar = Array.isArray(dokum.detaylar) ? dokum.detaylar : []
@@ -644,7 +649,7 @@ export default function KdvDokumTab({ clientId, oranDokumuGoster = false }) {
           </div>
         ) : (
           <div className="space-y-3">
-            <OkcHasilatTablosu kayitlar={okcKayitlar} baslik="Kesilen ÖKC Fişleri" />
+            <OkcHasilatTablosu kayitlar={okcKayitlar} baslik="Kesilen ÖKC Fişleri" gibPos={okcPos} />
             <div id={okcDetayId} hidden={!okcDetayAcik}>
               {okcDetayAcik && (
                 <ul className="space-y-2" aria-label="ÖKC bildirim detayları">
@@ -665,7 +670,7 @@ export default function KdvDokumTab({ clientId, oranDokumuGoster = false }) {
                           </dl>
                           {Object.keys(kayit.detay || {}).length > 0 ? (
                             <>
-                              <OkcHasilatTablosu kayitlar={[kayit]} baslik="Bildirim Hasılatı" />
+                              <OkcHasilatTablosu kayitlar={[kayit]} baslik="Bildirim Hasılatı" tekKayit />
                               <dl className="divide-y divide-blue-800/30">
                                 {Object.entries(kayit.detay).map(([alan, deger]) => (
                                   <div key={alan} className="flex justify-between gap-4 py-2">
@@ -807,8 +812,17 @@ export default function KdvDokumTab({ clientId, oranDokumuGoster = false }) {
   )
 }
 
-function OkcHasilatTablosu({ kayitlar, baslik }) {
+function OkcHasilatTablosu({ kayitlar, baslik, gibPos = null, tekKayit = false }) {
   const ozet = okcHasilatOzeti(kayitlar)
+  // Kredi kartı hasılatı GİB (DVS) POS sorgusundan alınır; ÖKC bildirimindeki
+  // "Banka / Kredi Kartı" tutarı ayrı bir kalemdir, bilgi olarak gösterilir.
+  const pos = gibPosHasilat(gibPos)
+  const okcBildirimKart = ozet.odemeler.kart
+  const kartTutar = pos.var ? pos.tutar : okcBildirimKart.tutar
+  const odemeler = [
+    { anahtar: 'nakit', etiket: 'Toplam Nakit', tutar: ozet.odemeler.nakit.tutar, sayi: ozet.odemeler.nakit.sayi },
+    { anahtar: 'kart', etiket: pos.var ? 'Toplam Banka / Kredi Kartı (GİB POS)' : 'Toplam Banka / Kredi Kartı', tutar: kartTutar, sayi: pos.var ? 0 : okcBildirimKart.sayi },
+  ]
   return (
     <div className="space-y-2">
       <div className="rounded-lg border border-blue-800/30 bg-blue-950/50 p-3">
@@ -837,13 +851,21 @@ function OkcHasilatTablosu({ kayitlar, baslik }) {
         <p className="text-xs text-yellow-300">KDV dökümü kısmi: {ozet.oranliKayit}/{kayitlar.length} bildirim hesaplamaya dâhil edildi.</p>
       )}
       <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {[[ 'nakit', 'Toplam Nakit' ], [ 'kart', 'Toplam Banka / Kredi Kartı' ]].map(([tur, etiket]) => {
-          const { tutar, sayi } = ozet.odemeler[tur]
+        {odemeler.map(({ anahtar, etiket, tutar, sayi }) => {
+          const okcFark = anahtar === 'kart' && pos.var && okcBildirimKart.tutar != null && Math.abs(okcBildirimKart.tutar - pos.tutar) >= 0.01
           return (
-            <div key={tur} className="rounded-lg border border-blue-800/30 bg-blue-950/50 p-3">
+            <div key={anahtar} className="rounded-lg border border-blue-800/30 bg-blue-950/50 p-3">
               <dt className="text-xs text-gray-400">{etiket}</dt>
               <dd className="mt-1 text-sm font-semibold text-white">{tutar === null ? 'Bilgi alınamadı' : `${paraYaz(tutar)} TL`}</dd>
               {sayi > 0 && sayi < kayitlar.length && <p className="mt-1 text-xs text-yellow-300">Kısmi toplam · {sayi}/{kayitlar.length} bildirim</p>}
+              {okcFark && (
+                <p className="mt-1 text-[11px] text-gray-500">
+                  ÖKC bildirimindeki “Banka / Kredi Kartı” tutarı: {paraYaz(okcBildirimKart.tutar)} TL (bilgi)
+                </p>
+              )}
+              {anahtar === 'kart' && !pos.var && !tekKayit && (
+                <p className="mt-1 text-[11px] text-amber-300">Bu dönem için GİB POS sorgusu yapılmamış; ÖKC bildirimindeki tutar gösteriliyor.</p>
+              )}
             </div>
           )
         })}

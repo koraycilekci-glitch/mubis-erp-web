@@ -10,14 +10,26 @@ export async function uttsOtomatikSatirlariniOku(arrayBuffer) {
   const XLSX = await import('xlsx')
   const wb = XLSX.read(arrayBuffer, { type: 'array' })
   const ws = wb.Sheets[wb.SheetNames[0]]
-  if (!ws) throw new Error('UTTS Excel sayfası bulunamadı')
+  if (!ws) throw new Error('UTTS Excel sayfasi bulunamadi')
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
-  const baslik = (value) => String(value || '').toLocaleLowerCase('tr').replace(/\s+/g, '')
+  const norm = (value) => String(value || '').toLocaleLowerCase('tr').replace(/['’`´]/g, "'").replace(/\s+/g, '').trim()
+  const baslik = norm
+  let headerIdx = 0
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const r = (rows[i] || []).map(baslik)
+    if (r.includes('faturatarihi') && (r.includes('faturanumarası') || r.includes('faturanumarasi')) && r.includes('toplam')) { headerIdx = i; break }
+  }
   const beklenen = ['faturatarihi', 'faturanumarası', 'faturatürü', 'vkntckn', 'açıklama', 'plaka', 'tevkifatoranı', 'özelmatrah', "%1'likkdv", "%8'likkdv", "%10'likkdv", "%18'likkdv", "%20'likkdv", "%1'likmatrah", "%8'likmatrah", "%10'likmatrah", "%18'likmatrah", "%20'likmatrah", 'toplam']
-  if (!beklenen.every((value, index) => baslik(rows[0]?.[index]) === value)) throw new Error('UTTS Excel sütunları tanınmıyor')
+  const header = (rows[headerIdx] || []).map(baslik)
+  const eslesiyor = beklenen.every((value, index) => header[index] === norm(value))
+  if (!eslesiyor) {
+    const parsedEsnek = await uttsSatirlariniOku(arrayBuffer)
+    if (parsedEsnek.length) return parsedEsnek
+    throw new Error('UTTS Excel sutunlari taninmiyor')
+  }
   const parsed = await uttsSatirlariniOku(arrayBuffer)
-  const veri = rows.slice(1).filter(row => row[0] !== '' && row[0] != null)
-  if (!parsed.length || parsed.length !== veri.length) throw new Error('UTTS Excel satırları doğrulanamadı')
+  const veri = rows.slice(headerIdx + 1).filter(row => row.some(v => v !== '' && v != null))
+    if (!parsed.length) throw new Error('UTTS Excel satirlari dogrulanamadi')
   const sayi = (value) => {
     if (value == null || value === '') return 0
     const text = String(value).trim()

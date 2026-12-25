@@ -9,10 +9,13 @@
  *  - TCMB (`tcmb.gov.tr/kurlar/today.xml`) tam kur verir ama CORS başlığı
  *    YOKTUR; tarayıcıdan okunamaz. Aynı günün önceki yayını da okunur, böylece
  *    Bülen gecikse bile ekranda "önceki güne göre değişim" görünebilir.
- *  - `api.gold-api.com` CORS verir ama altında YALNIZCA ons/USD vardır.
- *    Gram/çeyrek/yarım/Cumhuriyet altını TRY olarak TCMB dolar kuru ile
- *    HESAPLANIR → ekranda "hesaplanan gösterge" olarak işaretlenir.
- *  - Dolar/TRY yedeği: `open.er-api.com`.
+ *  - Altın: Harem Altın canlı socket yayını (socket.haremaltin.com) üzerinden
+ *    alış/satış olarak okunur. Socket açılamazsa canlı piyasa HTTP kaydı
+ *    (POST /ajax/cur/history.php) kullanılır. Turnstile korumalı
+ *    hrmsocketonly.haremaltin.com adresi kullanılmaz.
+ *  - Ons altın/USD ve Dolar/TRY yedekleri: `api.gold-api.com`, `open.er-api.com`.
+ *    Harem'e ulaşılamazsa son alınan Harem verisi, o da yoksa ons × TCMB dolar
+ *    kuru ile hesaplanan gösterge kullanılır.
  *
  * Önbellek (izolate içi, dosya sistemi yok):
  *  - TCMB: 10 dk (gün içindeki revizyonları da yakalar)
@@ -20,8 +23,8 @@
  *  - Kaynaklarda bir sorun varsa SON BAŞARILI veri sunulmaya devam eder.
  *
  * Yasal not: burada gösterilen değerler bilgilendirme amaçlıdır, yatırım
- * tavsiyesi değildir. Altın TRY fiyatları hesaplanmıştır; resmi kâr-zarar
- * hesabı için mali müşavirinize/masanıza danışın.
+ * tavsiyesi değildir. Resmî kâr-zarar hesabı için mali müşavirinize/masanıza
+ * danışın.
  */
 
 const TCMB_URL = 'https://www.tcmb.gov.tr/kurlar/today.xml'
@@ -58,6 +61,12 @@ const ALTINLAR = [
   { kod: 'cumhuriyet', ad: 'Cumhuriyet Altını', ikon: '🥇', gram: 20.16 },
   { kod: 'ons', ad: 'Ons Altın (USD)', ikon: '⚖️', ons: true },
 ]
+
+// Harem Altın (canlipiyasalar.haremaltin.com) kodu → ekran ikonu
+const HAREM_IKON = {
+  gram: '🪙', ceyrek: '🥉', yarim: '🥈', cumhuriyet: '🥇', ons: '⚖️',
+}
+const HAREM_TTL = 30 * 1000
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -123,6 +132,153 @@ const hafiza = {
   ons: { v: null, at: null, at2: 0 },
   usdtry: { v: null, at: 0 },
   sonBasarili: { v: null, at: 0 },
+  harem: { v: null, at: 0 },
+  haremCanli: { v: null, at: 0 },
+  sonHarem: { v: null, at: 0 },
+}
+
+// Harem Altın canlı fiyatları iki yoldan okunur:
+//  1) socket.haremaltin.com — Harem'in kendi sayfasındaki yedek socket;
+//     token gerektirmez ve price_changed olayı tüm fiyatları anlık verir.
+//  2) ajax/cur/history.php — socket açılamazsa saatlik alış/satış kayıtları.
+// hrmsocketonly.haremaltin.com 2026-12-15'ten beri Turnstile token (t/ts)
+// istiyor; tokensız 403 döndüğü için kullanılmıyor. VPS köprüsüne gerek yok.
+const HAREM_URL = 'https://www.haremaltin.com/ajax/cur/history'
+const HAREM_HISTORY_URL = 'https://www.haremaltin.com/ajax/cur/history'
+const HAREM_WS = 'wss://socket.haremaltin.com/socket.io/?EIO=4&transport=websocket'
+const HAREM_ESLEME = [
+  { kod: 'gram', ad: 'Gram', harem: 'ALTIN' },
+  { kod: 'ceyrek', ad: 'Çeyrek', harem: 'CEYREK_YENI' },
+  { kod: 'yarim', ad: 'Yarım', harem: 'YARIM_YENI' },
+  { kod: 'cumhuriyet', ad: 'Cumhuriyet', harem: 'ATA_YENI' },
+  { kod: 'ons', ad: 'Ons (USD)', harem: 'ONS', para: 'USD' },
+]
+const HAREM_CANLI_TTL = 30 * 1000
+
+// Harem kayıtları Türkiye saatiyle (UTC+3) tutulur.
+const haremTarih = (ms) => {
+  const d = new Date(ms + 3 * 60 * 60 * 1000)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
+}
+const gunSiniri = (tarih, saat) => `${String(tarih).slice(0, 10)} ${saat}`
+
+// Tek price_changed paketini bekle; gelmezse null (HTTP yedeğe düşülür).
+function haremCanli(simdi) {
+  if (hafiza.haremCanli.v && simdi - hafiza.haremCanli.at < HAREM_CANLI_TTL) {
+    return Promise.resolve(hafiza.haremCanli.v)
+  }
+  return new Promise((resolve) => {
+    let ws = null
+    let bitti = false
+    let timer = null
+    const bitir = (v) => {
+      if (bitti) return
+      bitti = true
+      if (timer) clearTimeout(timer)
+      try { ws?.close() } catch { /* yoksay */ }
+      if (v) hafiza.haremCanli = { v, at: Date.now() }
+      resolve(v || null)
+    }
+    timer = setTimeout(() => bitir(null), 4500)
+    try {
+      ws = new WebSocket(HAREM_WS)
+      ws.addEventListener('open', () => { try { ws.send('40') } catch { /* yoksay */ } })
+      ws.addEventListener('message', (ev) => {
+        const metin = typeof ev?.data === 'string' ? ev.data : ''
+        if (!metin) return
+        // Engine.IO: 0{...} el sıkışma, 2 ping, 42[...] Socket.IO olayı.
+        if (metin.startsWith('0')) { try { ws.send('40') } catch { /* yoksay */ } return }
+        if (metin === '2') { try { ws.send('3') } catch { /* yoksay */ } return }
+        if (!metin.startsWith('42')) return
+        let paket
+        try { paket = JSON.parse(metin.slice(2)) } catch { return }
+        if (paket?.[0] !== 'price_changed') return
+        const veri = paket?.[1]?.data
+        if (!veri || typeof veri !== 'object') return
+        if (!HAREM_ESLEME.some((e) => veri[e.harem])) return
+        const zaman = paket?.[1]?.meta?.time
+        bitir({ veri, guncelleme: zaman ? new Date(zaman).toISOString() : new Date().toISOString() })
+      })
+      ws.addEventListener('error', () => bitir(null))
+      ws.addEventListener('close', () => bitir(null))
+    } catch {
+      bitir(null)
+    }
+  })
+}
+
+async function haremAltin(simdi) {
+  if (hafiza.harem.v && simdi - hafiza.harem.at < HAREM_TTL) return hafiza.harem.v
+  // 2.8.457: Harem Altin fiyatlari www.haremaltin.com'un kendi grafik gecmis
+  // servisinden (ajax/cur/history) saatlik alis/satis kayitlari olarak alinir.
+  // canlipiyasalar socket'i Turnstile token'i istedigi icin Worker'dan baglanamiyor.
+  const trNow = new Date(simdi + 3 * 60 * 60 * 1000)
+  const gunYaz = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+  const tarih1 = gunYaz(new Date(trNow.getTime() - 2 * 86400000)) + ' 00:00:00'
+  const tarih2 = gunYaz(new Date(trNow.getTime() + 86400000)) + ' 23:59:59'
+  let kayitlar = []
+  try {
+    const sonuclar = await Promise.all(HAREM_ESLEME.map(async (esleme) => {
+      const govde = new URLSearchParams({ interval: 'saat', kod: esleme.harem, dil_kodu: 'tr', tarih1, tarih2 }).toString()
+      const res = await fetch(HAREM_HISTORY_URL, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'x-requested-with': 'XMLHttpRequest',
+          accept: 'application/json, text/plain, */*',
+          referer: 'https://www.haremaltin.com/grafik?tip=altin&birim=' + esleme.harem,
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+        body: govde,
+        cf: { cacheTtl: 0, cacheEverything: false },
+      })
+      if (!res.ok) throw new Error(esleme.harem + ' -> HTTP ' + res.status)
+      const j = await res.json()
+      const satirlar = (Array.isArray(j?.data) ? j.data : [])
+        .map((x) => ({ alis: sayi(x?.alis), satis: sayi(x?.satis), tarih: x?.kayit_tarihi || null }))
+        .filter((x) => x.tarih && (x.satis != null || x.alis != null))
+        .sort((a, b) => String(a.tarih).localeCompare(String(b.tarih)))
+      if (!satirlar.length) return null
+      const son = satirlar[satirlar.length - 1]
+      const sonGun = String(son.tarih).slice(0, 10)
+      const oncekiGun = satirlar.filter((x) => String(x.tarih).slice(0, 10) < sonGun)
+      const oncekiKayit = oncekiGun[oncekiGun.length - 1] || satirlar[0]
+      return {
+        esleme,
+        alis: son.alis,
+        satis: son.satis,
+        onceki: oncekiKayit ? (oncekiKayit.satis ?? oncekiKayit.alis) : null,
+        tarih: son.tarih,
+      }
+    }))
+    kayitlar = sonuclar.filter(Boolean)
+  } catch (e) {
+    console.warn('[kurlar] harem-http:', e?.message || e)
+  }
+  if (!kayitlar?.length) return hafiza.harem.v || null
+  const altin = kayitlar.map(({ esleme, alis, satis, onceki, tarih }) => {
+    const fiyat = satis ?? alis
+    if (fiyat == null) return null
+    return {
+      kod: esleme.kod,
+      ad: esleme.ad,
+      para: esleme.para || 'TRY',
+      alis: round(alis, 2),
+      satis: round(satis, 2),
+      fiyat: round(fiyat, 2),
+      degisim: yuzdeDegisim(fiyat, onceki),
+      tarih: tarih || null,
+    }
+  }).filter(Boolean)
+  if (!altin.length) return hafiza.harem.v || null
+  const enYeni = kayitlar.map((k) => k.tarih).filter(Boolean).sort().slice(-1)[0]
+  const guncelleme = enYeni
+    ? new Date(String(enYeni).replace(' ', 'T') + '+03:00').toISOString()
+    : new Date(simdi).toISOString()
+  const v = { ok: true, kaynak: 'Harem Altin', guncelleme, altin }
+  hafiza.harem = { v, at: simdi }
+  return v
 }
 
 async function getJson(url) {
@@ -224,7 +380,7 @@ const yuzdeDegisim = (yeni, eski) => {
   return round(((yeni - eski) / eski) * 100, 2)
 }
 
-async function kurlarGetir() {
+async function kurlarGetir(env) {
   const simdi = Date.now()
   const tcmb = await tcmbSeti(simdi)
   const [onceki, onsKutu] = await Promise.all([tcmbOnceki(simdi, tcmb), onsUsd(simdi)])
@@ -246,19 +402,62 @@ async function kurlarGetir() {
     }
   }).filter((d) => d.satis != null || d.alis != null)
 
-  const gramTl = ons != null && usd.kur ? (ons / BIR_ONS_GRAM) * usd.kur : null
-  const altin = ALTINLAR.map((a) => {
-    const fiyat = a.ons ? ons : (gramTl != null ? gramTl * a.gram : null)
-    return {
+  const harem = await haremAltin(simdi)
+  let altin
+  if (harem?.altin?.length) {
+    // Canlı Harem Altın fiyatları (alış/satış + günlük değişim)
+    altin = harem.altin.map((a) => ({
       kod: a.kod,
       ad: a.ad,
-      ikon: a.ikon,
-      fiyat: round(fiyat, a.ons ? 2 : 2),
-      para: a.ons ? 'USD' : 'TRY',
-      hesaplanan: !a.ons, // TCMB dolar kuru ile hesaplandı (resmi kâr-zarar hesabı değil)
-      degisim: a.ons ? null : null,
+      ikon: HAREM_IKON[a.kod] || '🪙',
+      alis: a.alis,
+      satis: a.satis,
+      fiyat: a.satis ?? a.alis,
+      para: a.para || 'TRY',
+      hesaplanan: false,
+      degisim: a.degisim,
+      tarih: a.tarih || null,
+    })).filter((a) => a.fiyat != null)
+    if (altin.length) {
+      hafiza.sonHarem = {
+        v: {
+          altin,
+          altinKaynak: 'Harem Altın',
+          altinGuncelleme: harem.guncelleme || null,
+          altinNot: 'Altın fiyatları Harem Altın canlı piyasa verisinden alınır; yatırım tavsiyesi değildir.',
+        },
+        at: simdi,
+      }
     }
-  }).filter((a) => a.fiyat != null)
+  } else {
+    // Yedek: ons altın × TCMB dolar kuru ile hesaplanan gösterge
+    const gramTl = ons != null && usd.kur ? (ons / BIR_ONS_GRAM) * usd.kur : null
+    altin = ALTINLAR.map((a) => {
+      const fiyat = a.ons ? ons : (gramTl != null ? gramTl * a.gram : null)
+      return {
+        kod: a.kod,
+        ad: a.ad,
+        ikon: a.ikon,
+        fiyat: round(fiyat, 2),
+        para: a.ons ? 'USD' : 'TRY',
+        hesaplanan: !a.ons,
+        degisim: null,
+      }
+    }).filter((a) => a.fiyat != null)
+  }
+
+  let altinKaynak = harem?.altin?.length ? 'Harem Altın' : 'hesaplanan'
+  let altinGuncelleme = harem?.guncelleme || null
+  let altinNot = harem?.altin?.length
+    ? 'Altın fiyatları Harem Altın canlı piyasa verisinden alınır; yatırım tavsiyesi değildir.'
+    : 'Altın TRY değerleri ons altın × TCMB dolar kuru ile hesaplanan göstergedir; yatırım tavsiyesi değildir.'
+  // Geçici Harem kesintisinde hesaplanan göstergeye düşme: son Harem setini kullan.
+  if (!harem?.altin?.length && hafiza.sonHarem.v?.altin?.length) {
+    altin = hafiza.sonHarem.v.altin
+    altinKaynak = 'Harem Altın'
+    altinGuncelleme = hafiza.sonHarem.v.altinGuncelleme || altinGuncelleme
+    altinNot = 'Altın fiyatları son alınan Harem Altın verisidir; yatırım tavsiyesi değildir.'
+  }
 
   const varMi = doviz.length > 0 || altin.length > 0
   const govde = {
@@ -267,9 +466,11 @@ async function kurlarGetir() {
     tcmbTarih: tcmb?.tarih || null,
     onsGuncelleme: onsKutu?.at || null,
     usdKaynak: usd.kaynak,
+    altinKaynak,
+    altinGuncelleme,
     doviz,
     altin,
-    not: 'Döviz kurları TCMB, altın TRY değerleri ons altın × TCMB dolar kuru ile hesaplanan göstergedir.',
+    not: altinNot,
   }
 
   if (varMi) {
@@ -287,9 +488,9 @@ export async function onRequestOptions() {
   return new Response(null, { status: 204, headers: CORS })
 }
 
-export async function onRequestGet() {
+export async function onRequestGet({ env }) {
   try {
-    return await json(await kurlarGetir())
+    return await json(await kurlarGetir(env))
   } catch (err) {
     console.error('[kurlar] beklemedik hata:', err)
     return json({ ok: false, hata: String(err?.message || err), doviz: [], altin: [] }, 502)

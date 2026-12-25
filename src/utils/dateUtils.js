@@ -176,6 +176,28 @@ export function getBeyanDeadline(year, month, day) {
   return date
 }
 
+// 2.8.456: Beyan türüne göre RESMİ son ödeme günü ('dd/mm/yyyy').
+// AI/PDF okuması fişteki "kabul/düzenleme tarihini" (ör. 18/12/2026) vade sanıp
+// yanlış yazabiliyor; mesaj ve kayıt bu takvim kuralını esas alır:
+//   KDV -> izleyen ayın 28'i, KDV2/Poşet -> 25'i, Muhtasar -> 26'sı,
+//   SGK -> izleyen ayın son günü; hafta sonu/tatile denk gelirse ileri iş günü.
+export function resmiOdemeSonGunu(type, year, month) {
+  const y = Number(year), m = Number(month)
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 0 || m > 11) return ''
+  const t = String(type || '').toLocaleLowerCase('tr')
+  const izleyenYil = m === 11 ? y + 1 : y
+  const izleyenAy = (m + 1) % 12
+  let date
+  if (t.includes('muhtasar')) date = getBeyanDeadline(izleyenYil, izleyenAy, 26)
+  else if (t.includes('sgk')) date = getSgkOdemeGunu(izleyenYil, izleyenAy)
+  else if (t === 'kdv') date = getBeyanDeadline(izleyenYil, izleyenAy, 28)
+  else if (t === 'kdv2' || t.includes('poset')) date = getBeyanDeadline(izleyenYil, izleyenAy, 25)
+  else return ''
+  const d = String(date.getDate()).padStart(2, '0')
+  const a = String(date.getMonth() + 1).padStart(2, '0')
+  return `${d}/${a}/${date.getFullYear()}`
+}
+
 // Beyan son tarihini formatlı döndür
 export function getFormattedBeyanDeadline(year, month, day) {
   const date = getBeyanDeadline(year, month, day)

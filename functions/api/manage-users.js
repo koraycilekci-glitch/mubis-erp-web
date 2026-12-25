@@ -20,7 +20,7 @@ async function getAdmin(env) {
   return { admin: createClient(supabaseUrl, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } }) }
 }
 
-async function dogrula(supabaseAdmin, request) {
+async function dogrula(supabaseAdmin, request, { izinliRoller = ['super_admin'] } = {}) {
   const authHeader = request.headers.get('authorization') || ''
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null
   if (!token) return { error: 'Oturum bilgisi bulunamadi', status: 401 }
@@ -30,14 +30,38 @@ async function dogrula(supabaseAdmin, request) {
 
   const { data: callerProfile } = await supabaseAdmin
     .from('profiles')
-    .select('role')
+    .select('role, office_id')
     .eq('id', caller.user.id)
     .maybeSingle()
 
-  if (callerProfile?.role !== 'super_admin') {
+  if (!izinliRoller.includes(callerProfile?.role)) {
     return { error: 'Bu islem icin sistem yoneticisi yetkisi gerekir', status: 403 }
   }
-  return { caller: caller.user }
+  return { caller: caller.user, profile: callerProfile }
+}
+
+// Sifre sifirlama / gecici sifre atama: super_admin herkesi, admin ve
+// personel yalnizca KENDI OFISINDEKI kullanicilari sifirlayabilir.
+async function sifreYetkisiKontrol(supabaseAdmin, callerProfile, hedefUserId) {
+  const rol = callerProfile?.role
+  if (rol === 'super_admin') return { ok: true }
+
+  const { data: hedef } = await supabaseAdmin
+    .from('profiles')
+    .select('office_id, role')
+    .eq('id', hedefUserId)
+    .maybeSingle()
+  if (!hedef) return { error: 'Kullanici bulunamadi', status: 404 }
+
+  if (!callerProfile?.office_id || String(callerProfile.office_id) !== String(hedef.office_id)) {
+    return { error: 'Bu kullanici sizin ofisinizde degil', status: 403 }
+  }
+  // Personel/admin baskasinin rolunu yukseletemez — sifre icin yeterli,
+  // ama super_admin olmayan biri diger super_admin'i sifirlayamaz.
+  if (hedef.role === 'super_admin') {
+    return { error: 'Sistem yoneticisinin sifresini degistiremezsiniz', status: 403 }
+  }
+  return { ok: true }
 }
 
 // Profil upsert: sema cache hatasi veren kolonu dusurerek tekrar dener
@@ -65,18 +89,28 @@ export async function onRequestPost({ request, env }) {
   if (g.error) return json({ error: g.error }, 500)
   const supabaseAdmin = g.admin
 
-  const d = await dogrula(supabaseAdmin, request)
-  if (d.error) return json({ error: d.error }, d.status)
-
   let body = {}
   try { body = await request.json() } catch { return json({ error: 'Gecersiz JSON govdesi' }, 400) }
   const { action } = body || {}
+
+  // Sifre islemleri admin ve personel de yapabilir (ayni ofis); diger
+  // islemler (yeni kullanici, guncelle, sil) super_admin'e mahsustur.
+  const izinliRoller = action === 'reset-password'
+    ? ['super_admin', 'admin', 'personel']
+    : ['super_admin']
+
+  const d = await dogrula(supabaseAdmin, request, { izinliRoller })
+  if (d.error) return json({ error: d.error }, d.status)
 
   // --- Sifre sifirla (gecici sifre ver) ---
   if (action === 'reset-password') {
     const { userId, password } = body
     if (!userId || !password) return json({ error: 'userId ve sifre zorunlu' }, 400)
     if (String(password).length < 6) return json({ error: 'Sifre en az 6 karakter olmalidir' }, 400)
+
+    // Admin/personel yalnizca kendi ofisindeki kullanicilari sifirlayabilir
+    const yetki = await sifreYetkisiKontrol(supabaseAdmin, d.profile, userId)
+    if (yetki.error) return json({ error: yetki.error }, yetki.status)
 
     try {
       const { error: aErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {

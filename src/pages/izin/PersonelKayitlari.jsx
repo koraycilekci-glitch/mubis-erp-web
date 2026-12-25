@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Upload, Search, Users, CalendarClock, History, PieChart, ChevronLeft, ChevronRight, MoreVertical, Pencil, Trash2, ArrowRight, Calendar, Star, Clock, Activity, AlertTriangle, FileText, LayoutGrid, List } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import {
@@ -9,6 +9,7 @@ import {
   getLeaveRecords
 } from '../../services/clientService'
 import { brutUcretHesapla } from '../../utils/ucretUtils'
+import { asgariBrutUcret, asgariBrutUcretMetni, ASGARI_BRUT_UCRETLER } from '../../utils/asgariUcret'
 import { getSaglikRaporlari } from '../../services/saglikRaporService'
 import { formatTurkishInput, parseTurkishNumber, hamTutarGirdisi } from '../../utils/numberFormat'
 import {
@@ -69,21 +70,64 @@ function workPermitAlert(employee) {
 
 function EmployeeCardMenu({ onEdit, onDelete }) {
   const [open, setOpen] = useState(false)
+  // Menü absolute konumda tablo sarmalayıcısının overflow alanı içinde
+  // kırpılıyordu (özellikle SON satırda aşağı taşınca hiç görünmüyordu).
+  // fixed konum + ekran sınırına göre yukarı/aşağı açma ile düzeltildi.
+  const [konum, setKonum] = useState(null)
+  const btnRef = useRef(null)
+
+  const acKapa = () => {
+    if (open) { setOpen(false); return }
+    const kutu = btnRef.current?.getBoundingClientRect()
+    if (!kutu) return
+    const MENU_W = 176 // w-44
+    const MENU_H = 96
+    const bosluk = 6
+    const altYer = window.innerHeight - kutu.bottom
+    const yukariAc = altYer < MENU_H + bosluk + 8
+    const sol = Math.min(Math.max(8, kutu.right - MENU_W), window.innerWidth - MENU_W - 8)
+    const ust = yukariAc ? Math.max(8, kutu.top - MENU_H - bosluk) : kutu.bottom + bosluk
+    setKonum({ left: sol, top: ust })
+    setOpen(true)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const kapat = () => setOpen(false)
+    window.addEventListener('scroll', kapat, true)
+    window.addEventListener('resize', kapat)
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') setOpen(false) })
+    return () => {
+      window.removeEventListener('scroll', kapat, true)
+      window.removeEventListener('resize', kapat)
+      window.removeEventListener('keydown', kapat)
+    }
+  }, [open])
+
   return (
-    <div className="relative">
+    <div className="relative inline-block">
       <button
+        ref={btnRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={acKapa}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Düzenle / Sil"
         className="rounded-lg p-1.5 text-blue-200/40 transition-colors hover:bg-white/5 hover:text-white"
       >
         <MoreVertical className="h-4 w-4" />
       </button>
-      {open && (
+      {open && konum && (
         <>
-          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-8 z-20 w-36 overflow-hidden rounded-xl border border-white/10 bg-[#12183d] shadow-xl shadow-black/40">
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div
+            role="menu"
+            style={{ position: 'fixed', left: konum.left, top: konum.top, width: 176 }}
+            className="z-50 overflow-hidden rounded-xl border border-white/10 bg-[#12183d] shadow-xl shadow-black/40"
+          >
             <button
               type="button"
+              role="menuitem"
               onClick={() => { setOpen(false); onEdit() }}
               className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-blue-100/80 hover:bg-white/5"
             >
@@ -91,6 +135,7 @@ function EmployeeCardMenu({ onEdit, onDelete }) {
             </button>
             <button
               type="button"
+              role="menuitem"
               onClick={() => { setOpen(false); onDelete() }}
               className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-red-400 hover:bg-red-500/10"
             >
@@ -150,6 +195,11 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
   const allEmployees = useMemo(() => employees || [], [employees])
 
   const isPassive = (employee) => Boolean(employee?.isten_cikis || employee?.cikis_tarihi || employee?.aktif === false)
+// İşten çıkış tarihi gerçekten girilmiş mi (boş/'—' değil)?
+const cikisTarihiVar = (employee) => {
+  const deger = String(employee?.isten_cikis || employee?.cikis_tarihi || '').trim()
+  return Boolean(deger) && !/^(-|—|yok|yoktur|null)$/i.test(deger)
+}
 
   const activeEmployees = useMemo(() => allEmployees.filter((e) => !isPassive(e)), [allEmployees])
   const passiveEmployees = useMemo(() => allEmployees.filter((e) => isPassive(e)), [allEmployees])
@@ -252,6 +302,19 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
 
   const updateEmployeeForm = (event) => {
     const { name, value, type, checked } = event.target
+    // Ücret türü "Asgari ücret" seçilirse brüt ücret alanı asgari brüt ücret
+    // ile doldurulur (2026: 33.030,00 TL). Alan kilitli olduğu için elle
+    // değiştirilmez; tür değişince eski değer temizlenir.
+    if (name === 'ucret_tipi') {
+      const asgari = asgariBrutUcretMetni()
+      setEmployeeForm((previous) => ({
+        ...previous,
+        ucret_tipi: value,
+        net_ucret: value === 'net' ? previous.net_ucret : '',
+        brut_ucret: value === 'asgari' ? asgari : (value === 'brut' ? previous.brut_ucret : '')
+      }))
+      return
+    }
     setEmployeeForm((previous) => ({
       ...previous,
       [name]: type === 'checkbox' ? checked : value
@@ -374,18 +437,24 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
         departman: employeeForm.departman || '',
         gecmis_yil_izinleri_kullanildi: employeeForm.gecmis_yil_izinleri_kullanildi === true,
         gecmis_yil_bakiyeleri: sanitizedBalances,
+        // Ücret türü 'asgari' ise brüt ücret asgari brüt ücret olarak saklanır
+        // (şemada ayrı kolon yok; ucret_tipi brut/net olarak tutulur).
         ucret_tipi: employeeForm.ucret_tipi === 'net' ? 'net' : 'brut',
         net_ucret: employeeForm.ucret_tipi === 'net'
           ? (employeeForm.net_ucret === '' ? null : parseTurkishNumber(employeeForm.net_ucret))
           : null,
-        brut_ucret: employeeForm.ucret_tipi === 'brut'
-          ? (employeeForm.brut_ucret === '' ? null : parseTurkishNumber(employeeForm.brut_ucret))
+        brut_ucret: (employeeForm.ucret_tipi === 'brut' || employeeForm.ucret_tipi === 'asgari')
+          ? (employeeForm.ucret_tipi === 'asgari'
+            ? asgariBrutUcret()
+            : (employeeForm.brut_ucret === '' ? null : parseTurkishNumber(employeeForm.brut_ucret)))
           : null,
         net_maas: employeeForm.ucret_tipi === 'net'
           ? (employeeForm.net_ucret === '' ? null : parseTurkishNumber(employeeForm.net_ucret))
           : null,
-        brut_maas: employeeForm.ucret_tipi === 'brut'
-          ? (employeeForm.brut_ucret === '' ? null : parseTurkishNumber(employeeForm.brut_ucret))
+        brut_maas: (employeeForm.ucret_tipi === 'brut' || employeeForm.ucret_tipi === 'asgari')
+          ? (employeeForm.ucret_tipi === 'asgari'
+            ? asgariBrutUcret()
+            : (employeeForm.brut_ucret === '' ? null : parseTurkishNumber(employeeForm.brut_ucret)))
           : null
       }
 
@@ -743,12 +812,28 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
             <select name="ucret_tipi" value={employeeForm.ucret_tipi} onChange={updateEmployeeForm} className={inputClass}>
               <option value="brut">Brüt ücret</option>
               <option value="net">Net ücret</option>
+              <option value="asgari">Asgari ücret</option>
             </select>
           </label>
           {employeeForm.ucret_tipi === 'net' ? (
             <label className="space-y-1">
               <span className={labelClass}>Net ücret (TL)</span>
               <input name="net_ucret" type="text" inputMode="decimal" value={employeeForm.net_ucret} onChange={(event) => setEmployeeForm((previous) => ({ ...previous, net_ucret: hamTutarGirdisi(event.target.value) }))} onBlur={(event) => setEmployeeForm((previous) => ({ ...previous, net_ucret: formatTurkishInput(event.target.value) }))} placeholder="Net ücret tutarı" className={inputClass} />
+            </label>
+          ) : employeeForm.ucret_tipi === 'asgari' ? (
+            <label className="space-y-1">
+              <span className={labelClass}>Brüt ücret (TL) — asgari ücret</span>
+              <input
+                name="brut_ucret"
+                type="text"
+                readOnly
+                value={asgariBrutUcretMetni()}
+                title="Asgari ücret seçildiğinde brüt ücret otomatik yazılır."
+                className={`${inputClass} cursor-not-allowed opacity-70`}
+              />
+              <span className="block text-[11px] text-blue-200/40">
+                {new Date().getFullYear()} brüt asgari ücret. Ocak ayında güncellenir.
+              </span>
             </label>
           ) : (
             <label className="space-y-1">
@@ -885,6 +970,15 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
+                    <Calendar className="h-4 w-4 flex-shrink-0 text-blue-200/30" />
+                    <div>
+                      <p className="text-[11px] text-blue-200/40">Çıkış Tarihi</p>
+                      <p className={`text-sm font-medium ${cikisTarihiVar(employee) ? 'text-rose-200' : 'text-blue-200/40'}`}>
+                        {displayDate(employee.isten_cikis || employee.cikis_tarihi) || 'Devam ediyor'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <Star className="h-4 w-4 flex-shrink-0 text-blue-200/30" />
                     <div>
                       <p className="text-[11px] text-blue-200/40">Yıllık İzin Hakkı</p>
@@ -931,6 +1025,7 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
                 <th className="px-4 py-3 font-medium">Personel</th>
                 <th className="px-4 py-3 font-medium">Görev / departman</th>
                 <th className="px-4 py-3 font-medium">İşe giriş</th>
+                <th className="px-4 py-3 font-medium">İşten çıkış</th>
                 <th className="px-4 py-3 font-medium">Çalışma izni</th>
                 <th className="px-4 py-3 font-medium">Durum</th>
                 <th className="px-4 py-3 font-medium"><span className="sr-only">İşlemler</span></th>
@@ -952,6 +1047,11 @@ export default function PersonelKayitlari({ clientId, employees, reload, setLoad
                     <td className="whitespace-nowrap px-4 py-3 font-medium text-white">{employeeLabel(employee)}</td>
                     <td className="px-4 py-3">{employee.gorev || '—'}{employee.departman ? ` · ${employee.departman}` : ''}</td>
                     <td className="whitespace-nowrap px-4 py-3">{displayDate(employee.ise_giris || employee.ise_giris_tarihi) || '—'}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      {cikisTarihiVar(employee)
+                        ? <span className="text-rose-200">{displayDate(employee.isten_cikis || employee.cikis_tarihi)}</span>
+                        : <span className="text-blue-200/30">Devam ediyor</span>}
+                    </td>
                     <td className="whitespace-nowrap px-4 py-3">
                       {isForeignWorker(employee) ? displayDate(employee.calisma_izni_bitis) || 'Tarih girilmedi' : '—'}
                     </td>

@@ -41,7 +41,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         ok: true,
         bagli: !!kadro.ok,
-        kaynak: process.env.GOOGLE_REFRESH_TOKEN ? 'env' : (data?.value ? 'app_settings' : 'yok'),
+        kaynak: data?.value ? 'app_settings' : (process.env.GOOGLE_REFRESH_TOKEN ? 'env' : 'yok'),
         hata: kadro.ok ? '' : kadro.hata,
       })
     }

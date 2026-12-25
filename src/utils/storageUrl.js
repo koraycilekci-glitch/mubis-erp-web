@@ -19,17 +19,27 @@ const VARSAYILAN_SURE = 60 * 60
 // Disari gonderilen (WhatsApp / e-posta) baglantilar icin: 30 gun
 export const PAYLASIM_SURESI = 60 * 60 * 24 * 30
 
+function temizDriveId(id) {
+  // Bozuk kayitlar id'ye "?v=..." veya "&v=..." eklemi�Y olabilir
+  // (URL birle�Ytirme hatas��: base zaten "?id=" i��erirken "?v=" eklenmi�Y).
+  // G��venli kimli�Yi kurtar.
+  const ham = String(id || '').trim().split(/[?&#]/)[0]
+  return /^[\w-]+$/.test(ham) ? ham : null
+}
+
 export function getDriveFileId(urlOrPath) {
   const source = String(urlOrPath || '').trim()
-  if (source.startsWith('drive:')) return /^[\w-]+$/.test(source.slice(6)) ? source.slice(6) : null
+  if (!source) return null
+  if (source.startsWith('drive:')) return temizDriveId(source.slice(6))
   try {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
     const url = new URL(source, origin)
     if (url.origin !== origin || url.pathname !== '/api/drive-dosya') return null
-    const id = url.searchParams.get('id') || ''
-    return /^[\w-]+$/.test(id) ? id : null
+    return temizDriveId(url.searchParams.get('id') || '')
   } catch {
-    return null
+    // Son �Yans: bozuk "?v=" eklenmi�Y drive URL'lerinde URL parse id'yi kirletebilir.
+    const m = source.match(/[?&]id=([\w-]+)/)
+    return m ? temizDriveId(m[1]) : null
   }
 }
 

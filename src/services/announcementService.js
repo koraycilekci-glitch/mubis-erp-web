@@ -231,7 +231,8 @@ export async function sendAnnouncementToRecipients(announcementId, settings = nu
         if (rec.channel === 'whatsapp') {
           targets = [...new Set([
             client?.phone,
-            ...(Array.isArray(client?.phonenumbers) ? client.phonenumbers.filter(pn => pn.isWhatsapp).map(pn => pn.phone) : [])
+            // WA işareti kaldırılmış (isWhatsapp === false) kişiler hariç TÜM numaralar
+            ...(Array.isArray(client?.phonenumbers) ? client.phonenumbers.filter(pn => pn && pn.isWhatsapp !== false).map(pn => pn.phone) : [])
           ].map(normalizePhone).filter(Boolean))]
           if (!targets.length) throw new Error('Telefon numarası yok')
           send = phone => sendWhatsAppText({ phone, message, settings })

@@ -24,6 +24,60 @@ export function normalizePhone(phone) {
   return cleaned
 }
 
+// 2.8.434: Bir müşterinin TÜM WhatsApp numaraları (ana numara + iletişim
+// kartındaki ek numaralar). Otomatik hatırlatmalarda tek numaraya gönderim
+// yapılıyordu; ek numaralar sessizce atlanıyordu.
+// whatsapp_opt_out yalnızca otomatik gönderimlerde dikkate alınır ve bunu
+// çağıran taraf kontrol eder; burada yalnızca adres listesi üretilir.
+export function whatsappNumaralari(client, { sadeceWhatsapp = true } = {}) {
+  if (!client) return []
+  let extra = client.phonenumbers ?? client.phoneNumbers ?? client.phone_numbers
+  const parsed = safeJsonParse(extra)
+  if (Array.isArray(parsed)) extra = parsed
+  const adaylar = [
+    client.phone || client.whatsapp || client.cep_telefonu,
+    ...(Array.isArray(extra) ? extra : []).map((item) => {
+      if (!item) return ''
+      if (typeof item === 'string') return item
+      if (sadeceWhatsapp && item.isWhatsapp === false) return ''
+      return item.phone || item.number || item.telefon || ''
+    })
+  ]
+  const gorulen = new Set()
+  const sonuc = []
+  for (const aday of adaylar) {
+    const normalize = normalizePhone(aday)
+    if (!normalize || normalize.length < 12) continue
+    const anahtar = normalize.replace(/^90/, '')
+    if (gorulen.has(anahtar)) continue
+    gorulen.add(anahtar)
+    sonuc.push(normalize)
+  }
+  return sonuc
+}
+
+// 2.8.434: Bir müşterinin TÜM e-posta adresleri (ana + ek adresler).
+export function epostaAdresleri(client) {
+  if (!client) return []
+  let extra = client.emails ?? client.email_addresses
+  const parsed = safeJsonParse(extra)
+  if (Array.isArray(parsed)) extra = parsed
+  const adaylar = [
+    client.email,
+    ...(Array.isArray(extra) ? extra : []).map((item) => (typeof item === 'string' ? item : item?.email))
+  ]
+  const gorulen = new Set()
+  const sonuc = []
+  for (const aday of adaylar) {
+    const adres = String(aday || '').trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adres)) continue
+    const anahtar = adres.toLowerCase()
+    if (gorulen.has(anahtar)) continue
+    gorulen.add(anahtar)
+    sonuc.push(adres)
+  }
+  return sonuc
+}
 export function safeJsonParse(val) {
   if (val && typeof val === 'object') return val
   if (typeof val === 'string' && val.trim()) {

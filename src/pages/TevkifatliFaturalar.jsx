@@ -41,12 +41,13 @@ export default function TevkifatliFaturalar() {
   const [uttsUnvanMesaj, setUttsUnvanMesaj] = useState('')
   const uttsSorgulananRef = useRef(new Set())
 
-  // Supabase/PostgREST tek istekte en fazla 1000 satır döndürür. "Tüm
-  // Müşteriler" seçiliyken TEK büyük sorgu bazen eksik/hatalı dönüyordu
-  // (sıralama + büyük tablo). Bu yüzden kayıtlar MÜŞTERİ GRUPLARI hâlinde
-  // (her istekte 15 müşteri) ve 1000'lik sayfalarla çekilir — tek müşteri
-  // seçimiyle birebir aynı sonucu verir.
-  const SAYFA_BOYU = 1000
+  // Supabase/PostgREST tek istekte en fazla 999 satır döndürür (1000 istense
+  // de). "Tüm Müşteriler" seçiliyken TEK büyük sorgu bazen eksik/hatalı
+  // dönüyordu (sıralama + büyük tablo). Bu yüzden kayıtlar MÜŞTERİ GRUPLARI
+  // hâlinde (her istekte 15 müşteri) ve 500'lük sayfalarla çekilir — tek
+  // müşteri seçimiyle birebir aynı sonucu verir. Sayfa boyu 999'un altında
+  // tutulur ki sunucu kırpması "son sayfa" sanılmasın.
+  const SAYFA_BOYU = 500
   const sayfaliCek = async (clientIdler) => {
     const hepsi = []
     for (let bas = 0; bas < 200000; bas += SAYFA_BOYU) {

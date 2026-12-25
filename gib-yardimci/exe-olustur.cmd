@@ -1,9 +1,9 @@
-@echo off
+﻿@echo off
 title MUBiS GIB Yardimci - EXE Olusturucu
 cd /d "%~dp0"
 
 rem Surum numarasi: index.js icindeki /ping "version" degeriyle ayni tutulmali
-set SURUM=2.8.358
+set SURUM=2.8.482
 
 echo ============================================
 echo  MUBiS GIB Yardimci - EXE olusturuluyor
@@ -25,12 +25,21 @@ if not exist node_modules (
 )
 
 echo [2/6] Araclar (esbuild, postject) kontrol ediliyor...
-call npm install --no-save esbuild postject || goto :hata
+rem NOT: bazi kurulumlarda npm esbuild paketini yarim birakiyor (package.json 0 bayt).
+rem Bu yuzden dogrudan @esbuild/win32-x64/esbuild.exe kullanilir; yoksa kurulur.
+if not exist "node_modules\@esbuild\win32-x64\esbuild.exe" call npm install --no-save esbuild || goto :hata
+if not exist "node_modules\postject\dist\cli.js" call npm install --no-save postject || goto :hata
+set "ESBUILD=%~dp0node_modules\@esbuild\win32-x64\esbuild.exe"
+if not exist "%ESBUILD%" goto :hata
+rem postject: yerel kopya bozuksa (0 bayt) gecici arac klasorundeki kopya kullanilir.
+set "POSTJECT=%~dp0node_modules\postject\dist\cli.js"
+for %%f in ("%POSTJECT%") do if %%~zf LSS 1000 set "POSTJECT=%TEMP%\opencode\helper-build-tools\node_modules\postject\dist\cli.js"
+if not exist "%POSTJECT%" goto :hata
 
 if not exist dist mkdir dist
 
 echo [2a/6] Tesseract.js Node worker paketleniyor...
-call npx esbuild node_modules\tesseract.js\src\worker-script\node\index.js --bundle --platform=node --target=node20 --outfile=dist\tesseract-worker.js || goto :hata
+call "%ESBUILD%" node_modules\tesseract.js\src\worker-script\node\index.js --bundle --platform=node --target=node20 --outfile=dist\tesseract-worker.js || goto :hata
 
 echo [2b/6] Tesseract.js wasm dosyalari kopyalaniyor...
 rem NOT: "copy" joker (*.wasm) ile bu surucude hata veriyor; dosya dosya kopyala.
@@ -65,7 +74,7 @@ if exist "%MUBIS_LOGO_KAYNAK%" copy /y "%MUBIS_LOGO_KAYNAK%" "dist\mubis-logo.pn
 if exist "dist\mubis-logo.png" (echo   mubis-logo.png hazir - exe icine gomulecek) else (echo   UYARI: mubis-logo.png bulunamadi, fatura PDF alt bandi logosuz olur)
 
 echo [3/6] Uygulama tek dosyada paketleniyor...
-call npx esbuild index.js --bundle --platform=node --target=node20 --outfile=dist\sea-app.cjs || goto :hata
+call "%ESBUILD%" index.js --bundle --platform=node --target=node20 --outfile=dist\sea-app.cjs || goto :hata
 
 echo {"main":"dist/sea-app.cjs","output":"dist/sea-prep.blob","disableExperimentalSEAWarning":true,"assets":{"mubis-tray.png":"mubis-tray.png","luca-kisayol.ico":"luca-kisayol.ico","mubis-logo.png":"mubis-logo.png"}} > dist\sea-config.json
 call node --experimental-sea-config dist\sea-config.json || goto :hata
@@ -75,7 +84,7 @@ for /f "delims=" %%p in ('where node') do set "NODE_EXE=%%p"
 copy /y "%NODE_EXE%" dist\mubis-gib-yardimci.exe >nul || goto :hata
 
 echo [5/6] Blob exe icine gomuluyor...
-call npx postject dist\mubis-gib-yardimci.exe NODE_SEA_BLOB dist\sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 || goto :hata
+call node "%POSTJECT%" dist\mubis-gib-yardimci.exe NODE_SEA_BLOB dist\sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 || goto :hata
 
 echo [6/6] Surum dosyasi degistirilmedi.
 echo Exe yuklenip dogrulandi sonra helper-surum.json surumunu %SURUM% yapin.
@@ -94,4 +103,5 @@ echo.
 echo HATA OLUSTU! Yukaridaki mesaji destek ile paylasin.
 pause
 exit /b 1
+
 

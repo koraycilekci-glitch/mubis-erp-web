@@ -191,9 +191,10 @@ export function AuthProvider({ children }) {
     const _t = perfBaslat('Login')
     try {
       // TC/VKN ise @mubis.app ekle, email ise direkt kullan
-      let email = identifier
-      if (!identifier.includes('@')) {
-        email = `${identifier}@mubis.app`
+      const hamKimlik = String(identifier || '').trim()
+      let email = hamKimlik
+      if (!hamKimlik.includes('@')) {
+        email = `${hamKimlik}@mubis.app`
       }
 
       // Beni hatirla secenegi
@@ -206,7 +207,37 @@ export function AuthProvider({ children }) {
         localStorage.removeItem('mubis_no_persist')
       }
 
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+      let { data, error } = await supabase.auth.signInWithPassword({ email, password })
+
+      // TC/VKN ile giris: hesap eski kayitta VKN veya kullanici adi uzerine
+      // acilmis olabilir. Ilk deneme basarisizsa, musteri kaydindaki gercek
+      // portal giris e-postalarini sunucudan cozup ayni sifreyle dene.
+      if (error && !hamKimlik.includes('@')) {
+        try {
+          const cozumResp = await fetch('/api/musteri-giris-eposta', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ identifier: hamKimlik })
+          })
+          if (cozumResp.ok) {
+            const cozum = await cozumResp.json().catch(() => ({}))
+            const adaylar = (cozum?.emails || [])
+              .filter(e => e && e.toLowerCase() !== email.toLowerCase())
+            for (const aday of adaylar) {
+              const tekrar = await supabase.auth.signInWithPassword({ email: aday, password })
+              if (!tekrar.error) {
+                data = tekrar.data
+                error = null
+                email = aday
+                break
+              }
+            }
+          }
+        } catch (cozumHata) {
+          console.warn('Musteri giris e-posta cozumleme basarisiz:', cozumHata?.message || cozumHata)
+        }
+      }
+
       if (error) return { success: false, error: error.message }
       
       const prof = await fetchProfile(data.user)

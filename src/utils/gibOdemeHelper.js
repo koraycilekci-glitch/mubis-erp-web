@@ -10,6 +10,8 @@
 //   3. Guvenlik kodunu sorar ve ilgili alana yazar
 //   4. "SORGULA'ya basin" diye hatirlatir
 
+import { sgkRaporHesaplariniGetir } from './sgkRaporHesaplari'
+
 const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 
 export function buildGibDoldurScript({ vkn, tahakkukNo, il, vergiDairesi }) {
@@ -272,6 +274,28 @@ export async function gibYardimciGuncelleBaslat() {
 // otomatik YEREL yardimciya dusulur; yerel yoksa sunucu hatasi doner.
 const LUCA_ENGEL_DESEN = /luca giris sayfasi acilamadi|net::err_name_not_resolved.*(luca|turmob)|erisim.*(luca|turmob)/i
 
+// 2.8.442: VPS "mevcut-sorgu-devam-ediyor" yanitindaki isId yalnizca AYNI
+// musteri/donem/tur ise devralinir. Farkli bir Luca sorgusu (orn. UTTS veya
+// baska musteri) calisirken eski kod o isin sonucunu bu sorgunun sonucu
+// sanabiliyordu.
+function efaturaIsImzasi(p = {}) {
+  return {
+    sorguTip: String(p.sorguTip || 'efatura').trim(),
+    yon: String(p.yon || '').trim(),
+    shortName: String(p.shortName || '').trim().toLocaleUpperCase('tr'),
+    vkn: String(p.vkn || '').replace(/\D/g, '')
+  }
+}
+
+function efaturaImzasiUyumlu(imza, params = {}) {
+  if (!imza || typeof imza !== 'object') return false
+  const beklenen = efaturaIsImzasi(params)
+  return imza.sorguTip === beklenen.sorguTip
+    && imza.yon === beklenen.yon
+    && imza.shortName === beklenen.shortName
+    && imza.vkn === beklenen.vkn
+}
+
 export async function yerelYardimciUygunMu() {
   try {
     const r = await yardimciFetch('http://127.0.0.1:8765/ping', { signal: AbortSignal.timeout(2500) })
@@ -326,7 +350,9 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
     let sonYanit = null
     let sonuc = null
     let sonHata = null
-    for (let deneme = 1; deneme <= 3; deneme++) {
+    const tekBaslatma = isAdi === 'iptal-itiraz-sorgula'
+    const denemeSayisi = tekBaslatma ? 1 : 3
+    for (let deneme = 1; deneme <= denemeSayisi; deneme++) {
       try {
         const yanit = await yardimciFetch('/api/yardimci/is', {
           method: 'POST',
@@ -346,7 +372,10 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
         sonYanit = null
         sonuc = null
       }
-      if (deneme < 3) await new Promise((r) => setTimeout(r, 1500 * deneme))
+      if (deneme < denemeSayisi) await new Promise((r) => setTimeout(r, 1500 * deneme))
+    }
+    if (tekBaslatma && (!sonuc || sonYanit?.status >= 500)) {
+      return { ok: false, reason: 'Luca işlemi devam ediyor olabilir; başlatma yanıtı doğrulanamadı. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.' }
     }
     if (!sonuc) {
       // Yanit alinamadi: is baslamis da olabilir, baslamamis da.
@@ -354,7 +383,7 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
       return yerelYedek()
     }
     if (!sonuc.success || !sonuc.isId) {
-      if (sonuc.reason === 'mevcut-sorgu-devam-ediyor' && /^is_\d+_[a-z0-9]+$/.test(String(sonuc.isId || ''))) {
+      if (sonuc.reason === 'mevcut-sorgu-devam-ediyor' && secenekler.devralma !== false && /^is_\d+_[a-z0-9]+$/.test(String(sonuc.isId || '')) && efaturaImzasiUyumlu(sonuc.isImza, params)) {
         // Sunucuda zaten calisan sorgu var: yenisini gonderme, olani izle.
         isId = sonuc.isId
         await secenekler.onIsBasladi?.(isId)
@@ -396,8 +425,8 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
     try {
       const r1 = await yardimciFetch(`/api/yardimci/is-sonuc?id=${encodeURIComponent(isId)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(15000) })
       j1 = await r1.json().catch(() => null)
-      if (r1.status === 404) return { ok: false, reason: 'VPS_IS_BULUNAMADI' }
-      if ([401, 403, 503].includes(r1.status)) return { ok: false, reason: j1?.error || `HTTP ${r1.status}` }
+      if (r1.status === 404) return { ok: false, reason: isAdi === 'iptal-itiraz-sorgula' ? 'Luca işlemi devam ediyor olabilir; iş sonucu bulunamadı. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.' : 'VPS_IS_BULUNAMADI' }
+      if ([401, 403, 503].includes(r1.status)) return { ok: false, reason: isAdi === 'iptal-itiraz-sorgula' ? 'Luca işlemi devam ediyor olabilir; iş durumuna erişilemiyor. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.' : j1?.error || `HTTP ${r1.status}` }
     } catch (error) {
       if (error?.message === 'Sunucu yardımcısı için oturum açın') return { ok: false, reason: error.message }
     }
@@ -415,7 +444,10 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
     if (j1.durum === 'bitti') {
       // 2.8.407: Baslatma yaniti kayboldugunda olusan kopya is, asil calisan
       // isin kimligini dondurur. Yeni sorgu baslatmak yerine o isi izle.
+      if (j1.reason === 'mevcut-sorgu-devam-ediyor' && secenekler.devralma === false) return { ok: false, reason: 'Önceki Luca işlemi sürüyor; iptal kontrolü başlatılmadı.', isBitti: true }
       if (j1.reason === 'mevcut-sorgu-devam-ediyor' && /^is_\d+_[a-z0-9]+$/.test(String(j1.isId || '')) && j1.isId !== isId) {
+        // 2.8.442: Imza uyusmuyorsa baska bir sorgunun isi devralinmaz.
+        if (!efaturaImzasiUyumlu(j1.isImza, params)) return { ok: false, reason: 'Başka bir Luca sorgusu sürüyor; bu iş için önceki iş sonucu devralınmadı. Birkaç dakika sonra tekrar deneyin.', isBitti: true }
         isId = j1.isId
         await secenekler.onIsBasladi?.(isId)
         continue
@@ -436,7 +468,7 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
   }
   if (iptalEdildiMi()) return iptalSonucu()
   if (!yerelYedegeDus) {
-    if (isAdi === 'efatura-sorgula') return zamanAsimiSonucu()
+    if (isAdi === 'efatura-sorgula' || isAdi === 'iptal-itiraz-sorgula') return zamanAsimiSonucu()
     return {
       ok: false,
       reason: yerelYedekAktif ? 'servis-yanit-vermedi' : (secenekler?.yerelYedekKapaliMesaj || SUNUCU_KAPALI_MESAJ)
@@ -631,7 +663,10 @@ export async function gibBorcSorgula(clientId) {
   const params = {
     clientId,
     kullaniciKodu: giris.dvs_username,
-    parola: giris.dvs_password
+    parola: giris.dvs_password,
+    // Oturum sizintisina karsi: VPS, borc ekraninin gercekten bu mukellefe
+    // ait oldugunu dogrular (beklenen VKN/TCKN).
+    beklenenVkn: String(giris.vkn || giris.tc || '').replace(/\D/g, '')
   }
   // 2.8.60: Musteri vergi borcu sorgusu YALNIZCA VPS uzerinden calisir;
   // yerel yardimciya yedeklenmez. VPS'e ulasilamazsa acik hata doner.
@@ -713,14 +748,13 @@ export async function sgkRaporDokumu(clientId, tcListesi, secenekler = {}) {
   const bekleyenModu = String(opts.durum || 'onayli') === 'bekliyor'
 
   const giris = await musteriGirisBilgileriGetir(clientId)
-  const eksikler = []
-  if (!giris?.sgk_username) eksikler.push('kullanici adi')
-  if (!giris?.sgkIsyeriKodu) eksikler.push('isyeri kodu')
-  if (!giris?.sgk_work_password) eksikler.push('isyeri sifresi')
-  if (eksikler.length > 0) {
-    return { ok: false, reason: 'sgk-sifre-eksik', detail: 'Eksik alanlar: ' + eksikler.join(', ') }
-  }
+  if (!giris) return { ok: false, reason: 'sgk-sifre-eksik', detail: 'Müşterinin SGK giriş bilgileri okunamadı.' }
+  const { hesaplar, eksikHesaplar } = sgkRaporHesaplariniGetir(giris)
   const tcListesiKisa = (tcListesi || []).map(p => ({ tc: p.tc, adSoyad: p.adSoyad || '' }))
+  if (!hesaplar.length) {
+    const detay = eksikHesaplar.map(h => `${h.kisaAd}: eksik ${h.alanlar.join(', ')}`).join('; ')
+    return { ok: false, reason: 'sgk-sifre-eksik', detail: detay ? `SGK işyeri giriş bilgileri eksik: ${detay}` : 'SGK işyeri giriş bilgileri eksik.' }
+  }
 
   // Sorgu araligi: ay seciliyse o ay, yoksa tum yil
   let ilkGun = `01.01.${yil}`
@@ -735,12 +769,28 @@ export async function sgkRaporDokumu(clientId, tcListesi, secenekler = {}) {
   const aralikEtiket = ay ? ` (${ay}/${yil})` : ` (${yil})`
   const durumEtiket = bekleyenModu ? 'onay bekleyen' : 'onaylı'
 
-  // 1) Yeni yardimci isi (2.7.439+): SGK Ws_Vizite SOAP web servisi
+  const bulunanRaporlar = new Map()
+  const sorguHatalari = []
+  const uyarilar = eksikHesaplar.map(h => `${h.kisaAd}: eksik ${h.alanlar.join(', ')}`)
+  const raporEkle = (raporlar, onayli) => {
+    for (const rapor of raporlar || []) {
+      const normalized = { ...rapor, onayli: onayli ? rapor.onayli !== false : false }
+      const tc = String(normalized.tc || normalized.tc_kimlik || '').replace(/\D/g, '')
+      const baslangic = normalized.baslangic || normalized.rapor_baslangic || ''
+      if (!tc || !baslangic) continue
+      const key = `${tc}|${baslangic}`
+      if (!bulunanRaporlar.has(key)) bulunanRaporlar.set(key, normalized)
+    }
+  }
+  const sonucHazirla = (notEki = '') => ({
+    ok: true,
+    raporlar: [...bulunanRaporlar.values()],
+    not: `${bulunanRaporlar.size} ${durumEtiket} rapor bulundu${aralikEtiket}.${notEki}`,
+    uyari: uyarilar.join(' | ')
+  })
   const surum = await gibYardimciSurumu()
+  let yardimciDestekleniyor = false
   if (surum && surumKiyasla(surum, '2.7.439') >= 0) {
-    // 'durum' parametresi yalniz 2.7.441+ surumunde desteklenir. Eski surumde
-    // her iki mod da onayli listeyi doner — yanlis etiketleme yapmamak icin
-    // onay bekleyen modu bu surumlerde calistirilmaz.
     if (bekleyenModu && surumKiyasla(surum, '2.7.441') < 0) {
       return {
         ok: false,
@@ -748,85 +798,101 @@ export async function sgkRaporDokumu(clientId, tcListesi, secenekler = {}) {
         detail: 'Onay bekleyen rapor sorgusu için yardımcı programı 2.7.441 sürümüne güncelleyin (sistem tepsisindeki simgeden → Güncelle veya uygulamadaki güncelleme uyarısı).'
       }
     }
-    const res = await gibYardimciIs('sgk-vizite-sorgula', {
-      kullaniciAdi: giris.sgk_username,
-      isyeriKodu: giris.sgkIsyeriKodu,
-      isyeriSifre: giris.sgk_work_password,
-      tarih1: ilkGun,
-      tarih2: sonGun,
-      durum: bekleyenModu ? 'bekliyor' : 'onayli',
-      tcListesi: tcListesiKisa
-    }, 15 * 60 * 1000)
-    if (res.ok) {
-      const raporlar = (Array.isArray(res.raporlar) ? res.raporlar : []).map(r => ({
-        ...r,
-        onayli: bekleyenModu ? false : (r.onayli !== false)
-      }))
-      return {
-        ok: true,
-        raporlar,
-        not: `${raporlar.length} ${durumEtiket} rapor bulundu${aralikEtiket}.`,
-        uyari: res.uyari || ''
+    yardimciDestekleniyor = true
+    for (let i = 0; i < hesaplar.length; i++) {
+      const hesap = hesaplar[i]
+      const res = await gibYardimciIs('sgk-vizite-sorgula', {
+        kullaniciAdi: hesap.kullaniciAdi,
+        isyeriKodu: hesap.isyeriKodu,
+        isyeriSifre: hesap.isyeriSifresi,
+        tarih1: ilkGun,
+        tarih2: sonGun,
+        tarih: sonGun,
+        durum: bekleyenModu ? 'bekliyor' : 'onayli',
+        tcListesi: tcListesiKisa
+      }, 15 * 60 * 1000)
+      if (res.ok) {
+        raporEkle(res.raporlar, !bekleyenModu)
+        if (res.uyari) uyarilar.push(`${hesap.kisaAd}: ${res.uyari}`)
+      } else if (/bilinmeyen/i.test(res.reason || '')) {
+        yardimciDestekleniyor = false
+        break
+      } else {
+        const mesaj = res.detail || res.reason || 'SGK sorgusu başarısız.'
+        sorguHatalari.push(`${hesap.kisaAd}: ${mesaj}`)
       }
     }
-    if (!/bilinmeyen/i.test(res.reason || '')) {
-      // Yardimci hata dondurdu: SGK'nin kendi mesajini (or. 1 dakika siniri)
-      // kullaniciya aynen goster
-      const kodlar = ['servis-hatasi', 'servis-yanit-vermedi', 'kurulu-degil', 'surum-eski', 'yardimci-kurulu-degil']
-      const mesaj = res.detail || (kodlar.includes(res.reason) ? '' : res.reason)
-      return { ...res, detail: mesaj || '' }
+    if (yardimciDestekleniyor) {
+      if (!bulunanRaporlar.size && sorguHatalari.length === hesaplar.length) {
+        return { ok: false, reason: 'sgk-sorgu-basarisiz', detail: sorguHatalari.join(' | ') }
+      }
+      uyarilar.push(...sorguHatalari)
+      return sonucHazirla()
     }
-    // Bilinmeyen is = eski exe surumu; asagi dus
   }
 
-  // 2) LucaProxy kuruluysa ayni kanali oradan kullan
   const proxyDurum = await lucaProxyDurumu()
   if (proxyDurum === 'ok') {
-    const params = {
-      sirketId: clientId,
-      isyeriId: '1',
-      baslangicTarihi: ilkGun.replace(/\./g, '/'),
-      sorgulamaTarihi: sonGun.replace(/\./g, '/'),
-      kaydet: false,
-      onaylanmis: !bekleyenModu,
-      sgkKullaniciAdi: giris.sgk_username,
-      sgkIsyeriKodu: giris.sgkIsyeriKodu,
-      sgkIsyeriSifre: giris.sgk_work_password
-    }
-    try {
-      const r = await yardimciFetch(`${LUCA_PROXY_BASE}/Luca/jqRequest.do?_u=vizite:sorgula&_ld=1-1-1-${Math.random()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-        signal: AbortSignal.timeout(3 * 60 * 1000)
-      })
-      const j = await r.json().catch(() => ({}))
-      if (j?.error) return { ok: false, reason: 'luca-proxy-hatasi', detail: j.error }
-      if (!j?.success) {
-        return { ok: false, reason: 'luca-proxy-hatasi', detail: 'Luca Bağlantı Merkezi rapor döndürmedi.' }
+    for (const hesap of hesaplar) {
+      const params = {
+        sirketId: clientId,
+        isyeriId: '1',
+        baslangicTarihi: ilkGun.replace(/\./g, '/'),
+        sorgulamaTarihi: sonGun.replace(/\./g, '/'),
+        kaydet: false,
+        onaylanmis: !bekleyenModu,
+        sgkKullaniciAdi: hesap.kullaniciAdi,
+        sgkIsyeriKodu: hesap.isyeriKodu,
+        sgkIsyeriSifre: hesap.isyeriSifresi
       }
-      const tcFiltre = new Set(tcListesiKisa.map(p => String(p.tc || '').replace(/\D/g, '')).filter(Boolean))
-      const raporlar = (j.raporListesi || [])
-        .map(lucaRaporuKayda)
-        .filter(r => r && (!tcFiltre.size || tcFiltre.has(r.tc)))
-        .map(r => ({ ...r, onayli: !bekleyenModu }))
-      return { ok: true, raporlar, not: `${raporlar.length} ${durumEtiket} rapor bulundu${aralikEtiket}. (Luca Bağlantı Merkezi)` }
-    } catch (e) {
-      return { ok: false, reason: e?.name === 'TimeoutError' ? 'luca-proxy-yanit-vermedi' : 'luca-proxy-hatasi' }
+      try {
+        const r = await yardimciFetch(`${LUCA_PROXY_BASE}/Luca/jqRequest.do?_u=vizite:sorgula&_ld=1-1-1-${Math.random()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(3 * 60 * 1000)
+        })
+        const j = await r.json().catch(() => ({}))
+        if (j?.error) {
+          sorguHatalari.push(`${hesap.kisaAd}: ${j.error}`)
+          continue
+        }
+        if (!j?.success) {
+          sorguHatalari.push(`${hesap.kisaAd}: Luca Bağlantı Merkezi rapor döndürmedi.`)
+          continue
+        }
+        const tcFiltre = new Set(tcListesiKisa.map(p => String(p.tc || '').replace(/\D/g, '')).filter(Boolean))
+        const raporlar = (j.raporListesi || []).map(lucaRaporuKayda)
+          .filter(r => r && (!tcFiltre.size || tcFiltre.has(r.tc)))
+        raporEkle(raporlar, !bekleyenModu)
+      } catch (e) {
+        sorguHatalari.push(`${hesap.kisaAd}: ${e?.name === 'TimeoutError' ? 'Luca Bağlantı Merkezi zaman aşımı.' : 'Luca Bağlantı Merkezi bağlantı hatası.'}`)
+      }
     }
+    if (!bulunanRaporlar.size && sorguHatalari.length === hesaplar.length) {
+      return { ok: false, reason: 'luca-proxy-hatasi', detail: sorguHatalari.join(' | ') }
+    }
+    uyarilar.push(...sorguHatalari)
+    return sonucHazirla(' (Luca Bağlantı Merkezi)')
   }
 
-  // 3) Onay bekleyen mod yalniz yardimci 2.7.440+ veya LucaProxy ile calisir
   if (bekleyenModu) {
     return {
       ok: false,
       reason: 'yardimci-gerekli',
-      detail: 'Onay bekleyen raporlar için yardımcı programın 2.7.440+ sürümü (veya Luca Bağlantı Merkezi) gerekir.'
+      detail: 'Onay bekleyen raporlar için yardımcı programın 2.7.441+ sürümü (veya Luca Bağlantı Merkezi) gerekir.'
     }
   }
 
-  // 4) Eski yardimci isi (SGK e-Bildirge dogrudan otomasyon)
-  return sgkRaporDokumuYardimciIle(giris, tcListesi, proxyDurum)
+  if (hesaplar.length > 1) {
+    return {
+      ok: false,
+      reason: 'yardimci-surum-eski',
+      detail: 'Birden fazla SGK işyerini sorgulamak için MUBİS Yardımcı 2.7.439+ sürümü gerekir; eski yardımcı yalnızca tek işyerini sorgulayabilir.'
+    }
+  }
+
+  return sgkRaporDokumuYardimciIle(giris, tcListesi, proxyDurum, hesaplar[0])
 }
 
 // '2.7.439' gibi surumleri sayisal kiyaslar: -1 eski, 0 esit, 1 yeni
@@ -877,12 +943,12 @@ function tarihLucaToISO(t) {
 
 // Yedek yol: LucaProxy kurulu degil / surumu eski ise yardimci programin
 // sgk-rapor-dokumu isi (SGK e-Bildirge dogrudan otomasyon, 2.7.438).
-async function sgkRaporDokumuYardimciIle(giris, tcListesi, proxyDurum) {
+async function sgkRaporDokumuYardimciIle(giris, tcListesi, proxyDurum, hesap = null) {
   const res = await gibYardimciIs('sgk-rapor-dokumu', {
-    kullaniciAdi: giris?.sgk_username || '',
-    sistemSifre: giris?.sgk_password || '',
-    isyeriSifre: giris?.sgk_work_password || '',
-    isyeriKodu: giris?.sgkIsyeriKodu || '',
+    kullaniciAdi: hesap?.kullaniciAdi || giris?.sgk_username || '',
+    sistemSifre: hesap?.sistemSifresi || giris?.sgk_password || '',
+    isyeriSifre: hesap?.isyeriSifresi || giris?.sgk_work_password || '',
+    isyeriKodu: hesap?.isyeriKodu || giris?.sgkIsyeriKodu || '',
     tcListesi: (tcListesi || []).map(p => ({ tc: p.tc, adSoyad: p.adSoyad || '' }))
   }, 25 * 60 * 1000)
   if (!res.ok) {
@@ -893,7 +959,11 @@ async function sgkRaporDokumuYardimciIle(giris, tcListesi, proxyDurum) {
         : ''
     return { ...res, detail: (res.detail || res.reason || 'SGK sorgusu başarısız.') + ipucu }
   }
-  return { ok: true, raporlar: Array.isArray(res.raporlar) ? res.raporlar : [], not: res.not }
+  return {
+    ok: true,
+    raporlar: (Array.isArray(res.raporlar) ? res.raporlar : []).map(r => ({ ...r, onayli: r.onayli !== false })),
+    not: res.not
+  }
 }
 
 // 2.8.6: Sunucu-öncelikli dosya erişimi — fatura sorgulaması artık her zaman
@@ -1049,6 +1119,12 @@ export async function gibEdtSonKopya(kaynak = 'otomatik') {
 // 2.7.170: G: arsivindeki (BEYANNAME klasoru) bir belgeyi Blob olarak getirir.
 // Yardimci yalnizca beyan arsiv koku altindaki yollari kabul eder.
 export async function arsivDosyaGetir(yol) {
+  // G: arşivi ofis bilgisayarındadır: önce YEREL yardımcı denenir (sunucu
+  // modu açık olsa bile), olmazsa sunucu/proxy üzerinden denenir.
+  try {
+    const yerel = await globalThis.fetch(`http://127.0.0.1:8765/arsiv-dosya?yol=${encodeURIComponent(yol)}`, { signal: AbortSignal.timeout(60000) })
+    if (yerel.ok) return await yerel.blob()
+  } catch { /* yerel erişilemezse aşağıya düş */ }
   const r = await yardimciFetch(`${YARDIMCI_BASE()}/arsiv-dosya?yol=${encodeURIComponent(yol)}`, { headers: yardimciBasliklar(), signal: AbortSignal.timeout(60000) })
   if (!r.ok) throw new Error('Arsiv belgesi yardimci programdan okunamadi')
   return r.blob()

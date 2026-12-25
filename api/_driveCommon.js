@@ -41,19 +41,19 @@ export function cors(res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
 }
 
-// Refresh token'ı env'den ya da app_settings'ten okur.
+// Refresh token'ı okur. Panelden yapılan yeniden yetkilendirme app_settings'e
+// yazar ve bu kayıt ORTAM DEĞİŞKENİNDEN ÖNCELİKLİDİR. Aksi halde ortamda kalan
+// eski/iptal edilmiş token her zaman kazanır (invalid_grant).
 export async function refreshTokenGetir(admin) {
-  if (process.env.GOOGLE_REFRESH_TOKEN) return process.env.GOOGLE_REFRESH_TOKEN
   try {
     const { data } = await admin
       .from('app_settings')
       .select('value')
       .eq('key', 'google_drive_refresh_token')
       .maybeSingle()
-    return data?.value || ''
-  } catch {
-    return ''
-  }
+    if (data?.value) return data.value
+  } catch { /* app_settings okunamazsa ortam değişkenine düş */ }
+  return process.env.GOOGLE_REFRESH_TOKEN || ''
 }
 
 // Access token üretir: { ok, token } | { ok:false, hata }

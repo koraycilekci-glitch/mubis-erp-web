@@ -1,20 +1,23 @@
-import { useState, useEffect } from 'react'
+﻿import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../lib/supabase'
 import { getSettings, saveSettings, getDefaultDocumentPermissions, parseDocumentPermissions, getDefaultDocumentFolders, parseDocumentFolders } from '../services/settingsService'
 import { getBankInfo, saveBankInfo, getBankAccounts, saveBankAccounts } from '../services/paymentService'
 import { yardimciFetch, yardimciIsYerel } from '../utils/gibOdemeHelper'
-import { Settings as SettingsIcon, Lock, Clock, Users, Eye, EyeOff, CheckCircle, AlertCircle, Save, RefreshCw, MessageCircle, Mail, FolderOpen, FolderTree, Plus, Minus, Trash2, Pencil, Volume2, Play, CreditCard, Building2, Link2, Bot, Landmark, Shield, KeyRound, Receipt } from 'lucide-react'
+import { Settings as SettingsIcon, Lock, Clock, Users, AlertTriangle, Inbox, Eye, EyeOff, CheckCircle, AlertCircle, Save, RefreshCw, MessageCircle, Mail, FolderOpen, FolderTree, Plus, Minus, Trash2, Pencil, Volume2, Play, CreditCard, Building2, Link2, Bot, Landmark, Shield, KeyRound, Receipt, Search, Bell, Send } from 'lucide-react'
 import FolderStructureEditor from '../components/FolderStructureEditor'
 import PlanDilimSatirlari from '../components/PlanDilimSatirlari'
 import LisansPaneli from '../components/LisansPaneli'
+import VpsWhatsAppPaneli from '../components/VpsWhatsAppPaneli'
 import { SES_TERCIHLERI, VARSAYILAN_SES_AYARI, seslerHazirOlunca, sesSec, konus, sesAyariCoz, sesDestekleniyor, sesCinsiyeti, cinsiyetSesiVar } from '../utils/speechUtils'
 import { dilimleriGunlereBol, dilimNormalize, dilimGecerli } from '../utils/planDilim'
 
 export default function Settings() {
   const { user, profile, updatePassword } = useAuth()
   const [activeTab, setActiveTab] = useState('password')
+  // "Otomatik Sorgular" bölümü içindeki alt sekme
+  const [otomatikSekme, setOtomatikSekme] = useState('borc')
   
   // Sifre degistirme
   const [currentPassword, setCurrentPassword] = useState('')
@@ -131,7 +134,7 @@ export default function Settings() {
       // takilir — test de ayni-origin proxy (/api/yardimci) uzerinden yapilir.
       const r = await yardimciFetch('/api/yardimci/ping', { signal: AbortSignal.timeout(15000) })
       const j = await r.json().catch(() => ({}))
-      if (j?.app === 'mubis-gib-yardimci') setSunucuMsg(`Baglanti basarili — surum ${j.version || '?'} (mod: ${j.mod || 'yerel'})`)
+      if (j?.app === 'mubis-gib-yardimci') setSunucuMsg(`Bağlantı basarili — surum ${j.version || '?'} (mod: ${j.mod || 'yerel'})`)
       else setSunucuMsg('Yanit yardimci servisten gelmedi: ' + JSON.stringify(j).slice(0, 120))
     } catch (e) {
       setSunucuMsg('Sunucuya ulasilamadi: ' + (e?.message || ''))
@@ -161,7 +164,7 @@ export default function Settings() {
   const [commErr, setCommErr] = useState('')
   const [showToken, setShowToken] = useState(false)
   const [showSmtpPass, setShowSmtpPass] = useState(false)
-  // WhatsApp Web QR baglanti durumu
+  // WhatsApp Web QR bağlantı durumu
   const [waQrDurum, setWaQrDurum] = useState('') // '' | kontrol | qr-yukleniyor | qr-hazir | bagli | bagli-degil | hata
   const [waQrGoruntu, setWaQrGoruntu] = useState('')
   const [waQrHata, setWaQrHata] = useState('')
@@ -190,7 +193,7 @@ export default function Settings() {
   // Aktif odeme kurulusu (iclerinden secilen)
   const [activeProviderLocal, setActiveProviderLocal] = useState('paytr')
 
-  // Luca Baglanti Merkezi (e-Fatura/e-Arsiv sorgulama) - 3 alanli giris
+  // Luca Bağlantı Merkezi (e-Fatura/e-Arsiv sorgulama) - 3 alanli giris
   const [lucaInfo, setLucaInfo] = useState({ member: '', username: '', password: '' })
   const [lucaEdit, setLucaEdit] = useState({ member: '', username: '', password: '' })
   const [lucaLoading, setLucaLoading] = useState(false)
@@ -198,7 +201,17 @@ export default function Settings() {
   const [lucaErr, setLucaErr] = useState('')
   const [showLucaPass, setShowLucaPass] = useState(false)
 
-  // GIB Baglanti Merkezi (admin vergi dairesi hesabi — beyan otomasyonu bununla iner)
+  // Cari Bilgi Sorgulama (VKN/TCKN -> unvan, adres, vergi dairesi):
+  // TURMOB e-Birlik entegrasyon anahtari + Noterler Birliği SMMM sifresi.
+  const [cariSorguEdit, setCariSorguEdit] = useState({ turmobKey: '', tnbSifre: '', turmobUrl: '' })
+  const [cariSorguKayitli, setCariSorguKayitli] = useState({ turmobKey: '', tnbSifre: '', turmobUrl: '' })
+  const [cariSorguLoading, setCariSorguLoading] = useState(false)
+  const [cariSorguMsg, setCariSorguMsg] = useState('')
+  const [cariSorguErr, setCariSorguErr] = useState('')
+  const [showCariSorguKey, setShowCariSorguKey] = useState(false)
+  const [showCariSorguTnb, setShowCariSorguTnb] = useState(false)
+
+  // GIB Bağlantı Merkezi (admin vergi dairesi hesabi — beyan otomasyonu bununla iner)
   const [gibInfo, setGibInfo] = useState({ kullanici: '', parola: '' })
   const [gibEdit, setGibEdit] = useState({ kullanici: '', parola: '' })
   const [gibLoading, setGibLoading] = useState(false)
@@ -206,7 +219,7 @@ export default function Settings() {
   const [gibErr, setGibErr] = useState('')
   const [showGibPass, setShowGibPass] = useState(false)
 
-  // Google Drive baglantisi (admin) — belgeler Drive'da saklanir, Supabase'de
+  // Google Drive bağlantısi (admin) — belgeler Drive'da saklanir, Supabase'de
   // yalnizca dosya kimligi/adi tutulur.
   const [driveDurum, setDriveDurum] = useState(null) // { bagli, kaynak, hata }
   const [driveYukleniyor, setDriveYukleniyor] = useState(false)
@@ -225,18 +238,54 @@ export default function Settings() {
     loadCommSettings()
     loadBankInfoData()
     loadLucaInfo()
+    loadCariSorgu()
     loadGibInfo()
     loadKlasorleri()
     if (['admin', 'super_admin', 'personel'].includes(user?.role)) loadDriveDurum()
     // OAuth donusu: /admin/ayarlar?drive=ok
     try {
       const p = new URLSearchParams(window.location.search)
+      if (p.get('tab')) setActiveTab(p.get('tab'))
+      if (p.get('alt')) setOtomatikSekme(p.get('alt'))
       if (p.get('drive') === 'ok') {
         setDriveMsg('Google Drive bağlantısı kuruldu. Belgeler artık Drive\'a kaydediliyor.')
         setActiveTab('depolama')
       }
     } catch { /* yoksay */ }
   }, [])
+
+  const loadCariSorgu = async () => {
+    try {
+      const settings = await getSettings()
+      const v = { turmobKey: settings.turmob_api_key || '', tnbSifre: settings.tnb_smmm_sifre || '', turmobUrl: settings.turmob_api_url || '' }
+      setCariSorguKayitli(v)
+      setCariSorguEdit(v)
+    } catch (err) {
+      console.error('Cari sorgu ayarlari yuklenemedi:', err)
+    }
+  }
+
+  const handleCariSorguSave = async () => {
+    setCariSorguLoading(true)
+    setCariSorguMsg('')
+    setCariSorguErr('')
+    try {
+      const kayit = {
+        turmob_api_key: cariSorguEdit.turmobKey.trim(),
+        tnb_smmm_sifre: cariSorguEdit.tnbSifre.trim(),
+        turmob_api_url: cariSorguEdit.turmobUrl.trim()
+      }
+      await saveSettings(kayit)
+      const v = { turmobKey: kayit.turmob_api_key, tnbSifre: kayit.tnb_smmm_sifre, turmobUrl: kayit.turmob_api_url }
+      setCariSorguKayitli(v)
+      setCariSorguEdit(v)
+      setCariSorguMsg('Cari sorgulama bilgileri kaydedildi.')
+    } catch (err) {
+      setCariSorguErr('Kaydedilemedi: ' + (err.message || 'Bilinmeyen hata'))
+    } finally {
+      setCariSorguLoading(false)
+    }
+  }
 
   const loadGibInfo = async () => {
     try {
@@ -263,7 +312,7 @@ export default function Settings() {
     }
   }
 
-  // Google Drive durumu — baglanti var mi, hangi kaynaktan (env / app_settings)
+  // Google Drive durumu — bağlantı var mi, hangi kaynaktan (env / app_settings)
   const loadDriveDurum = async () => {
     setDriveYukleniyor(true)
     setDriveErr('')
@@ -312,16 +361,16 @@ export default function Settings() {
       if (!token) throw new Error('Oturum bulunamadi')
       const response = await fetch('/api/drive-auth?action=start', { headers: { Authorization: `Bearer ${token}` } })
       const result = await response.json()
-      if (!response.ok || !result.ok || !result.url) throw new Error(result.error || 'Drive baglantisi baslatilamadi')
+      if (!response.ok || !result.ok || !result.url) throw new Error(result.error || 'Drive bağlantısi baslatilamadi')
       window.location.href = result.url
     } catch (error) {
-      setDriveErr(error.message || 'Drive baglantisi baslatilamadi')
+      setDriveErr(error.message || 'Drive bağlantısi baslatilamadi')
     } finally {
       setDriveYukleniyor(false)
     }
   }
 
-  const driveBaglantiyiKes = async () => {
+  const driveBağlantıyiKes = async () => {
     if (!window.confirm('Google Drive bağlantısı kaldırılsın mı? Belgeler Drive\'da kalır; yalnızca erişim anahtarı silinir.')) return
     setDriveYukleniyor(true)
     setDriveMsg('')
@@ -335,7 +384,7 @@ export default function Settings() {
         body: JSON.stringify({ action: 'disconnect' })
       })
       const json = await yanit.json().catch(() => ({}))
-      if (!json?.ok) throw new Error(json?.error || 'Baglanti kaldirilamadi')
+      if (!json?.ok) throw new Error(json?.error || 'Bağlantı kaldirilamadi')
       setDriveMsg('Google Drive bağlantısı kaldırıldı.')
       await loadDriveDurum()
     } catch (e) {
@@ -399,7 +448,7 @@ export default function Settings() {
     try {
       await saveSettings({ luca_member: lucaEdit.member.trim(), luca_username: lucaEdit.username.trim(), luca_password: lucaEdit.password })
       setLucaInfo({ ...lucaEdit, member: lucaEdit.member.trim(), username: lucaEdit.username.trim() })
-      setLucaMsg('Luca baglanti bilgileri kaydedildi.')
+      setLucaMsg('Luca bağlantı bilgileri kaydedildi.')
     } catch (err) {
       setLucaErr('Luca bilgileri kaydedilemedi: ' + (err.message || 'Bilinmeyen hata'))
     } finally {
@@ -709,26 +758,34 @@ export default function Settings() {
 
   const handleResetUserPassword = async () => {
     if (!selectedUser || !newUserPassword) return
+    if (newUserPassword.length < 6) {
+      setAdminErr('Gecici sifre en az 6 karakter olmalidir')
+      return
+    }
     setAdminMsg('')
     setAdminErr('')
     setAdminLoading(true)
 
     try {
-      // Admin kendi sifresiyle islem yapar, secilen kullanicinin sifresini degistiremez direkt
-      // Alternatif: Kullaniciya gecici sifre ata (profiles tablosunda isaretle)
-      // Supabase client SDK ile baska kullanicinin sifresini degistiremeyiz
-      // Cozum: Kullaniciyi silip yeniden olustur veya temp_password flag'i ile
-      
-      await supabase.from('profiles').update({ 
-        temp_password: true,
-        password_change_interval: 'never'
-      }).eq('id', selectedUser.id)
+      // Gercek sifre degistirme + temp_password isareti sunucuda yapilir
+      // (Supabase client SDK baska kullanicinin sifresini degistiremez).
+      const res = await fetch('/api/manage-users', {
+        method: 'POST',
+        headers: await authBasliklari(),
+        body: JSON.stringify({
+          action: 'reset-password',
+          userId: selectedUser.id,
+          password: newUserPassword,
+        }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j.error || 'Sifre sifirlanamadi')
 
       setAdminMsg(`${selectedUser.name || selectedUser.email} icin gecici sifre islendi. Kullanici bir sonraki giriste sifre degistirmek zorunda kalacak.`)
       setNewUserPassword('')
       loadUsers()
     } catch (err) {
-      setAdminErr(err.message)
+      setAdminErr(err.message || 'Sifre sifirlanamadi')
     }
     setAdminLoading(false)
   }
@@ -1175,8 +1232,310 @@ export default function Settings() {
   const okcCronDilimSil = (idx) => setOkcCronZamanlar(prev => prev.filter((_, i) => i !== idx))
   const okcCronDilimGuncelle = (idx, yeni) => setOkcCronZamanlar(prev => prev.map((z, i) => i === idx ? { ...z, ...yeni } : z))
 
-  const okcCronPlanDurumaUygula = (plan) => {
-    if (!plan) return false
+  // ===== OTOMATİK e-HACİZ SORGULAMA =====
+  const [ehacizCronPlan, setEhacizCronPlan] = useState(null)
+  const [ehacizCronAktif, setEhacizCronAktif] = useState(true)
+  const [ehacizCronZamanlar, setEhacizCronZamanlar] = useState([{ gunler_ay: [1, 15], saat: '07:00' }])
+  const [ehacizCronAdminUyari, setEhacizCronAdminUyari] = useState(true)
+  const [ehacizCronMusteriUyari, setEhacizCronMusteriUyari] = useState(true)
+  const [ehacizCronKanalPortal, setEhacizCronKanalPortal] = useState(true)
+  const [ehacizCronKanalWhatsapp, setEhacizCronKanalWhatsapp] = useState(false)
+  const [ehacizCronKanalEmail, setEhacizCronKanalEmail] = useState(false)
+  const [ehacizBekleyen, setEhacizBekleyen] = useState([])
+  const [ehacizOnaySecim, setEhacizOnaySecim] = useState(new Set())
+  const [ehacizOnayKanallar, setEhacizOnayKanallar] = useState({ portal: true, whatsapp: false, email: false })
+  const [ehacizOnayIslemde, setEhacizOnayIslemde] = useState(false)
+  const [ehacizCronYukleniyor, setEhacizCronYukleniyor] = useState(true)
+  const [ehacizCronKaydediliyor, setEhacizCronKaydediliyor] = useState(false)
+  const [ehacizCronMesaj, setEhacizCronMesaj] = useState(null)
+
+  const ehacizCronDilimEkle = () => setEhacizCronZamanlar(prev => [...prev, { gunler_ay: [Math.min(31, Math.max(1, new Date().getDate()))], saat: '07:00' }])
+  const ehacizCronDilimSil = (idx) => setEhacizCronZamanlar(prev => prev.filter((_, i) => i !== idx))
+  const ehacizCronDilimGuncelle = (idx, yeni) => setEhacizCronZamanlar(prev => prev.map((z, i) => i === idx ? { ...z, ...yeni } : z))
+
+  const ehacizCronYukle = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/ehaciz-cron', {
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json()
+      if (j.ok && j.plan) {
+        setEhacizCronPlan(j.plan)
+        setEhacizCronAktif(j.plan.aktif !== false)
+        setEhacizCronAdminUyari(j.plan.admin_uyari !== false)
+        setEhacizCronMusteriUyari(j.plan.musteri_uyari !== false)
+        const kp = j.plan.kanal_portal !== false
+        const kw = j.plan.kanal_whatsapp === true
+        const ke = j.plan.kanal_email === true
+        setEhacizCronKanalPortal(kp)
+        setEhacizCronKanalWhatsapp(kw)
+        setEhacizCronKanalEmail(ke)
+        setEhacizOnayKanallar({ portal: kp, whatsapp: kw, email: ke })
+        const liste = Array.isArray(j.plan.zamanlar) ? j.plan.zamanlar : []
+        const bolunmus = dilimleriGunlereBol(liste, '07:00')
+        setEhacizCronZamanlar(bolunmus.length ? bolunmus : [{ gunler_ay: [1, 15], saat: '07:00' }])
+      } else setEhacizCronPlan(null)
+      if (j.ok) {
+        const bekleyen = Array.isArray(j.bekleyen) ? j.bekleyen : []
+        setEhacizBekleyen(bekleyen)
+        setEhacizOnaySecim(new Set(bekleyen.map(b => String(b.id))))
+      }
+    } catch { /* yoksay */ }
+    finally { setEhacizCronYukleniyor(false) }
+  }
+  useEffect(() => { if (adminMi) ehacizCronYukle() }, [adminMi])
+
+  const ehacizCronKaydet = async () => {
+    const zamanlar = ehacizCronZamanlar
+      .map(z => dilimNormalize(z, '07:00'))
+      .filter(z => dilimGecerli(z, '07:00'))
+    if (!zamanlar.length) { setEhacizCronMesaj({ ok: false, t: 'En az bir gün ve saat girin.' }); return }
+    setEhacizCronKaydediliyor(true)
+    setEhacizCronMesaj(null)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/ehaciz-cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
+        body: JSON.stringify({
+          aktif: ehacizCronAktif,
+          zamanlar,
+          admin_uyari: ehacizCronAdminUyari,
+          musteri_uyari: ehacizCronMusteriUyari,
+          kanal_portal: ehacizCronKanalPortal,
+          kanal_whatsapp: ehacizCronKanalWhatsapp,
+          kanal_email: ehacizCronKanalEmail
+        })
+      })
+      const j = await r.json()
+      if (j.ok) {
+        setEhacizCronPlan(j.plan)
+        await ehacizCronYukle()
+        setEhacizCronMesaj({ ok: true, t: 'Otomatik e-Haciz sorgulama planı kaydedildi. Sunucu belirlediğiniz gün/saatte tüm aktif müşterilerin e-Haciz bildirilerini sorgular; yeni kayıt çıkarsa yöneticiye ve müşteriye bildirim gider.' })
+      } else setEhacizCronMesaj({ ok: false, t: j.error === 'yetkisiz' ? 'Yönetici yetkisi gerekir.' : (j.error || 'Kaydedilemedi.') })
+    } catch { setEhacizCronMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+    finally { setEhacizCronKaydediliyor(false) }
+  }
+
+  const ehacizOnayIsle = async (aksiyon) => {
+    const idler = [...ehacizOnaySecim]
+    if (!idler.length) { setEhacizCronMesaj({ ok: false, t: 'Önce bildirim seçin.' }); return }
+    if (aksiyon === 'onay' && !ehacizOnayKanallar.portal && !ehacizOnayKanallar.whatsapp && !ehacizOnayKanallar.email) {
+      setEhacizCronMesaj({ ok: false, t: 'En az bir bildirim kanalı seçin.' }); return
+    }
+    if (aksiyon === 'sil' && !window.confirm('Seçilen bildirimler gönderilmeden silinecek. Emin misiniz?')) return
+    setEhacizOnayIslemde(true)
+    setEhacizCronMesaj(null)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/ehaciz-cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
+        body: JSON.stringify({ aksiyon, idler, kanallar: ehacizOnayKanallar })
+      })
+      const j = await r.json()
+      if (j.ok) {
+        const ek = aksiyon === 'onay'
+          ? ` ${j.gonderilen || 0} bildirim gönderildi${j.atlanan ? `, ${j.atlanan} atlandı` : ''}.`
+          : ` ${j.silinen || 0} bildirim silindi.`
+        setEhacizCronMesaj({
+          ok: !(j.hatalar || []).length,
+          t: (aksiyon === 'onay' ? 'Onay tamamlandı.' : 'Bildirimler silindi.') + ek + ((j.hatalar || []).length ? ` Hatalar: ${j.hatalar.slice(0, 3).join(' | ')}` : '')
+        })
+        await ehacizCronYukle()
+      } else setEhacizCronMesaj({ ok: false, t: j.error || 'İşlem tamamlanamadı.' })
+    } catch { setEhacizCronMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+    finally { setEhacizOnayIslemde(false) }
+  }
+
+  const ehacizCronIptal = async () => {
+    if (!window.confirm('Otomatik e-Haciz sorgulama planı silinecek. Emin misiniz?')) return
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/ehaciz-cron', {
+        method: 'DELETE',
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json()
+      if (j.ok) { setEhacizCronPlan(null); setEhacizCronMesaj({ ok: true, t: 'Plan iptal edildi.' }) }
+      else setEhacizCronMesaj({ ok: false, t: j.error || 'İptal edilemedi.' })
+    } catch { setEhacizCronMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+  }
+
+  // ===== OTOMATİK e-TEBLİGAT SORGULAMA (özet + plan yönetimi) =====
+  // ===== OTOMATİK HATIRLATMALAR (vergi takvimi + tecilli ödeme planı) =====
+  const [hatirlatmaPlan, setHatirlatmaPlan] = useState(null)
+  const [hatirlatmaAktif, setHatirlatmaAktif] = useState(true)
+  const [hatirlatmaZamanlar, setHatirlatmaZamanlar] = useState([{ mod: 'gunluk', gunler_ay: [1], hafta_gunleri: [], saat: '09:00' }])
+  const [hatirlatmaYukleniyor, setHatirlatmaYukleniyor] = useState(true)
+  const [hatirlatmaKaydediliyor, setHatirlatmaKaydediliyor] = useState(false)
+  const [hatirlatmaMesaj, setHatirlatmaMesaj] = useState(null)
+  const [hatirlatmaBugun, setHatirlatmaBugun] = useState([])
+  const [hatirlatmaMusteriler, setHatirlatmaMusteriler] = useState([])
+  const [hatirlatmaHedef, setHatirlatmaHedef] = useState('hepsi')
+  const [hatirlatmaTur, setHatirlatmaTur] = useState('hepsi')
+  const [hatirlatmaGonderiyor, setHatirlatmaGonderiyor] = useState(false)
+  const [hatirlatmaIlerleme, setHatirlatmaIlerleme] = useState('')
+  const hatirlatmaDurdurRef = useRef(false)
+
+  const hatirlatmaYukle = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/hatirlatma-cron', {
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json().catch(() => ({}))
+      if (j.ok) {
+        setHatirlatmaPlan(j.plan || null)
+        setHatirlatmaAktif(j.plan?.yok ? true : j.plan?.aktif !== false)
+        const liste = Array.isArray(j.plan?.zamanlar) ? j.plan.zamanlar : []
+        const bolunmus = dilimleriGunlereBol(liste, '09:00')
+        setHatirlatmaZamanlar(bolunmus.length ? bolunmus : [{ mod: 'gunluk', gunler_ay: [1], hafta_gunleri: [], saat: '09:00' }])
+        setHatirlatmaBugun(Array.isArray(j.bugun?.kayitlar) ? j.bugun.kayitlar : [])
+        setHatirlatmaMusteriler(Array.isArray(j.musteriler) ? j.musteriler : [])
+      }
+    } catch { /* yoksay */ }
+    finally { setHatirlatmaYukleniyor(false) }
+  }
+  useEffect(() => { if (adminMi) hatirlatmaYukle() }, [adminMi])
+
+  const hatirlatmaDilimEkle = () => setHatirlatmaZamanlar(prev => [...prev, {
+    mod: 'gunluk', gunler_ay: [Math.min(31, Math.max(1, new Date().getDate()))], hafta_gunleri: [], saat: '09:00'
+  }])
+  const hatirlatmaDilimSil = (idx) => setHatirlatmaZamanlar(prev => prev.filter((_, i) => i !== idx))
+  const hatirlatmaDilimGuncelle = (idx, yeni) => setHatirlatmaZamanlar(prev => prev.map((z, i) => i === idx ? { ...z, ...yeni } : z))
+
+  const hatirlatmaKaydet = async () => {
+    const zamanlar = hatirlatmaZamanlar.map(z => dilimNormalize(z, '09:00')).filter(z => dilimGecerli(z))
+    if (!zamanlar.length) { setHatirlatmaMesaj({ ok: false, t: 'En az bir gün ve saat girin.' }); return }
+    setHatirlatmaKaydediliyor(true); setHatirlatmaMesaj(null)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/hatirlatma-cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
+        body: JSON.stringify({ aksiyon: 'plan', aktif: hatirlatmaAktif, zamanlar })
+      })
+      const j = await r.json().catch(() => ({}))
+      if (j.ok) {
+        await hatirlatmaYukle()
+        setHatirlatmaMesaj({ ok: true, t: 'Hatırlatma planı kaydedildi. Belirlediğiniz gün ve saatte mükelleflere vergi takvimi ve (açıksa) tecilli ödeme hatırlatması otomatik gönderilecek.' })
+      } else setHatirlatmaMesaj({ ok: false, t: j.error === 'yetkisiz' ? 'Yönetici yetkisi gerekir.' : (j.error || 'Kaydedilemedi.') })
+    } catch { setHatirlatmaMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+    finally { setHatirlatmaKaydediliyor(false) }
+  }
+
+  const hatirlatmaIptal = async () => {
+    if (!window.confirm('Otomatik hatırlatma planı silinecek. Emin misiniz?')) return
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/hatirlatma-cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
+        body: JSON.stringify({ aksiyon: 'sil-plan' })
+      })
+      const j = await r.json().catch(() => ({}))
+      if (j.ok) { setHatirlatmaPlan(null); setHatirlatmaMesaj({ ok: true, t: 'Plan iptal edildi.' }) }
+      else setHatirlatmaMesaj({ ok: false, t: j.error || 'İptal edilemedi.' })
+    } catch { setHatirlatmaMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+  }
+
+  const hatirlatmaSimdiGonder = async () => {
+    if (!hatirlatmaMusteriler.length) { setHatirlatmaMesaj({ ok: false, t: 'Aktif mükellef bulunamadı.' }); return }
+    const hedefler = hatirlatmaHedef === 'hepsi' ? hatirlatmaMusteriler.map(m => m.id) : [Number(hatirlatmaHedef)]
+    if (hatirlatmaHedef === 'hepsi' && hedefler.length > 5 && !window.confirm(`${hedefler.length} mükellefe hatırlatma gönderilecek. Devam edilsin mi?`)) return
+    setHatirlatmaGonderiyor(true); hatirlatmaDurdurRef.current = false; setHatirlatmaMesaj(null)
+    let basarili = 0, atlanan = 0, toplamGonderim = 0
+    const hatalar = []
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const basliklar = { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) }
+      for (let i = 0; i < hedefler.length; i++) {
+        if (hatirlatmaDurdurRef.current) break
+        const id = hedefler[i]
+        const ad = hatirlatmaMusteriler.find(m => String(m.id) === String(id))?.ad || `#${id}`
+        setHatirlatmaIlerleme(`${i + 1}/${hedefler.length} — ${ad} gönderiliyor...`)
+        try {
+          const r = await fetch('/api/hatirlatma-cron', {
+            method: 'POST', headers: basliklar,
+            body: JSON.stringify({ aksiyon: 'gonder', hedef: [id], tur: hatirlatmaTur })
+          })
+          const j = await r.json().catch(() => ({}))
+          if (!r.ok || !j.ok) throw new Error(j.error || 'Gönderilemedi')
+          toplamGonderim += j.gonderilen || 0
+          if (j.gonderilen > 0) basarili++
+          else atlanan++
+          for (const h of (j.hatalar || [])) hatalar.push(h)
+        } catch (e) { hatalar.push(`${ad}: ${e.message || e}`) }
+      }
+      await hatirlatmaYukle()
+      setHatirlatmaMesaj({
+        ok: !hatalar.length,
+        t: `${hatirlatmaDurdurRef.current ? 'Durduruldu. ' : ''}${basarili} mükellefe ${toplamGonderim} hatırlatma gönderildi` +
+          (atlanan ? `, ${atlanan} mükellef için uygun hatırlatma yok` : '') +
+          (hatalar.length ? `. Hatalar: ${hatalar.slice(0, 4).join(' | ')}` : '.')
+      })
+    } finally { setHatirlatmaGonderiyor(false); setHatirlatmaIlerleme('') }
+  }
+
+  const [etbPlanlar, setEtbPlanlar] = useState([])
+  const [etbYukleniyor, setEtbYukleniyor] = useState(false)
+  const [etbMesaj, setEtbMesaj] = useState(null)
+  const [etbIptalEdiliyor, setEtbIptalEdiliyor] = useState(false)
+
+  const etbPlanlariYukle = async () => {
+    setEtbYukleniyor(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/etebligat-cron?ui=1', {
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json()
+      setEtbPlanlar(r.ok && j.ok ? (j.planlar || []) : [])
+    } catch { setEtbPlanlar([]) }
+    finally { setEtbYukleniyor(false) }
+  }
+
+  useEffect(() => {
+    if (adminMi && activeTab === 'otomatik' && otomatikSekme === 'etebligat') etbPlanlariYukle()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminMi, activeTab, otomatikSekme])
+
+  const etbTumunuIptal = async () => {
+    if (!window.confirm('Tüm e-Tebligat otomatik sorgu planları iptal edilecek. Emin misiniz?')) return
+    setEtbIptalEdiliyor(true)
+    setEtbMesaj(null)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/etebligat-cron', {
+        method: 'DELETE',
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json()
+      if (j.ok) {
+        setEtbMesaj({ ok: true, t: 'Tüm e-Tebligat otomatik sorgu planları iptal edildi.' })
+        await etbPlanlariYukle()
+      } else setEtbMesaj({ ok: false, t: j.error || 'İptal edilemedi.' })
+    } catch { setEtbMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+    finally { setEtbIptalEdiliyor(false) }
+  }
+
+  const etbPlanSil = async (id) => {
+    if (!window.confirm('Bu e-Tebligat otomatik sorgu planı silinecek. Emin misiniz?')) return
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const r = await fetch('/api/etebligat-cron?id=' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+      })
+      const j = await r.json()
+      if (j.ok) { setEtbMesaj({ ok: true, t: 'Plan silindi.' }); await etbPlanlariYukle() }
+      else setEtbMesaj({ ok: false, t: j.error || 'Silinemedi.' })
+    } catch { setEtbMesaj({ ok: false, t: 'Bağlantı hatası.' }) }
+  }
+
+  const okcCronPlanDurumaUygula = (plan) => {    if (!plan) return false
     setOkcCronPlan(plan)
     setOkcCronAktif(plan.aktif !== false)
     setOkcCronDetay(plan.detay !== false)
@@ -1250,20 +1609,21 @@ export default function Settings() {
   }
 
   const tabs = [
-    { id: 'password', label: 'Sifre / Guvenlik', icon: Lock },
-    { id: 'communication', label: 'Iletisim Ayarlari', icon: MessageCircle },
+    { id: 'password', label: 'Şifre / Güvenlik', icon: Lock },
+    { id: 'communication', label: 'İletişim Ayarları', icon: MessageCircle },
     ...(adminMi ? [{ id: 'bank', label: 'Banka Bilgileri', icon: Building2 }] : []),
     ...(adminMi ? [{ id: 'payments', label: 'Odeme Kurulusu', icon: CreditCard }] : []),
-    ...(adminMi ? [{ id: 'luca', label: 'Luca Baglanti', icon: Link2 }] : []),
-    ...(adminMi ? [{ id: 'gib', label: 'GIB Baglanti', icon: Landmark }] : []),
+    ...(adminMi ? [{ id: 'luca', label: 'Luca Bağlantı', icon: Link2 }] : []),
+    ...(adminMi ? [{ id: 'cari-sorgu', label: 'Cari Sorgulama', icon: Search }] : []),
+    ...(adminMi ? [{ id: 'gib', label: 'GİB Bağlantı', icon: Landmark }] : []),
     ...(adminMi ? [{ id: 'depolama', label: 'Belge Depolama (Drive)', icon: FolderOpen }] : []),
     ...(adminMi ? [{ id: 'lisans', label: 'Lisans', icon: KeyRound }] : []),
-    ...(adminMi ? [{ id: 'kayit-klasorleri', label: 'Kayit Klasorleri', icon: FolderTree }] : []),
-    ...(adminMi ? [{ id: 'borc-cron', label: 'Otomatik Borç Sorgu', icon: Clock }] : []),
-    ...(adminMi ? [{ id: 'dvs-cron', label: 'Otomatik POS / KDV Döküm', icon: CreditCard }] : []),
-    ...(adminMi ? [{ id: 'okc-cron', label: 'Otomatik ÖKC Hasılat', icon: Receipt }] : []),
-    { id: 'documents', label: 'Evrak Gorunurlugu', icon: FolderOpen },
-    { id: 'folders', label: 'Evrak Klasor Yapisi', icon: FolderTree },
+    ...(adminMi ? [{ id: 'kayit-klasorleri', label: 'Kayıt Klasörleri', icon: FolderTree }] : []),
+    // TEK "Otomatik Sorgular" bolumu — altinda tum otomatik sorgular
+    ...(adminMi ? [{ id: 'otomatik', label: 'Otomatik Sorgular', icon: Clock }] : []),
+    { id: 'documents', label: 'Evrak Görünürlüğü', icon: FolderOpen },
+    { id: 'folders', label: 'Evrak Klasör Yapısı', icon: FolderTree },
+    ...(adminMi ? [{ id: 'vps-whatsapp', label: 'VPS WhatsApp', icon: MessageCircle }] : []),
     ...(adminMi ? [{ id: 'assistant', label: 'Asistan Sesi', icon: Volume2 }] : []),
     ...(adminMi ? [{ id: 'masaustu-asistan', label: 'Ana Ekran Asistanı', icon: Bot }] : []),
     ...(adminMi ? [{ id: 'users', label: 'Kullanici Yonetimi', icon: Users }] : [])
@@ -1294,13 +1654,35 @@ export default function Settings() {
 
       <div className="bg-blue-950/30 rounded-2xl p-6 border border-blue-800/30">
 
+        {/* OTOMATİK SORGULAR — tüm otomatik sorgular tek bölümde */}
+        {activeTab === 'otomatik' && (
+          <div className="mb-5 flex flex-wrap gap-1.5 p-1.5 bg-blue-900/40 rounded-xl border border-blue-700/40">
+            {[
+              { id: 'borc', label: 'Borç Sorgu (GİB/SGK)', icon: Landmark },
+              { id: 'dvs', label: 'POS / KDV Döküm', icon: CreditCard },
+              { id: 'okc', label: 'ÖKC Hasılat', icon: Receipt },
+              { id: 'ehaciz', label: 'e-Haciz', icon: AlertTriangle },
+              { id: 'hatirlatma', label: 'Hatırlatmalar', icon: Bell }
+            ].map(s => (
+              <button key={s.id} onClick={() => setOtomatikSekme(s.id)}
+                className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all ${
+                  otomatikSekme === s.id
+                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                    : 'text-gray-400 hover:text-white hover:bg-blue-800/40 border border-transparent'
+                }`}>
+                <s.icon className="w-4 h-4" /><span>{s.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* 2.8.5: OTOMATIK BORC SORGULAMA — VPS cron plani */}
         {activeTab === 'lisans' && adminMi && (
           <div className="bg-blue-900/20 rounded-xl border border-blue-800/30 p-6">
             <LisansPaneli />
           </div>
         )}
-        {activeTab === 'borc-cron' && (
+        {(activeTab === 'borc-cron' || (activeTab === 'otomatik' && otomatikSekme === 'borc')) && (
           <div>
             <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
               <div>
@@ -1390,7 +1772,7 @@ export default function Settings() {
         )}
 
         {/* 2.8.8: OTOMATIK POS / KDV DOKUM (DVS) — VPS cron plani */}
-        {activeTab === 'dvs-cron' && (
+        {(activeTab === 'dvs-cron' || (activeTab === 'otomatik' && otomatikSekme === 'dvs')) && (
           <div>
             <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
               <div>
@@ -1511,7 +1893,7 @@ export default function Settings() {
         )}
 
         {/* OTOMATIK OKC HASILAT (VPS cron plani) */}
-        {activeTab === 'okc-cron' && (
+        {(activeTab === 'okc-cron' || (activeTab === 'otomatik' && otomatikSekme === 'okc')) && (
           <div>
             <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
               <div>
@@ -1617,11 +1999,450 @@ export default function Settings() {
           </div>
         )}
 
-        {/* SIFRE DEGISTIR */}
+        {/* e-TEBLİGAT OTOMATİK SORGULAMA */}
+        {(activeTab === 'otomatik' && otomatikSekme === 'etebligat') && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+              <div>
+                <h2 className="text-lg font-semibold text-white">Otomatik e-Tebligat Sorgulama</h2>
+                <p className="text-gray-400 text-sm">
+                  Seçilen müşteriler, belirlediğiniz gün ve saatte İstanbul sunucusu tarafından otomatik
+                  sorgulanır. Yeni tebligat çıktığında müşteriye portal mesajı / e-posta gönderilebilir.
+                  Planlama, müşteri seçimiyle birlikte Tebligatlar sayfasında yapılır.
+                </p>
+              </div>
+              <Link
+                to="/admin/etebligatlar?cron=1"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium"
+              >
+                <Plus className="w-4 h-4" /> Müşteri Seç / Planla
+              </Link>
+            </div>
+
+            {etbYukleniyor ? (
+              <p className="text-xs text-gray-500 mt-3">Yükleniyor…</p>
+            ) : (
+              <>
+                <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3">
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">Aktif Plan</p>
+                    <p className="text-xl font-semibold text-white mt-0.5">{etbPlanlar.length}</p>
+                  </div>
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3">
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">Müşteri</p>
+                    <p className="text-xl font-semibold text-white mt-0.5">{new Set(etbPlanlar.map(p => p.client_id)).size}</p>
+                  </div>
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3 col-span-2 sm:col-span-1">
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">Son Çalışma</p>
+                    <p className="text-sm text-gray-200 mt-1">
+                      {etbPlanlar.filter(p => p.son_calisma).sort((a, b) => String(b.son_calisma).localeCompare(String(a.son_calisma)))[0]?.son_calisma
+                        ? new Date(etbPlanlar.filter(p => p.son_calisma).sort((a, b) => String(b.son_calisma).localeCompare(String(a.son_calisma)))[0].son_calisma).toLocaleString('tr-TR')
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {etbPlanlar.length > 0 && (
+                  <div className="mt-3 rounded-xl border border-blue-800/50 bg-blue-950/40 overflow-hidden">
+                    <div className="max-h-72 overflow-y-auto divide-y divide-blue-900/60">
+                      {etbPlanlar.slice(0, 60).map(p => (
+                        <div key={p.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                          <div className="min-w-0">
+                            <p className="text-xs text-white truncate">{p.client_name || `Müşteri #${p.client_id}`}</p>
+                            <p className="text-[10px] text-gray-500">
+                              Gün: {(p.gunler || []).join(', ') || '—'} · Saat: {p.saat || '—'}
+                              {p.tekrar === false ? ' · Tek sefer' : ' · Tekrarlı'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => etbPlanSil(p.id)}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-300 hover:bg-red-500/10"
+                            title="Bu planı sil"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      {etbPlanlar.length > 60 && (
+                        <p className="px-3 py-2 text-[10px] text-gray-500">
+                          İlk 60 plan gösteriliyor; toplam {etbPlanlar.length}.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5 mt-4">
+                  <Link
+                    to="/admin/etebligatlar?cron=1"
+                    className="px-4 py-2 rounded-xl bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-sm"
+                  >
+                    Yeni Plan Ekle
+                  </Link>
+                  {etbPlanlar.length > 0 && (
+                    <button
+                      onClick={etbTumunuIptal}
+                      disabled={etbIptalEdiliyor}
+                      className="px-4 py-2 rounded-xl bg-red-900/30 border border-red-700/40 text-red-300 hover:bg-red-900/50 text-sm disabled:opacity-50"
+                    >
+                      {etbIptalEdiliyor ? 'İptal ediliyor…' : 'Tüm Planları İptal Et'}
+                    </button>
+                  )}
+                  <span className="text-xs text-gray-500">
+                    {etbPlanlar.length ? 'Planlar sunucuda otomatik çalışır.' : 'Henüz otomatik e-Tebligat planı yok.'}
+                  </span>
+                </div>
+
+                {etbMesaj && (
+                  <div className={`mt-3 px-4 py-3 rounded-xl text-sm border ${etbMesaj.ok ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200' : 'bg-red-500/10 border-red-500/40 text-red-300'}`}>
+                    {etbMesaj.t}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* e-HACİZ OTOMATİK SORGULAMA */}
+        {(activeTab === 'otomatik' && otomatikSekme === 'ehaciz') && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+              <div>
+                <h2 className="text-lg font-semibold text-white">Otomatik e-Haciz Sorgulama</h2>
+                <p className="text-gray-400 text-sm">
+                  Seçilen gün ve saatte İstanbul sunucusu tüm aktif müşterilerin GİB e-Haciz (araç ve banka)
+                  bildirilerini sorgular. Yeni haciz kaydı çıkarsa yöneticiye bildirim ve müşteriye portal
+                  mesajı gönderilir. DVS şifresi olmayan veya kapanmış müşteriler atlanır.
+                </p>
+              </div>
+              <button
+                onClick={() => setEhacizCronAktif(p => !p)}
+                className={`relative w-11 h-6 rounded-full transition-colors ${ehacizCronAktif ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
+                title={ehacizCronAktif ? 'Otomatik e-Haciz sorgulama açık' : 'Otomatik e-Haciz sorgulama kapalı'}
+              >
+                <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${ehacizCronAktif ? 'left-[22px]' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {ehacizCronYukleniyor ? (
+              <p className="text-xs text-gray-500 mt-3">Yükleniyor…</p>
+            ) : (
+              <>
+                <div className="mt-4 space-y-3">
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <p className="text-[11px] uppercase tracking-wide text-gray-500">Sorgulama Gün ve Saatleri</p>
+                      <button
+                        type="button"
+                        onClick={ehacizCronDilimEkle}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-600/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-medium hover:bg-cyan-600/25"
+                      >
+                        <Plus className="w-3 h-3" /> Ekle
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-400 mb-3">
+                      Aynı plana birden fazla gün/saat ekleyebilirsiniz. Öneri: her ayın 1'i ve 15'i.
+                    </p>
+                    <PlanDilimSatirlari
+                      dilimler={ehacizCronZamanlar}
+                      varsayilanSaat="07:00"
+                      onDegistir={ehacizCronDilimGuncelle}
+                      onSil={ehacizCronDilimSil}
+                    />
+                  </div>
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5 space-y-2">
+                    <p className="text-[11px] uppercase tracking-wide text-gray-500">Uyarı Kanalları</p>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={ehacizCronAdminUyari} onChange={e => setEhacizCronAdminUyari(e.target.checked)}
+                        className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                      <span className="text-xs text-gray-300">Yönetici / personele bildirim gönder</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={ehacizCronMusteriUyari} onChange={e => setEhacizCronMusteriUyari(e.target.checked)}
+                        className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                      <span className="text-xs text-gray-300">Müşteriye bildirim gönder (onayınızdan sonra)</span>
+                    </label>
+                    {ehacizCronMusteriUyari && (
+                      <div className="pl-6 pt-1 space-y-1.5">
+                        <p className="text-[10px] text-gray-500">Bildirimler müşteriye doğrudan gitmez; önce aşağıdaki onay listesinde personele gösterilir. Onayda kullanılacak varsayılan kanallar:</p>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={ehacizCronKanalPortal} onChange={e => setEhacizCronKanalPortal(e.target.checked)}
+                            className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                          <span className="text-xs text-gray-300">Portal mesajı</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={ehacizCronKanalWhatsapp} onChange={e => setEhacizCronKanalWhatsapp(e.target.checked)}
+                            className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                          <span className="text-xs text-gray-300">WhatsApp mesajı</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={ehacizCronKanalEmail} onChange={e => setEhacizCronKanalEmail(e.target.checked)}
+                            className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                          <span className="text-xs text-gray-300">E-posta</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 mt-4">
+                  <button
+                    onClick={ehacizCronKaydet}
+                    disabled={ehacizCronKaydediliyor}
+                    className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium disabled:opacity-50"
+                  >
+                    {ehacizCronKaydediliyor ? 'Kaydediliyor…' : (ehacizCronPlan ? 'Planı Güncelle' : 'Kaydet')}
+                  </button>
+                  {ehacizCronPlan && (
+                    <button onClick={ehacizCronIptal}
+                      className="px-4 py-2 rounded-xl bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-sm">
+                      İptal Et
+                    </button>
+                  )}
+                  <span className="text-xs text-gray-500 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {ehacizCronPlan ? `Plan aktif · ${(ehacizCronPlan.zamanlar || []).length} dilim` : 'Plan yok'}
+                  </span>
+                </div>
+
+                {ehacizCronMesaj && (
+                  <div className={`mt-3 px-4 py-3 rounded-xl text-sm border ${ehacizCronMesaj.ok ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200' : 'bg-red-500/10 border-red-500/40 text-red-300'}`}>
+                    {ehacizCronMesaj.t}
+                  </div>
+                )}
+
+                {/* Onay bekleyen haciz bildirimleri: müşteriye gitmeden önce personel görür */}
+                <div className="mt-5 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wide text-amber-300">Onay Bekleyen Bildirimler</p>
+                      <p className="text-[11px] text-gray-400 mt-1">
+                        Yeni veya kaldırılan hacizler burada listelenir. Aynı haciz için daha önce bildirim gönderildiyse tekrar gönderilmez.
+                      </p>
+                    </div>
+                    <span className="text-[11px] text-amber-200">{ehacizBekleyen.length} kayıt</span>
+                  </div>
+
+                  {ehacizBekleyen.length === 0 ? (
+                    <p className="mt-3 text-xs text-gray-500">Onay bekleyen bildirim yok.</p>
+                  ) : (
+                    <>
+                      <div className="mt-3 space-y-1.5 max-h-72 overflow-y-auto">
+                        {ehacizBekleyen.map(k => {
+                          const secili = ehacizOnaySecim.has(String(k.id))
+                          return (
+                            <label key={k.id} className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 cursor-pointer ${secili ? 'border-amber-500/50 bg-amber-500/10' : 'border-blue-800/50 bg-blue-950/40'}`}>
+                              <input type="checkbox" checked={secili}
+                                onChange={e => setEhacizOnaySecim(prev => {
+                                  const yeni = new Set(prev)
+                                  if (e.target.checked) yeni.add(String(k.id)); else yeni.delete(String(k.id))
+                                  return yeni
+                                })}
+                                className="mt-0.5 w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-amber-500 focus:ring-amber-500" />
+                              <span className="flex-1 text-xs text-gray-200">
+                                <span className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${k.tip === 'kaldirildi' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                                  {k.tip === 'kaldirildi' ? 'Kaldırıldı' : 'Yeni haciz'}
+                                </span>
+                                <span className="font-medium">{k.musteri}</span>
+                                <span className="text-gray-400"> · {k.tur === 'arac' ? 'Araç' : 'Banka'} · {k.bildiriNo}</span>
+                                {k.tutar && <span className="text-gray-400"> · {k.tutar} TL</span>}
+                                {k.ozet && <span className="block text-[11px] text-gray-500 mt-0.5">{k.ozet}</span>}
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                        <span className="text-[11px] text-gray-400">Gönderim kanalı:</span>
+                        {[['portal', 'Portal'], ['whatsapp', 'WhatsApp'], ['email', 'E-posta']].map(([k, ad]) => (
+                          <label key={k} className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ehacizOnayKanallar[k]}
+                              onChange={e => setEhacizOnayKanallar(prev => ({ ...prev, [k]: e.target.checked }))}
+                              className="w-3.5 h-3.5 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500 focus:ring-cyan-500" />
+                            <span className="text-xs text-gray-300">{ad}</span>
+                          </label>
+                        ))}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={() => ehacizOnayIsle('onay')} disabled={ehacizOnayIslemde}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium disabled:opacity-50">
+                          {ehacizOnayIslemde ? 'Gönderiliyor…' : 'Onayla ve Gönder'}
+                        </button>
+                        <button type="button" onClick={() => ehacizOnayIsle('sil')} disabled={ehacizOnayIslemde}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-xs disabled:opacity-50">
+                          Seçilenleri Sil
+                        </button>
+                        <button type="button"
+                          onClick={() => setEhacizOnaySecim(new Set(ehacizBekleyen.map(b => String(b.id))))}
+                          className="text-[11px] text-cyan-300 hover:text-cyan-200">
+                          Tümünü seç
+                        </button>
+                        <button type="button" onClick={() => setEhacizOnaySecim(new Set())}
+                          className="text-[11px] text-gray-400 hover:text-gray-200">
+                          Seçimi temizle
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* OTOMATİK HATIRLATMALAR: vergi takvimi + tecilli ödeme planı */}
+        {(activeTab === 'otomatik' && otomatikSekme === 'hatirlatma') && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+              <div>
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2"><Bell className="w-5 h-5 text-cyan-300" /> Hatırlatmalar</h2>
+                <p className="text-gray-400 text-sm">
+                  Belirlediğiniz gün ve saatte mükelleflere, o aya ait vergi takvimi (verecekleri beyanlar ve son günleri)
+                  ile tecilli tahsilat ödeme planındaki o aya ait taksitlerini WhatsApp veya e-posta ile hatırlatır.
+                  Gönderim yöntemi mükellef bilgisindeki “Tahakkuk Gönderim Şekli”ne göre seçilir (WhatsApp / E-Posta / ikisi / yok).
+                </p>
+              </div>
+              <button
+                onClick={() => setHatirlatmaAktif(p => !p)}
+                className={`relative w-11 h-6 rounded-full transition-colors ${hatirlatmaAktif ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
+                title={hatirlatmaAktif ? 'Otomatik hatırlatmalar açık' : 'Otomatik hatırlatmalar kapalı'}
+              >
+                <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${hatirlatmaAktif ? 'left-[22px]' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {hatirlatmaYukleniyor ? (
+              <p className="text-xs text-gray-500 mt-3">Yükleniyor</p>
+            ) : (
+              <>
+                <div className="mt-4 space-y-3">
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <p className="text-[11px] uppercase tracking-wide text-gray-500">Gönderim Gün ve Saatleri</p>
+                      <button
+                        type="button"
+                        onClick={hatirlatmaDilimEkle}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-600/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-medium hover:bg-cyan-600/25"
+                      >
+                        <Plus className="w-3 h-3" /> Ekle
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-400 mb-3">
+                      Günlük: ayın seçilen günü (örn. her ayın 24’ü). Haftalık: haftanın seçilen günleri (örn. her Pazartesi).
+                      Aynı plana birden fazla gün/saat ekleyebilirsiniz. Örnek mesaj: “Sayın X, Aralık ayına ait vergi takviminiz: 26 Aralık Muhtasar Beyannamesi, 28 Aralık KDV Beyannamesi, 31 Aralık SGK ve Bağkur ödemesi”.
+                    </p>
+                    <PlanDilimSatirlari
+                      dilimler={hatirlatmaZamanlar}
+                      varsayilanSaat="09:00"
+                      onDegistir={hatirlatmaDilimGuncelle}
+                      onSil={hatirlatmaDilimSil}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 mt-4">
+                  <button
+                    onClick={hatirlatmaKaydet}
+                    disabled={hatirlatmaKaydediliyor}
+                    className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium disabled:opacity-50"
+                  >
+                    {hatirlatmaKaydediliyor ? 'Kaydediliyor' : (hatirlatmaPlan && !hatirlatmaPlan.yok ? 'Planı Güncelle' : 'Kaydet')}
+                  </button>
+                  {hatirlatmaPlan && !hatirlatmaPlan.yok && (
+                    <button onClick={hatirlatmaIptal}
+                      className="px-4 py-2 rounded-xl bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-sm">
+                      İptal Et
+                    </button>
+                  )}
+                  <span className="text-xs text-gray-500 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {hatirlatmaPlan?.son_calisma
+                      ? `Son çalışma: ${new Date(hatirlatmaPlan.son_calisma).toLocaleString('tr-TR')}${hatirlatmaPlan?.son_sonuc ? ` — ${hatirlatmaPlan.son_sonuc.gonderilen || 0} gönderim` : ''}`
+                      : 'Henüz çalışmadı'}
+                  </span>
+                </div>
+
+                {/* Şimdi (tek veya toplu) gönder */}
+                <div className="mt-5 rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5">
+                  <p className="text-[11px] uppercase tracking-wide text-gray-500 mb-2">Şimdi Gönder (tek veya toplu)</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={hatirlatmaHedef}
+                      onChange={e => setHatirlatmaHedef(e.target.value)}
+                      disabled={hatirlatmaGonderiyor}
+                      className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-xs max-w-[260px]"
+                    >
+                      <option value="hepsi">Tüm mükellefler ({hatirlatmaMusteriler.length})</option>
+                      {hatirlatmaMusteriler.map(m => <option key={m.id} value={String(m.id)}>{m.ad}</option>)}
+                    </select>
+                    <select
+                      value={hatirlatmaTur}
+                      onChange={e => setHatirlatmaTur(e.target.value)}
+                      disabled={hatirlatmaGonderiyor}
+                      className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-xs"
+                    >
+                      <option value="hepsi">Vergi takvimi + Tecilli ödeme</option>
+                      <option value="vergi">Sadece vergi takvimi</option>
+                      <option value="tecilli">Sadece tecilli ödeme planı</option>
+                    </select>
+                    {hatirlatmaGonderiyor ? (
+                      <button type="button" onClick={() => { hatirlatmaDurdurRef.current = true }}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600/80 hover:bg-red-600 text-white text-sm font-medium">
+                        Durdur
+                      </button>
+                    ) : (
+                      <button type="button" onClick={hatirlatmaSimdiGonder}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium">
+                        <Send className="w-4 h-4" /> Şimdi Gönder
+                      </button>
+                    )}
+                  </div>
+                  {hatirlatmaIlerleme && <p className="mt-2 text-xs text-cyan-300">{hatirlatmaIlerleme}</p>}
+                  <p className="mt-2 text-[11px] text-gray-500">
+                    Mükellefin seçtiği kanala göre WhatsApp (VPS WhatsApp Web) veya e-posta ile gönderilir. Tek mükellef seçebilir veya tümüne gönderebilirsiniz.
+                    Bu aya ait bildirilecek bir beyanı/uygun ödeme taksiti olmayan mükellefler atlanır.
+                  </p>
+                </div>
+
+                {hatirlatmaMesaj && (
+                  <div className={`mt-3 px-4 py-3 rounded-xl text-sm border ${hatirlatmaMesaj.ok ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200' : 'bg-red-500/10 border-red-500/40 text-red-300'}`}>
+                    {hatirlatmaMesaj.t}
+                  </div>
+                )}
+
+                <div className="mt-5 rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wide text-gray-500">Bugün Gönderilen Hatırlatmalar</p>
+                    <span className="text-[11px] text-gray-400">{hatirlatmaBugun.length} kayıt</span>
+                  </div>
+                  {hatirlatmaBugun.length === 0 ? (
+                    <p className="mt-2 text-xs text-gray-500">Bugün henüz otomatik hatırlatma gönderilmedi.</p>
+                  ) : (
+                    <div className="mt-2 space-y-1 max-h-56 overflow-y-auto">
+                      {hatirlatmaBugun.map(k => (
+                        <div key={k.key} className="flex flex-wrap items-center gap-x-2 text-xs text-gray-300 bg-blue-900/20 rounded-lg px-2.5 py-1.5">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${k.tur === 'tecilli' ? 'bg-purple-500/20 text-purple-200' : 'bg-cyan-500/20 text-cyan-200'}`}>
+                            {k.tur === 'tecilli' ? 'Tecilli ödeme' : 'Vergi takvimi'}
+                          </span>
+                          <span className="font-medium text-white">{k.ad}</span>
+                          <span className="text-gray-500">{k.saat}</span>
+                          <span className="text-emerald-300">{(k.yapilan || []).join(' + ')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {activeTab === 'password' && (
           <div>
-            <h2 className="text-lg font-semibold text-white mb-4">Sifre Degistir</h2>
-            
+            <h2 className="text-lg font-semibold text-white mb-4">Sifre Degistir</h2>            
             {passwordMsg && (
               <div className="bg-green-500/20 border border-green-500/50 rounded-xl p-3 mb-4 flex items-center gap-2">
                 <CheckCircle className="w-4 h-4 text-green-400" />
@@ -2189,7 +3010,7 @@ export default function Settings() {
           <div>
             <h2 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
               <Link2 className="w-5 h-5 text-yellow-400" />
-              Luca Baglanti Merkezi
+              Luca Bağlantı Merkezi
             </h2>
             <p className="text-gray-400 text-sm mb-6">
               Musterilerin e-Fatura ve e-Arsiv faturalarini Luca uzerinden otomatik sorgulamak icin
@@ -2280,6 +3101,116 @@ export default function Settings() {
                 adresini de ziyaret edebilirsiniz (yedek yol).
               </p>
             </div>
+          </div>
+        )}
+
+        {/* CARI BILGI SORGULAMA (VKN/TCKN -> unvan, adres, vergi dairesi) */}
+        {activeTab === 'cari-sorgu' && adminMi && (
+          <div>
+            <h2 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+              <Search className="w-5 h-5 text-yellow-400" />
+              Cari Bilgi Sorgulama Ayarları
+            </h2>
+            <p className="text-gray-400 text-sm mb-6">
+              VKN / TCKN girildiğinde unvan, ad-soyad, adres ve vergi dairesi bilgilerini otomatik getirmek için
+              kullanılır. Sorgular Cari Bilgi Sorgulama ekranında, müşteri kartında, fatura kesiminde ve fatura
+              muhasebeleştirmede kullanılabilir.
+            </p>
+
+            {cariSorguMsg && (
+              <div className="bg-green-500/20 border border-green-500/50 rounded-xl p-3 mb-4 flex items-center gap-2">
+                <CheckCircle className="w-4 h-4 text-green-400" />
+                <span className="text-green-300 text-sm">{cariSorguMsg}</span>
+              </div>
+            )}
+            {cariSorguErr && (
+              <div className="bg-red-500/20 border border-red-500/50 rounded-xl p-3 mb-4 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400" />
+                <span className="text-red-300 text-sm">{cariSorguErr}</span>
+              </div>
+            )}
+
+            <div className="bg-blue-900/20 rounded-xl p-6 border border-blue-700/30 mb-4">
+              <h3 className="text-white font-medium mb-1 flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-yellow-400" />
+                TÜRMOB e-Birlik Entegrasyon Anahtarı (API Key)
+              </h3>
+              <p className="text-gray-500 text-xs mb-4">
+                e-Birlik → Entegrasyon Anahtarı bölümünden oluşturulan anahtar. Tanımlıysa cari sorguları önce TÜRMOB
+                servisleri üzerinden yapılır. Anahtarı oluştururken uygulama olarak MUBİS/Diğer seçilmelidir.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                <div>
+                  <label className="text-gray-400 text-sm block mb-1">TÜRMOB API Anahtarı</label>
+                  <div className="relative">
+                    <input
+                      type={showCariSorguKey ? 'text' : 'password'}
+                      value={cariSorguEdit.turmobKey || ''}
+                      onChange={e => setCariSorguEdit(p => ({ ...p, turmobKey: e.target.value }))}
+                      autoComplete="off"
+                      className="w-full bg-blue-900/30 border border-blue-700/50 rounded-xl py-2.5 px-4 pr-10 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
+                      placeholder="32 haneli entegrasyon anahtarı"
+                    />
+                    <button type="button" onClick={() => setShowCariSorguKey(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white">
+                      {showCariSorguKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {cariSorguKayitli.turmobKey && <p className="text-gray-500 text-xs mt-1">Kayıtlı anahtar: ••••{String(cariSorguKayitli.turmobKey).slice(-4)}</p>}
+                </div>
+                <div>
+                  <label className="text-gray-400 text-sm block mb-1">TÜRMOB Servis Adresi (opsiyonel)</label>
+                  <input
+                    type="text"
+                    value={cariSorguEdit.turmobUrl || ''}
+                    onChange={e => setCariSorguEdit(p => ({ ...p, turmobUrl: e.target.value }))}
+                    className="w-full bg-blue-900/30 border border-blue-700/50 rounded-xl py-2.5 px-4 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
+                    placeholder="TÜRMOB'un bildirdiği servis uç noktası"
+                  />
+                  <p className="text-gray-500 text-xs mt-1">Boşsa sunucudaki TURMOB_API_URL ortam değişkeni kullanılır.</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-blue-900/20 rounded-xl p-6 border border-blue-700/30 mb-4">
+              <h3 className="text-white font-medium mb-1 flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-yellow-400" />
+                Noterler Birliği (TNB) SMMM Şifresi
+              </h3>
+              <p className="text-gray-500 text-xs mb-4">
+                LUCA’nın “Cari Adres Sorgulama” özelliğinde kullandığı mali müşavir Noterler Birliği şifresi. TNB ile
+                resmi entegrasyon onayı alındığında sorgularda kullanılır; şifre sunucuda ofis ayarlarında saklanır.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-gray-400 text-sm block mb-1">Noterler Birliği Şifresi</label>
+                  <div className="relative">
+                    <input
+                      type={showCariSorguTnb ? 'text' : 'password'}
+                      value={cariSorguEdit.tnbSifre || ''}
+                      onChange={e => setCariSorguEdit(p => ({ ...p, tnbSifre: e.target.value }))}
+                      autoComplete="off"
+                      className="w-full bg-blue-900/30 border border-blue-700/50 rounded-xl py-2.5 px-4 pr-10 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
+                      placeholder="TNB SMMM şifresi"
+                    />
+                    <button type="button" onClick={() => setShowCariSorguTnb(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white">
+                      {showCariSorguTnb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {cariSorguKayitli.tnbSifre && <p className="text-gray-500 text-xs mt-1">Kayıtlı (gizli)</p>}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-blue-900/10 rounded-xl p-4 border border-blue-700/20 text-xs text-gray-400 mb-4">
+              TÜRMOB anahtarı tanımlı değilse veya sonuç gelmezse sorgular <strong>GİB e-Arşiv sicil servisi</strong> ile
+              yapılır; bu servis için <strong>GİB Bağlantı</strong> sekmesindeki yönetici kullanıcı kodu/parola (veya müşteri
+              kartındaki Dijital Vergi Dairesi bilgileri) kullanılır.
+            </div>
+
+            <button onClick={handleCariSorguSave} disabled={cariSorguLoading} className="btn-gold px-6 py-2.5 flex items-center gap-2 disabled:opacity-50">
+              {cariSorguLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              Cari Sorgulama Bilgilerini Kaydet
+            </button>
           </div>
         )}
 
@@ -2463,7 +3394,7 @@ export default function Settings() {
                   Bağlantıyı Test Et
                 </button>
                 {driveDurum?.kaynak === 'app_settings' && (
-                  <button onClick={driveBaglantiyiKes} disabled={driveYukleniyor} className="px-4 py-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-sm hover:bg-red-500/25 disabled:opacity-50">
+                  <button onClick={driveBağlantıyiKes} disabled={driveYukleniyor} className="px-4 py-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-sm hover:bg-red-500/25 disabled:opacity-50">
                     Bağlantıyı Kes
                   </button>
                 )}
@@ -2487,7 +3418,7 @@ export default function Settings() {
             </h2>
             <p className="text-gray-400 text-sm mb-4">
               Admin ana ekranındaki asistan modelini seçin. Seçim anında uygulanır:
-              <strong> Erkek 1 / Erkek 2</strong> ya da <strong>Kadın 1 / Kadın 2 / Kadın 3</strong> asistan ana ekranda görünür.
+              <strong> Erkek 1 / Erkek 2</strong> ya da <strong>Kadın 1 / Kadın 2 / Kadın 3 / Kadın 4</strong> asistan ana ekranda görünür.
             </p>
 
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-2 max-w-4xl">
@@ -2497,6 +3428,7 @@ export default function Settings() {
                 { v: 'kadin', ad: 'Kadın 1', img: '/mascot-admin-kadin.png' },
                 { v: 'kadin2', ad: 'Kadın 2', img: '/mascot-admin-kadin2-v2.png' },
                 { v: 'kadin3', ad: 'Kadın 3', img: '/mascot-admin-kadin3-v2.png' },
+                { v: 'kadin4', ad: 'Kadın 4', img: '/mascot-admin-kadin4.png' },
               ].map(s => (
                 <button key={s.v} onClick={() => cinsiyetKaydet(s.v)}
                   className={`rounded-xl border p-4 transition-all ${
@@ -2565,7 +3497,7 @@ export default function Settings() {
                   <span className="text-2xl leading-none" aria-hidden="true">💱</span>
                   <div>
                     <span className="text-gray-300 text-sm font-medium">Döviz &amp; Altın Kurları</span>
-                    <p className="text-gray-500 text-xs mt-0.5">Açık olursa ana ekranda tarih/saat kartının altında günlük döviz (TCMB) ve altın fiyatları şeridi gösterilir. Altın değerleri ons fiyatı ve USD/TRY üzerinden hesaplanan gösterge rakamlardır.</p>
+                    <p className="text-gray-500 text-xs mt-0.5">Açık olursa ana ekranda tarih/saat kartının altında döviz ve altın fiyatları şeridi gösterilir. Döviz kurları TCMB (Merkez Bankası) günlük kurlarından, altın fiyatları (Gram, Çeyrek, Yarım, Cumhuriyet, Ons) Harem Altın canlı piyasa verisinden alınır.</p>
                   </div>
                 </div>
                 <button
@@ -2973,6 +3905,11 @@ export default function Settings() {
           </div>
         )}
 
+        {/* 2.8.469: VPS WHATSAPP — canli ekran + sohbetler (Admin) */}
+        {activeTab === 'vps-whatsapp' && adminMi && (
+          <VpsWhatsAppPaneli />
+        )}
+
         {/* MUBIS ASISTAN SESI (Admin) */}
         {activeTab === 'assistant' && adminMi && (
           <div>
@@ -3300,12 +4237,24 @@ export default function Settings() {
                 <h3 className="text-white text-sm font-medium mb-3">
                   {selectedUser.name || selectedUser.email} - Sifre Islemleri
                 </h3>
-                <button onClick={handleResetUserPassword} disabled={adminLoading}
-                  className="btn-gold px-4 py-2 text-sm flex items-center gap-2 disabled:opacity-50">
-                  {adminLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                  Gecici Sifre Zorunlulugu Ekle
-                </button>
-                <p className="text-gray-500 text-xs mt-2">Kullanici bir sonraki giriste sifre degistirmek zorunda kalacak.</p>
+                <div className="flex items-end gap-3">
+                  <div className="flex-1 max-w-xs">
+                    <label className="text-gray-400 text-xs block mb-1">Gecici Sifre</label>
+                    <input
+                      type="text"
+                      value={newUserPassword}
+                      onChange={(e) => setNewUserPassword(e.target.value)}
+                      placeholder="En az 6 karakter"
+                      className="w-full bg-blue-900/30 border border-blue-700/50 rounded-xl py-2.5 px-4 text-white text-sm focus:outline-none focus:border-yellow-500"
+                    />
+                  </div>
+                  <button onClick={handleResetUserPassword} disabled={adminLoading || newUserPassword.length < 6}
+                    className="btn-gold px-4 py-2.5 text-sm flex items-center gap-2 disabled:opacity-50">
+                    {adminLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                    Gecici Sifre Ata
+                  </button>
+                </div>
+                <p className="text-gray-500 text-xs mt-2">Kullanici bu sifreyle girer ve bir sonraki giriste sifresini degistirmek zorunda kalir.</p>
               </div>
             )}
           </div>
@@ -3314,3 +4263,4 @@ export default function Settings() {
     </div>
   )
 }
+

@@ -17,7 +17,11 @@ export const HAFTA_GUNLERI = [
 const saatGecerli = (v) => /^\d{1,2}:\d{2}$/.test(String(v || ''))
 
 export function dilimModu(z) {
-  return z?.mod === 'haftalik' ? 'haftalik' : 'gunluk'
+  if (z?.mod === 'haftalik') return 'haftalik'
+  // Eski/eksik kayıtlarda mod alanı olmayabilir; hafta günleri doluysa
+  // haftalık kabul edilir (aksi halde geçerli dilim "boş gün" sayılıyordu).
+  if (z?.mod !== 'gunluk' && Array.isArray(z?.hafta_gunleri) && haftaGunleriniNormalize(z.hafta_gunleri).length) return 'haftalik'
+  return 'gunluk'
 }
 
 // ISO hafta günü: 1=Pazartesi ... 7=Pazar

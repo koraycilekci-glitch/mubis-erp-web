@@ -12,13 +12,19 @@ export async function onRequestOptions() {
   } })
 }
 
+function temizId(id) {
+  // Bozuk baglantilarda "?v=" id'nin icine sizabiliyor; guvenli kismi al.
+  const ham = String(id || '').trim().split(/[?&#]/)[0]
+  return /^[\w-]+$/.test(ham) ? ham : ''
+}
+
 export async function onRequestPost({ request, env }) {
   try {
     const kontrol = await dogrulaKullanici(request, env)
     if (!kontrol.ok) return reply({ ok: false, error: kontrol.hata }, kontrol.kod)
     const body = await request.json()
-    const fileId = String(body.fileId || '').trim()
-    if (!/^[\w-]+$/.test(fileId)) return reply({ ok: false, error: 'Gecersiz dosya kimligi' }, 400)
+    const fileId = temizId(body.fileId)
+    if (!fileId) return reply({ ok: false, error: 'Gecersiz dosya kimligi' }, 400)
     const permission = await driveDocumentAuthorize(kontrol, fileId)
     if (!permission.ok) return reply({ ok: false, error: permission.hata }, permission.kod)
     const ticket = await signDriveCapability(env, { purpose: 'read', fileId }, body.seconds)
@@ -34,7 +40,7 @@ export async function onRequestPost({ request, env }) {
 export async function onRequestGet({ request, env }) {
   try {
     const url = new URL(request.url)
-    const fileId = String(url.searchParams.get('id') || '').trim()
+    const fileId = temizId(url.searchParams.get('id'))
     const ticket = url.searchParams.get('ticket')
     let admin
     let meta
@@ -47,7 +53,7 @@ export async function onRequestGet({ request, env }) {
       if (result.error) return reply({ ok: false, error: 'Belge kaydi okunamadi' }, 503)
       meta = result.data
     } else {
-      if (!/^[\w-]+$/.test(fileId)) return reply({ ok: false, error: 'Gecersiz dosya kimligi' }, 400)
+      if (!fileId) return reply({ ok: false, error: 'Gecersiz dosya kimligi' }, 400)
       admin = supabaseAdmin(env)
       const result = await admin.from('drive_belgeler').select('mime_type,dosya_adi,boyut')
         .eq('drive_file_id', fileId).eq('durum', 'aktif').maybeSingle()

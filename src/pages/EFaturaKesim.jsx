@@ -8,6 +8,7 @@ import { gibYardimciIs, musteriGirisBilgileriGetir, gibYardimciDevamEt, gibYardi
 import { supabase } from '../lib/supabase'
 import { IL_LISTESI, ilIlceleri } from '../data/ilIlce'
 import { faturaKesenGetir } from '../services/odemeBildirimService'
+import { aliciBilgileri, ilTahmini, ilceTahmini } from '../utils/mukellefKimlik'
 
 // E-Fatura / E-Arşiv / E-SMM fatura kesim formu.
 // Admin modunda (clientId verilmezse) musteri secici gosterilir.
@@ -18,6 +19,33 @@ const EFATURA_MUKELLEF_ENDPOINTLERI = [...new Set([
   'https://mubis-erp-web.pages.dev/api/efatura-mukellef',
   new URL('/api/efatura-mukellef', window.location.origin).href
 ])]
+
+// 2.8.478: Alıcı e-Fatura mükellef sorgusu GİB kesintisinde (503) tekrar
+// çalışsın diye son başarılı sonuçlar tarayıcıda 30 gün saklanır. GİB'de
+// mükellefiyet nadiren değişir; yine de elle tür değiştirilebilir.
+const MUKEF_ONBELLEK_ANAHTAR = 'mubis_efatura_mukellef_cache_v1'
+const MUKEF_ONBELLEK_SURE = 30 * 24 * 60 * 60 * 1000
+function mukellefOnbellekOku(vkn, { sureGecseDe = false } = {}) {
+  try {
+    const harita = JSON.parse(localStorage.getItem(MUKEF_ONBELLEK_ANAHTAR) || '{}')
+    const kayit = harita[String(vkn || '')]
+    if (!kayit || typeof kayit.efaturaMukellefi !== 'boolean') return null
+    if (!sureGecseDe && Date.now() - Number(kayit.tarih || 0) > MUKEF_ONBELLEK_SURE) return null
+    return { efaturaMukellefi: kayit.efaturaMukellefi, unvan: kayit.unvan || '' }
+  } catch { return null }
+}
+function mukellefOnbellekYaz(vkn, veri) {
+  try {
+    const harita = JSON.parse(localStorage.getItem(MUKEF_ONBELLEK_ANAHTAR) || '{}')
+    harita[String(vkn || '')] = { efaturaMukellefi: !!veri.efaturaMukellefi, unvan: veri.unvan || '', tarih: Date.now() }
+    const anahtarlar = Object.keys(harita)
+    if (anahtarlar.length > 300) {
+      anahtarlar.sort((a, b) => (harita[a].tarih || 0) - (harita[b].tarih || 0))
+      for (const eski of anahtarlar.slice(0, anahtarlar.length - 300)) delete harita[eski]
+    }
+    localStorage.setItem(MUKEF_ONBELLEK_ANAHTAR, JSON.stringify(harita))
+  } catch { /* depolama dolu/izin yok - yoksay */ }
+}
 
 const PARA_BIRIMLERI = ['TL', 'USD', 'EUR', 'GBP', 'CHF', 'JPY']
 // GIB birim listesi
@@ -273,12 +301,13 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
 
   useEffect(() => { taslaklariYukle() }, [taslakOnek])
 
-  // Faturayı kesen (SMM) bilgilerini bir kez yükle.
+  // Faturayı kesen (SMM) bilgilerini yükle. Seçili müşterinin ofisine göre
+  // (süper yönetici farklı ofislerde çalışırken doğru SMM kaydı gelsin).
   useEffect(() => {
     let canli = true
-    faturaKesenGetir().then((v) => { if (canli) setFaturaKesen(v) }).catch(() => {})
+    faturaKesenGetir(adminClient?.office_id || undefined).then((v) => { if (canli) setFaturaKesen(v) }).catch(() => {})
     return () => { canli = false }
-  }, [])
+  }, [adminClient?.office_id])
 
   // ---- Hesaplamalar ----
   const satirHesap = (k) => {
@@ -502,15 +531,17 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   }
 
   const aliciSec = (a) => {
+    const b = aliciBilgileri(a)
     setForm(f => ({
       ...f,
-      aliciVknTckn: a.vknTckn || '',
-      aliciUnvan: a.unvan || '',
-      aliciAd: a.adi || '',
-      aliciSoyad: a.soyad || '',
-      aliciVergiDairesi: a.vergiDairesi || '',
-      aliciIl: a.aliciIl || '', aliciIlce: a.aliciIlce || '',
-      aliciAdres: a.adres || ''
+      aliciVknTckn: b.aliciVknTckn || '',
+      aliciUnvan: b.aliciUnvan || '',
+      aliciAd: b.aliciAd || '',
+      aliciSoyad: b.aliciSoyad || '',
+      aliciVergiDairesi: b.aliciVergiDairesi || '',
+      aliciIl: b.aliciIl || '',
+      aliciIlce: b.aliciIlce || '',
+      aliciAdres: b.aliciAdres || ''
     }))
     // Guard'i temizle: efekt yeniden calisir (GIB sicil + e-Fatura mukellefiyet sorgusu)
     sonSorgulanan.current = ''
@@ -645,6 +676,11 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       }
       const bulunanAdres = esmmAdres || musteriAdres
       if (d || esmmAdres || musteriAdres) {
+        // GİB sicil kaydı çoğu zaman il/ilçe döndürmez. Boş d.il/d.ilce
+        // değerleri taslaktaki dolu alanları SİLMEMELİ; adresten de türet.
+        const adresMetni = d?.adres || form.aliciAdres || bulunanAdres || ''
+        const il = d?.il || form.aliciIl || ilTahmini(adresMetni, '')
+        const ilce = d?.ilce || form.aliciIlce || ilceTahmini(il, adresMetni, '')
         setForm(f => ({
           ...f,
           aliciUnvan: d?.unvan || f.aliciUnvan,
@@ -652,19 +688,19 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
           aliciSoyad: d?.soyadi || f.aliciSoyad,
           aliciVergiDairesi: d?.vergiDairesi || f.aliciVergiDairesi,
           aliciAdres: f.aliciAdres || d?.adres || bulunanAdres || '',
-          aliciIl: d ? (d.il || '') : f.aliciIl,
-          aliciIlce: d ? (d.ilce || '') : f.aliciIlce,
+          aliciIl: il || f.aliciIl || '',
+          aliciIlce: ilce || f.aliciIlce || '',
           aliciUlke: (!f.aliciUlke || f.aliciUlke === 'TÜRKİYE') && d?.ulkeAdi ? d.ulkeAdi : f.aliciUlke
         }))
         if (d) {
           aliciKaydet({
             vknTckn: no,
-            unvan: d.unvan,
-            adi: d.adi,
-            soyad: d.soyadi,
-            vergiDairesi: d.vergiDairesi,
-            adres: d.adres || bulunanAdres || '',
-            aliciIl: d.il || '', aliciIlce: d.ilce || ''
+            unvan: d.unvan || form.aliciUnvan,
+            adi: d.adi || form.aliciAd,
+            soyad: d.soyadi || form.aliciSoyad,
+            vergiDairesi: d.vergiDairesi || form.aliciVergiDairesi,
+            adres: d.adres || form.aliciAdres || bulunanAdres || '',
+            aliciIl: il, aliciIlce: ilce
           })
         }
         setSicilNotu({
@@ -690,8 +726,27 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       setSicilAranıyor(false)
       // Alici e-Fatura mukellefi mi? (GIB kayitli kullanici listesi + 2captcha)
       // Mukellefse tur e-Fatura, degilse e-Arşiv otomatik secilir (izinli tur varsa).
+      const mukellefUygula = (veri, onbellekten = false) => {
+        if (veri.efaturaMukellefi && turs.includes('efatura')) {
+          setTur('efatura')
+          setMukellefNotu({ tip: 'ok', metin: `Alıcı e-Fatura mükellefi${veri.unvan ? ` (${veri.unvan})` : ''}${onbellekten ? ' (önbellekten)' : ''} — fatura türü e-Fatura seçildi.` })
+        } else if (!veri.efaturaMukellefi && turs.includes('earsiv')) {
+          setTur('earsiv')
+          setMukellefNotu({ tip: 'ok', metin: `Alıcı e-Fatura mükellefi değil${onbellekten ? ' (önbellekten)' : ''} — fatura türü e-Arşiv seçildi.` })
+        } else {
+          setMukellefNotu(null)
+        }
+      }
       const mukellefKontrol = async () => {
         if (!turs.includes('efatura') && !turs.includes('earsiv')) return
+        // 2.8.478: GİB sorgu servisi kesintide 503 dönüyor. Daha önce
+        // sorgulanan VKN'nin sonucu tarayıcıda önbellekte tutulur (30 gün);
+        // varsa GİB beklenmeden hemen uygulanır.
+        const onbellekli = mukellefOnbellekOku(no)
+        if (onbellekli) {
+          mukellefUygula(onbellekli, true)
+          return
+        }
         setMukellefNotu({ tip: 'uyari', metin: 'e-Fatura mükellefiyeti GİB üzerinden sorgulanıyor (bu işlem 1-2 dakika sürebilir)...' })
         const controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), 180000)
@@ -728,18 +783,19 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
           }
           if (!r || !d) throw sonHata || new Error('Mükellef sorgu servisine ulaşılamadı.')
           if (!r.ok || !d?.success) {
+            // 2.8.478: GİB geçici olarak 503 dönebilir. Önbellekte eski bir
+            // sonuç varsa (süresi dolmuş olsa bile) onu kullan, yoksa uyar.
+            const eskiOnbellek = mukellefOnbellekOku(no, { sureGecseDe: true })
+            if (eskiOnbellek) {
+              mukellefUygula(eskiOnbellek, true)
+              setMukellefNotu({ tip: 'uyari', metin: `GİB sorgusu şu an yapılamadı (${d?.error || `HTTP ${r.status}`}); son bilinen kayıt (önbellek) kullanıldı. Fatura türünü elle de değiştirebilirsiniz.` })
+              return
+            }
             setMukellefNotu({ tip: 'uyari', metin: `Mükellef sorgusu yapılamadı (${d?.error || `HTTP ${r.status}`}) — fatura türünü elle seçebilirsiniz.` })
             return
           }
-          if (d.efaturaMukellefi && turs.includes('efatura')) {
-            setTur('efatura')
-            setMukellefNotu({ tip: 'ok', metin: `Alıcı e-Fatura mükellefi${d.unvan ? ` (${d.unvan})` : ''} — fatura türü e-Fatura seçildi.` })
-          } else if (!d.efaturaMukellefi && turs.includes('earsiv')) {
-            setTur('earsiv')
-            setMukellefNotu({ tip: 'ok', metin: 'Alıcı e-Fatura mükellefi değil — fatura türü e-Arşiv seçildi.' })
-          } else {
-            setMukellefNotu(null)
-          }
+          mukellefOnbellekYaz(no, { efaturaMukellefi: !!d.efaturaMukellefi, unvan: d.unvan || '' })
+          mukellefUygula(d)
         } catch (error) {
           const mesaj = error?.name === 'AbortError' ? 'Sorgu zaman aşımına uğradı.' : (error?.message || 'Servise ulaşılamadı.')
           setMukellefNotu({ tip: 'uyari', metin: `Mükellef sorgusu yapılamadı (${mesaj}) — fatura türünü elle seçebilirsiniz.` })
@@ -1254,7 +1310,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
               ) : (
                 <p className="text-yellow-300 text-xs">Faturayı kesen bilgisi yüklenemedi. Ofis/mükellef kaydını kontrol edin.</p>
               )}
-              <p className="text-teal-300/70 text-[11px] mt-2">GİB e-SMM formunda bu bilgiler e-imza oturumundan gelir; taslakta görünmesi için kaydedilir.</p>
+              <p className="text-teal-300/70 text-[11px] mt-2">GİB e-SMM formunda bu bilgiler e-imza oturumundan gelir; taslakta görünmesi için kaydedilir. Ödeme Takip'ten hazırlanan e-SMM taslakları bu mükellef adına saklanır ve buradaki Taslaklar listesinde görünür.</p>
             </div>
           </div>
         )}
@@ -1720,7 +1776,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
                       <span className="text-yellow-400 ml-2">· {fmt(t.tur === 'esmm' ? (t.toplamlar?.netTahsilat || 0) : (t.toplamlar?.genel || 0))} {t.fatura?.paraBirimi || 'TL'}</span>
                       {t.durum === 'gib_bekliyor' && <span className="ml-2 px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400 text-xs">GİB kuyrukta</span>}
                       {t.durum === 'gib_dolduruldu' && <span className="ml-2 px-2 py-0.5 rounded-full bg-teal-400/20 text-teal-300 text-xs">GİB'de dolduruldu</span>}
-                      {t.tur === 'esmm' && t.fatura?.satici?.unvan && (
+                      {t.fatura?.satici?.unvan && (
                         <span className="block text-[11px] text-teal-300/80 mt-0.5">Faturayı kesen: {t.fatura.satici.unvan}{t.fatura.satici.kimlik ? ` · ${t.fatura.satici.kimlik}` : ''}</span>
                       )}
                     </div>

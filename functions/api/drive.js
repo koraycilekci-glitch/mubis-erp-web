@@ -1,4 +1,4 @@
-import { CORS, json, dogrulaKullanici, accessTokenAl, klasorYoluHazirla, klasorBulVeyaOlustur, DRIVE_API, driveHeaders } from './_driveCommon.js'
+import { CORS, json, dogrulaKullanici, accessTokenAl, klasorYoluHazirla, klasorBulVeyaOlustur, musteriKlasoruBul, musteriKlasorleriniBirlestir, DRIVE_API, driveHeaders } from './_driveCommon.js'
 import { driveClientAuthorize, driveDocumentAuthorize, signDriveCapability, verifyDriveCapability } from './_driveAccess.js'
 
 const reply = (body, status = 200) => json(body, status, { 'Cache-Control': 'private, no-store' })
@@ -25,7 +25,28 @@ export async function onRequestPost({ request, env }) {
     if (!['super_admin', 'admin', 'personel', 'client', 'musteri'].includes(kontrol.profil?.role)) return reply({ ok: false, error: 'Drive yetkisi yok' }, 403)
     const body = await request.json()
     const action = body.action
-    if (!['status', 'test', 'upload', 'register', 'archive'].includes(action)) return reply({ ok: false, error: 'Bu Drive islemi desteklenmiyor' }, 400)
+    if (!['status', 'test', 'upload', 'register', 'archive', 'merge-folders'].includes(action)) return reply({ ok: false, error: 'Bu Drive islemi desteklenmiyor' }, 400)
+    // Klasör birleştirme: yalnız yönetici/personel; Drive'a dosya taşır.
+    if (action === 'merge-folders') {
+      if (!['super_admin', 'admin', 'personel'].includes(kontrol.profil?.role)) return reply({ ok: false, error: 'Bu islem icin yonetici yetkisi gerekir' }, 403)
+      const kadroB = await accessTokenAl(kontrol.admin, env)
+      if (!kadroB.ok) return reply({ ok: false, error: kadroB.hata }, 400)
+      // clientId verilirse o müşterinin klasör adı kullanılır (o müşteriye ait
+      // dağınık klasörler birleştirilir); verilmezse tüm klasörler taranır.
+      let hedefAd = String(body.ad || '').trim()
+      if (!hedefAd && body.clientId) {
+        const { data: cl } = await kontrol.admin.from('clients')
+          .select('id,name,company').eq('id', Number(body.clientId)).maybeSingle()
+        hedefAd = String(cl?.company || cl?.name || '').trim()
+      }
+      const kok = await kokKlasorGetir(kontrol.admin, kadroB.token)
+      const sonuc = await musteriKlasorleriniBirlestir(kadroB.token, {
+        ad: hedefAd,
+        parentId: kok,
+        kuruCalistir: body.kuruCalistir === true,
+      })
+      return reply(sonuc)
+    }
     let permission
     let claims
     if (action === 'upload') {
@@ -67,7 +88,10 @@ export async function onRequestPost({ request, env }) {
         if (String(permission.client.office_id) !== '1') folders.unshift(`OFIS_${permission.client.office_id}`)
       }
       const root = await kokKlasorGetir(kontrol.admin, token)
-      const parent = await klasorYoluHazirla(token, root, folders)
+      // Musteri adi 1. seviyede: OFIS klasoru varsa 2. seviyede. O seviyede
+      // normalize eslesme kullanilir; ayni musteri icin yeni klasor acilmaz.
+      const musteriIndeksi = permission.client ? (String(permission.client.office_id) !== '1' ? 1 : 0) : -1
+      const parent = await klasorYoluHazirla(token, root, folders, { musteriIndeksi })
       const nonce = crypto.randomUUID()
       const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size', {
         method: 'POST',

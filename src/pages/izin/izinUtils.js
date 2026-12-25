@@ -1,4 +1,5 @@
 import { parseTurkishNumber } from '../../utils/numberFormat'
+import { asgariBrutUcretMetni } from '../../utils/asgariUcret'
 import * as D from '../../data/defaults'
 
 export const currentYear = new Date().getFullYear()
@@ -18,9 +19,11 @@ export const createEmployeeForm = () => ({
   telefon: '',
   adres: '',
   aktif: true,
-  ucret_tipi: 'brut',
+  // Varsayılan ücret türü ASGARİ ÜCRET; brüt ücret alanı güncel asgari brüt
+  // ücret ile önceden doldurulur (2026: 33.030,00 TL).
+  ucret_tipi: 'asgari',
   net_ucret: '',
-  brut_ucret: '',
+  brut_ucret: asgariBrutUcretMetni(),
   emekli_calisan_durumu: 'calisan',
   ise_giris_bildirgesi_url: '',
   isten_cikis_bildirgesi_url: '',

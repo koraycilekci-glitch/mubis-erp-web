@@ -139,7 +139,9 @@ export default function Notifications() {
                           type="button"
                           onClick={() => {
                             markAsRead(notif.id)
-                            navigate(notif.route || `/admin/client/${notif.client_id}?tab=kira`)
+                            if (notif.route) navigate(notif.route)
+                            else if (notif.type === 'ehaciz' && notif.client_id) navigate(`/admin/sgk-vergi-sorgulamalar/ehaciz?clientId=${notif.client_id}`)
+                            else navigate(`/admin/client/${notif.client_id}?tab=kira`)
                           }}
                           className="text-blue-400 hover:text-blue-300"
                           title="İlgili sayfayı aç"
@@ -160,11 +162,12 @@ export default function Notifications() {
                     onClick={() => {
                       markAsRead(notif.id)
                       if (notif.route) navigate(notif.route)
+                      else if (notif.type === 'ehaciz' && notif.client_id) navigate(`/admin/sgk-vergi-sorgulamalar/ehaciz?clientId=${notif.client_id}`)
                       else if (notif.client_id) navigate(`/admin/client/${notif.client_id}?tab=kira`)
                     }}
                     className="block w-full text-left"
                   >
-                    <p className="text-gray-300 text-sm mt-2">{notif.message}</p>
+                    <p className="text-gray-300 text-sm mt-2 whitespace-pre-line">{notif.message}</p>
                   </button>
                 </div>
               </div>

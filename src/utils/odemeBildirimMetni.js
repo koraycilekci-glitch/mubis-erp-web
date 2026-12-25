@@ -1,5 +1,5 @@
 // Ödeme bilgilendirme metinleri — saf fonksiyonlar (yan etkisiz, test edilebilir).
-import { adSoyadAyir, ilceTahmini, sahisMi, vergiKimligi } from './mukellefKimlik'
+import { aliciBilgileri } from './mukellefKimlik'
 
 export const ODEME_IMZA = 'SMMM Aziz Koray Çilekci'
 
@@ -81,6 +81,124 @@ export function faturaAciklamasi({ tur, yil, aylar = [], oncekiYil }) {
   return 'MUHASEBE ÜCRETİ'
 }
 
+/**
+ * Defter Tasdik (Dijital Dönüşüm Katkı Payı) MAKBUZ bilgilendirme metni.
+ * kanal: 'dosya'    → PDF mesaja EKLENDİ ("bu mesaja eklenmiştir")
+ *        'email'    → PDF e-posta eki ("ekte yer almaktadır")
+ *        'whatsapp' → PDF gönderilemiyor ("e-posta ile iletilecektir")
+ * makbuzNo verilirse metne eklenir.
+ */
+export function defterMakbuzMesaji({ ad, yil, tutar, tarih = new Date(), kanal = 'email', makbuzNo = '' }) {
+  const isim = String(ad || 'Değerli Müşterimiz').trim()
+  const satirlar = [`Sayın ${isim},`, '']
+  satirlar.push(`${yil} yılına ait ${fmtTL(tutar)} TL Dijital Dönüşüm Katkı Payı tarafımızca tahsil edilmiştir.`)
+  if (kanal === 'dosya') {
+    satirlar.push('Makbuzunuz bu mesaja eklenmiştir.')
+  } else if (kanal === 'email') {
+    satirlar.push('Makbuzunuz ekte yer almaktadır.')
+  } else {
+    satirlar.push('Makbuzunuz e-posta ile iletilecektir.')
+  }
+  if (makbuzNo) {
+    satirlar.push('')
+    satirlar.push(`Makbuz No: ${makbuzNo}`)
+  }
+  satirlar.push('')
+  satirlar.push(bugunEtiketi(tarih))
+  satirlar.push('')
+  satirlar.push(ODEME_IMZA)
+  return satirlar.join('\n')
+}
+
+/** Makbuz e-postasının konu satırı. */
+export function defterMakbuzKonusu(yil) {
+  return `Dijital Dönüşüm Katkı Payı Makbuzu - ${yil || ''}`.trim()
+}
+
+/**
+ * Aynı müşterinin aynı gün yaptığı birden fazla ödemeyi TEK e-SMM
+ * açıklamasında birleştirir: tutarlar toplanır, kapsanan aylar ve dönemler
+ * tek tek yazılır. Ör. "2026 Ocak 5.000,00 TL, Şubat 6.000,00 TL; TOPLAM
+ * 11.000,00 TL MUHASEBE ÜCRETİ".
+ */
+export function esmmOdemeOzeti({ odemeler = [], aylikTutarlar = {} } = {}) {
+  let toplam = 0
+  const ayliklar = new Map() // 'YYYY-MM' -> tutar
+  const defterler = new Map() // yıl -> tutar
+  const oncekiler = new Map() // yıl -> tutar
+  const digerleri = []
+  const ekle = (map, anahtar, tutar) =>
+    map.set(anahtar, Math.round(((map.get(anahtar) || 0) + tutar) * 100) / 100)
+
+  for (const odeme of odemeler) {
+    const tutar = Math.round((Number(odeme?.tutar) || 0) * 100) / 100
+    if (tutar <= 0) continue
+    toplam += tutar
+    const donem = String(odeme?.donem || '').trim()
+
+    const aylikEs = /^([1-9]\d{3})-(0[1-9]|1[0-2])$/.exec(donem)
+    if (aylikEs) {
+      const yil = Number(aylikEs[1])
+      const baslangicAy = Number(aylikEs[2])
+      const kapsanan = kapsananAylar({ baslangicAy, tutar, aylikTutarlar })
+      const ilkBedel = Number(aylikTutarlar?.[baslangicAy]) || 0
+      if (!ilkBedel || kapsanan.length <= 1) {
+        ekle(ayliklar, `${yil}-${String(baslangicAy).padStart(2, '0')}`, tutar)
+        continue
+      }
+      // Tek ödeme birden fazla ayı kapatıyorsa tutarı aylara dağıt.
+      let kalan = tutar
+      kapsanan.forEach((ay, sira) => {
+        const bedel = Number(aylikTutarlar?.[ay]) || 0
+        const pay = sira === kapsanan.length - 1 ? kalan : Math.min(bedel, kalan)
+        if (pay > 0) ekle(ayliklar, `${yil}-${String(ay).padStart(2, '0')}`, pay)
+        kalan = Math.round((kalan - pay) * 100) / 100
+      })
+      continue
+    }
+
+    const defterEs = /^Defter Tasdik(?:\s+([1-9]\d{3}))?$/i.exec(donem)
+    if (defterEs) {
+      const yil = Number(defterEs[1]) || String(odeme?.odeme_tarihi || '').slice(0, 4) || 'BELİRSİZ'
+      ekle(defterler, yil, tutar)
+      continue
+    }
+
+    const oncekiEs = /^(?:Onceki|Önceki) (?:Donem|Dönem)(?:\s+([1-9]\d{3}))?$/i.exec(donem)
+    if (oncekiEs) {
+      // Yıl yazılmamış genel "Önceki Dönem" kayıtlarında uydurma yıl yazma.
+      ekle(oncekiler, Number(oncekiEs[1]) || 'genel', tutar)
+      continue
+    }
+
+    digerleri.push({ donem: donem || 'Dönem belirtilmemiş', tutar })
+  }
+
+  const parcalar = []
+  const aylar = []
+  const yilGruplari = new Map()
+  for (const [anahtar, tutar] of ayliklar) {
+    const [yil, ay] = anahtar.split('-').map(Number)
+    if (!yilGruplari.has(yil)) yilGruplari.set(yil, [])
+    yilGruplari.get(yil).push({ ay, tutar })
+    aylar.push({ yil, ay, tutar })
+  }
+  for (const yil of [...yilGruplari.keys()].sort((a, b) => a - b)) {
+    const satirlar = yilGruplari.get(yil).sort((a, b) => a.ay - b.ay)
+    parcalar.push(`${yil} ${satirlar.map((s) => `${AY_ADLARI[s.ay - 1]} ${fmtTL(s.tutar)} TL`).join(', ')}`)
+  }
+  for (const [yil, tutar] of defterler) parcalar.push(`${yil} DEFTER TASDİK ${fmtTL(tutar)} TL`)
+  for (const [yil, tutar] of oncekiler) parcalar.push(`${yil === 'genel' ? '' : `${yil} `}ÖNCEKİ DÖNEM ${fmtTL(tutar)} TL`)
+  for (const d of digerleri) parcalar.push(`${d.donem} ${fmtTL(d.tutar)} TL`)
+
+  const toplamYuvarlak = Math.round(toplam * 100) / 100
+  const aciklama = parcalar.length
+    ? `${parcalar.join('; ')}; TOPLAM ${fmtTL(toplamYuvarlak)} TL MUHASEBE ÜCRETİ`
+    : `TOPLAM ${fmtTL(toplamYuvarlak)} TL MUHASEBE ÜCRETİ`
+  aylar.sort((a, b) => a.yil - b.yil || a.ay - b.ay)
+  return { toplam: toplamYuvarlak, aciklama, aylar }
+}
+
 const sayi = (v) => {
   if (v === '' || v == null) return 0
   const n = Number(String(v).replace(',', '.'))
@@ -95,28 +213,6 @@ export function esmmKalemHesap(k = {}) {
   const tevkifat = (kdv * sayi(k.kdvTevkifatOran)) / 100
   const tahsilEdilenKdv = kdv - tevkifat
   return { brut, gvStopaj, netUcret, kdv, tevkifat, tahsilEdilenKdv, netTahsilat: netUcret + tahsilEdilenKdv }
-}
-
-// Müşteri kaydından alıcı bilgileri.
-// Şahıs işletmeleri TCKN ile, şirketler VKN ile alıcı olur; ilçe adresten
-// otomatik çıkarılır (boş kalırsa e-SMM formu eksik kalıyordu).
-export function aliciBilgileri(client = {}) {
-  const sahis = sahisMi(client)
-  const kimlik = vergiKimligi(client)
-  const unvan = String(client.company || client.name || '').trim()
-  const { ad, soyad } = sahis ? adSoyadAyir(unvan) : { ad: '', soyad: '' }
-  const il = String(client.city || client.il || '').trim()
-  return {
-    aliciVknTckn: kimlik,
-    aliciUnvan: sahis ? '' : unvan,
-    aliciAd: sahis ? ad : '',
-    aliciSoyad: sahis ? soyad : '',
-    aliciVergiDairesi: String(client.tax_office || client.vergi_dairesi || '').trim(),
-    aliciUlke: 'TÜRKİYE',
-    aliciIl: il,
-    aliciIlce: ilceTahmini(il, client.address, client.district || client.ilce || ''),
-    aliciAdres: String(client.address || '').trim()
-  }
 }
 
 /**
@@ -168,11 +264,12 @@ export function esmmTaslakPayload({ client, clientId, tutar, aciklama, tarih = n
     // MUBiS taslağında ve önizlemede görünmesi için saklanır.
     ...(satici ? { satici } : {})
   }
-  const sahipId = clientId || client?.id
+  const sahipId = satici?.clientId || satici?.id || clientId || client?.id
+  const aliciId = clientId || client?.id || null
   if (!sahipId) throw new Error('Fatura taslağı için müşteri bilgisi yok.')
   return {
     key: `efatura_kesim_draft_${sahipId}_${Date.now()}`,
-    payload: { tur: 'esmm', durum: 'hazir', olusturma: new Date().toISOString(), client_id: sahipId, fatura, toplamlar },
+    payload: { tur: 'esmm', durum: 'hazir', olusturma: new Date().toISOString(), client_id: sahipId, alici_client_id: aliciId, fatura, toplamlar },
     toplamlar
   }
 }

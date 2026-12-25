@@ -325,7 +325,7 @@ async function calistir(env, supabase) {
 
   // Müşteriler + güncel borç sonuçları
   const [{ data: musteriler }, { data: borclar }] = await Promise.all([
-    supabase.from('clients').select('id, name, company, phone, email, phonenumbers, emails, beyan_durumlari, beyanDurumlari, open_date, close_date'),
+    supabase.from('clients').select('id, name, company, phone, email, phonenumbers, emails, beyan_durumlari, beyanDurumlari, open_date, close_date, email_opt_out'),
     supabase.from('borc_sonuclari').select('client_id, tip, toplam, detay, mesaj, sorgu_ts')
   ])
 
@@ -393,6 +393,7 @@ async function calistir(env, supabase) {
         if (m.phone) telefonlar.push(m.phone)
         if (Array.isArray(m.phonenumbers)) {
           m.phonenumbers.forEach(pn => {
+            if (typeof pn === 'object' && pn?.isWhatsapp === false) return
             const tel = typeof pn === 'string' ? pn : pn?.phone
             if (tel && !telefonlar.includes(tel)) telefonlar.push(tel)
           })
@@ -422,6 +423,12 @@ async function calistir(env, supabase) {
       }
 
       if (hedefKanal === 'email' || hedefKanal === 'ikisi') {
+        // email_opt_out: musteri otomatik mail istemiyorsa atlanir (manuel
+        // gonderimler bu ayardan etkilenmez — bu fonksiyon yalnizca otomatiktir)
+        if (m.email_opt_out) {
+          if (hedefKanal === 'email') continue // yalnizca e-posta planli: musteri tamamen atlanir
+          eksikler.push('e-posta otomatik bildirimi kapalı')
+        } else {
         const adresler = []
         if (m.email) adresler.push(m.email)
         if (Array.isArray(m.emails)) {
@@ -447,6 +454,7 @@ async function calistir(env, supabase) {
             })
           }
           yapilan.push('e-posta')
+        }
         }
       }
 

@@ -104,12 +104,22 @@ function getClientFolderName(client) {
   return `${identifier}_${name}`
 }
 
-function getDocumentPath({ client, year, beyanType, month, documentType, prefix = '' }) {
+// 2.8.452: Aynı dönemde birden fazla tahakkuk/hizmet listesi/bordro yüklenirse
+// her biri aynı path'e (kasim_sgk.pdf) yazıldığı için son dosya öncekini
+// üzerine yazıyordu. Orijinal dosya adı verildiğinde benzersiz path üretilir.
+function dosyaAdiGuvenli(ad) {
+  const temiz = String(ad || '')
+    .replace(/[^\p{L}\p{N}._\-() ]/gu, '_')
+    .replace(/\s+/g, '_')
+  return temiz || 'belge.pdf'
+}
+
+function getDocumentPath({ client, year, beyanType, month, documentType, prefix = '', dosyaAdi = '' }) {
   const folder = getClientFolderName(client)
-  const typeFolder = documentType === 'tahakkuk' ? 'tahakkuklar' : 'beyannameler'
+  const typeFolder = documentType === 'tahakkuk' || documentType === 'bordro' ? 'tahakkuklar' : 'beyannameler'
   const monthName = slugify(getMonthName(month))
   const safeBeyanType = slugify(beyanType)
-  const fileName = `${monthName}_${safeBeyanType}.pdf`
+  const fileName = dosyaAdi ? dosyaAdiGuvenli(dosyaAdi) : `${monthName}_${safeBeyanType}.pdf`
   return `${prefix}${folder}/${typeFolder}/${year}/${safeBeyanType}/${fileName}`
 }
 
@@ -128,17 +138,18 @@ export async function uploadClientDocument({
   month,
   beyanType,
   documentType,
-  file
+  file,
+  dosyaAdi = ''
 }) {
   const prefix = await getPrefix(client)
-  const path = getDocumentPath({ client, year, beyanType, month, documentType, prefix })
+  const path = getDocumentPath({ client, year, beyanType, month, documentType, prefix, dosyaAdi: dosyaAdi || file?.name || '' })
 
   // 1) Google Drive (bagliysa) — belge Drive'da, referans Supabase'de
   const drive = await driveYukleDene({
     client,
     file,
     ad: path.split('/').pop(),
-    belgeTuru: documentType === 'tahakkuk' ? 'tahakkuk' : 'beyanname',
+    belgeTuru: ['tahakkuk', 'bordro'].includes(documentType) ? 'tahakkuk' : 'beyanname',
     yil: year,
     ay: typeof month === 'number' ? month + 1 : null,
   })
@@ -418,6 +429,7 @@ export async function uploadClientBulkDocument({
   const safeCategory = slugify(category)
   const safeName = slugify(name || file.name.replace(/\.(pdf|xlsx|xls)$/i, ''))
   const ext = file.name.match(/\.(xlsx|xls)$/i) ? '.xlsx' : '.pdf'
+  const contentType = file.type || icerikTipiTahmin(file.name || fileName) || (ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf')
   // Benzersiz dosya adi: ayni isimli birden fazla tahakkuk yuklendiginde
   // birbirini ezmesin (or. tahakkukfis.pdf, tahakkukfis(1).pdf)
   const fileName = `${safeCategory}_${safeName}_${Date.now()}${ext}`
@@ -449,7 +461,7 @@ export async function uploadClientBulkDocument({
   const { data, error } = await supabase
     .storage
     .from(BUCKET_NAME)
-    .upload(path, file, { upsert: true, contentType: file.type || 'application/pdf' })
+    .upload(path, file, { upsert: true, contentType })
 
   if (error) throw error
 

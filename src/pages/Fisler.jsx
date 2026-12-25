@@ -6,6 +6,9 @@ import { supabase } from '../lib/supabase'
 import { clientDisplayName, sortClients } from '../utils/clientDisplay'
 import { fisDetaylariniDogrula, fisOranSatirlari } from '../utils/fisDetay'
 import FisElleEkleTablosu, { elleBosSatir, elleSatirHesap, donemUyumsuz, sayiAl } from '../components/FisElleEkleTablosu'
+import OkcHasilatKarsilastirma, { zRaporuKalemleri, oranlariTopla } from '../components/OkcHasilatKarsilastirma'
+import { okcBildirimGetir } from '../services/okcSorguService'
+import { kdvDokumGetir } from '../services/dvsSorguService'
 
 const AYLAR = ['OCAK', 'ŞUBAT', 'MART', 'NİSAN', 'MAYIS', 'HAZİRAN', 'TEMMUZ', 'AĞUSTOS', 'EYLÜL', 'EKİM', 'KASIM', 'ARALIK']
 const SIMDI = new Date()
@@ -40,6 +43,12 @@ export default function Fisler() {
   const [elleTip, setElleTip] = useState('z') // 'z' = Z Raporu, 'fis' = Gider Fişi
   const [elleSatirlar, setElleSatirlar] = useState([elleBosSatir('z')])
   const [elleKaydediyor, setElleKaydediyor] = useState(false)
+  // ÖKC Fiş Hasılat Sorgulama dökümü (GİB ÖKC Aylık Satış Rapor Bildirimleri)
+  const [okcKayitlar, setOkcKayitlar] = useState([])
+  const [okcYukleniyor, setOkcYukleniyor] = useState(false)
+  const [okcHata, setOkcHata] = useState('')
+  const [okcMesaj, setOkcMesaj] = useState('')
+  const [okcSorguTarihi, setOkcSorguTarihi] = useState('')
   const dosyaRef = useRef(null)
 
   const yukle = async () => {
@@ -58,6 +67,37 @@ export default function Fisler() {
   useEffect(() => {
     supabase.from('clients').select('id, name, company').order('name').then(({ data }) => setMusteriler(data || []))
   }, [])
+
+  // Seçili müşteri/dönem için daha önce kaydedilmiş ÖKC hasılat sorgusunu getir
+  useEffect(() => {
+    let iptal = false
+    setOkcKayitlar([]); setOkcHata(''); setOkcMesaj(''); setOkcSorguTarihi('')
+    if (!yukMusteri) return
+    kdvDokumGetir({ clientId: Number(yukMusteri), yil: yukYil, ay: yukAy, tur: 'okc' }).then(dokum => {
+      if (iptal || !dokum?.sorgu_tarihi) return
+      setOkcKayitlar(Array.isArray(dokum.detaylar) ? dokum.detaylar : [])
+      setOkcSorguTarihi(dokum.sorgu_tarihi)
+    }).catch(() => { if (!iptal) setOkcHata('Kayıtlı ÖKC sonuçları okunamadı.') })
+    return () => { iptal = true }
+  }, [yukMusteri, yukYil, yukAy])
+
+  const okcSorgula = async () => {
+    if (!yukMusteri) { setOkcHata('ÖKC fiş hasılat sorgusu için önce üstten müşteri seçin.'); return }
+    if (okcYukleniyor) return
+    setOkcYukleniyor(true); setOkcHata(''); setOkcMesaj('ÖKC fiş hasılat dökümü sorgulanıyor…')
+    try {
+      const res = await okcBildirimGetir({ clientId: Number(yukMusteri), yil: yukYil, ay: yukAy, detay: true })
+      const kayitlar = Array.isArray(res?.kayitlar) ? res.kayitlar : []
+      setOkcKayitlar(kayitlar)
+      setOkcSorguTarihi(new Date().toISOString().slice(0, 10))
+      if (res?.kayitHatasi) { setOkcHata(res.kayitHatasi); setOkcMesaj(''); return }
+      setOkcMesaj(res?.mesaj || (kayitlar.length
+        ? `${kayitlar.length} ÖKC bildirimi ayrıntılarıyla alındı.`
+        : 'Seçilen dönem için ÖKC bildirimi bulunmadığı kaydedildi.'))
+    } catch (e) {
+      setOkcHata(e?.message || 'ÖKC hasılat sorgusu başarısız'); setOkcMesaj('')
+    } finally { setOkcYukleniyor(false) }
+  }
 
   const mukerrer = useMemo(() => mukerrerBul(fisler || []), [fisler])
   const gorunen = useMemo(() => {
@@ -80,6 +120,29 @@ export default function Fisler() {
     (!yukMusteri || String(f.clientId) === String(yukMusteri)) &&
     f.donemYil === yukYil && f.donemAy === yukAy
   ), [fisler, yukMusteri, yukYil, yukAy])
+
+  // ÖKC ↔ Z raporu karşılaştırması için günlük Z raporu kalemleri.
+  // Elle Ekle → Z Raporu tablosunda tutar girildiyse girilen satırlar,
+  // aksi halde seçili müşteri/dönemde kayıtlı Z raporları kullanılır.
+  const zRaporlari = useMemo(() => dokumListe.filter(f => f.kaynak === 'zrapor' || f.tur === 'Z RAPORU'), [dokumListe])
+  const okcZKalemleri = useMemo(() => {
+    const dolu = (elleSatirlar || []).filter(s => elleSatirHesap(s).toplam > 0)
+    if (dolu.length) {
+      const kalemler = dolu.flatMap(s => {
+        const h = elleSatirHesap(s)
+        const liste = []
+        const s0 = sayiAl(s.s0)
+        if (s0) liste.push({ oran: 0, satis: s0, matrah: s0, kdv: 0 })
+        for (const o of [1, 10, 20]) {
+          const satis = sayiAl(s['s' + o])
+          if (satis) liste.push({ oran: o, satis, matrah: h['matrah' + o], kdv: h['kdv' + o] })
+        }
+        return liste
+      })
+      return { kalemler: oranlariTopla(kalemler), etiket: `Elle girilen Z raporu satırları (${dolu.length} satır)` }
+    }
+    return { kalemler: zRaporuKalemleri(zRaporlari), etiket: `Kayıtlı günlük Z raporları (${zRaporlari.length} kayıt)` }
+  }, [elleSatirlar, zRaporlari])
 
   const ozet = useMemo(() => {
     let harcama = 0, kdv = 0, bekleyen = 0
@@ -586,6 +649,11 @@ export default function Fisler() {
               </div>
             )}
           </div>
+          <button onClick={okcSorgula} disabled={okcYukleniyor}
+            title="Seçili müşteri ve dönem için GİB ÖKC fiş hasılat dökümünü getirir"
+            className="flex items-center gap-2 bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-semibold transition">
+            {okcYukleniyor ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />} ÖKC Fiş Hasılat Sorgula
+          </button>
           <input ref={dosyaRef} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={dosyaSecildi} />
           <button onClick={yukle} disabled={yukleniyor} className="flex items-center gap-2 bg-blue-900/60 hover:bg-blue-800 text-blue-200 rounded-lg px-3 py-2 text-sm font-medium transition">
             {yukleniyor ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
@@ -696,6 +764,23 @@ export default function Fisler() {
           kaydet={elleKaydet}
           kaydediyor={elleKaydediyor}
         />
+      )}
+
+      {/* ÖKC Hasılat Sorgulama Dökümü + Z Raporu Karşılaştırması
+          (Elle Ekle → Z Raporu seçilince otomatik görünür; düğmeyle canlı sorgulanır) */}
+      {(okcKayitlar.length > 0 || okcYukleniyor || okcHata || (elleAcik && elleTip === 'z')) && (
+        <div className="mb-4">
+          <OkcHasilatKarsilastirma
+            okcKayitlar={okcKayitlar}
+            okcYukleniyor={okcYukleniyor}
+            okcHata={okcHata}
+            okcMesaj={okcMesaj}
+            okcSorguTarihi={okcSorguTarihi}
+            zKalemler={okcZKalemleri.kalemler}
+            zEtiket={okcZKalemleri.etiket}
+            onSorgula={okcSorgula}
+          />
+        </div>
       )}
 
       {/* Tablo */}

@@ -112,7 +112,8 @@ export default function TaxCalendar() {
   const getBeyanStatus = (client, type, month, year) => {
     const key = resolveBeyanStatusKey(type, month, year, client)
     const durum = client.beyanDurumlari?.[key]
-    if (durum === 'yapildi' || durum === 'onaylandi' || durum === 'tahakkuk_gonderildi') return 'completed'
+    // 2.8.481: Dilekçe de Onaylandı gibi tamamlanmış sayılır.
+    if (durum === 'yapildi' || durum === 'onaylandi' || durum === 'dilekce' || durum === 'tahakkuk_gonderildi') return 'completed'
     const dl = beyanDeadline(type, month, year, client)
     if (dl && new Date() > dl) return 'overdue'
     return 'pending'

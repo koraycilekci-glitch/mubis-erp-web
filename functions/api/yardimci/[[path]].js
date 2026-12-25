@@ -75,6 +75,83 @@ export async function onRequest({ env, request }) {
   let istekGovdesi = request.body
   let musteriIsKimligi = null
   let musteriId = null
+  // Admin/personel: yeni SGK/DVS belge işlerinde müşteri kimlik bilgileri
+  // SUNUCUDA enjekte edilir. Böylece şifre istemciye hiç inmez; yalnızca
+  // aynı ofisteki müşteriler için çalışır.
+  const YENI_BELGE_ISLERI = ['sgk-borcu-yoktur-indir', 'dvs-dilekce-talep', 'dvs-dilekce-listele', 'dvs-dilekce-indir', 'dvs-tecil-bilgi', 'dvs-tecil-basvuru']
+  if (!musteri && request.method === 'POST' && path === 'is' && !url.search) {
+    let body
+    try { body = await request.json() } catch { return yanit('Geçersiz sorgu', 400) }
+    if (!body || typeof body !== 'object') return yanit('Geçersiz sorgu', 400)
+    if (YENI_BELGE_ISLERI.includes(body.is) && body.asenkron === true) {
+      const cid = Number(body.clientId)
+      if (!Number.isSafeInteger(cid) || cid <= 0) return yanit('Geçersiz sorgu', 400)
+      let client, clientError
+      try {
+        ;({ data: client, error: clientError } = await supabase.from('clients')
+          .select('id,office_id,dvs_username,dvs_password,vkn,tc,sgk_user,sgk_sistem_sifre,sgk_isyeri_sifre,sgk_isyeri_kodu')
+          .eq('id', cid).maybeSingle())
+      } catch { return yanit('Müşteri doğrulanamadı', 503) }
+      if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+      if (!client) return yanit('Müşteri bulunamadı', 404)
+      if (profile.role !== 'super_admin' && String(client.office_id) !== String(profile.office_id)) {
+        return yanit('Bu müşteri için yetkiniz yok', 403)
+      }
+      if (body.is === 'sgk-borcu-yoktur-indir') {
+        if (!client.sgk_user || !client.sgk_sistem_sifre || !client.sgk_isyeri_sifre) return yanit('Müşteri SGK bilgileri eksik', 400)
+        istekGovdesi = JSON.stringify({
+          is: 'sgk-borcu-yoktur-indir', asenkron: true,
+          kullaniciAdi: client.sgk_user, sistemSifre: client.sgk_sistem_sifre,
+          isyeriSifre: client.sgk_isyeri_sifre, isyeriKodu: body?.isyeriKodu || client.sgk_isyeri_kodu || '',
+          islem: body?.islem || '', dokumTipi: body?.dokumTipi || '',
+        })
+      } else if (body.is === 'dvs-tecil-bilgi' || body.is === 'dvs-tecil-basvuru') {
+        if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
+        const vkn = String(client.vkn || client.tc || '').replace(/\D/g, '')
+        if (!vkn) return yanit('Müşterinin VKN/TCKN bilgisi eksik', 400)
+        const kimlikAdaylari = [...new Set([client.vkn, client.tc].map(v => String(v || '').replace(/\D/g, '')).filter(Boolean))]
+        const temel = {
+          is: body.is, asenkron: true,
+          kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+          beklenenVkn: vkn, kimlikAdaylari,
+        }
+        if (body.is === 'dvs-tecil-bilgi') {
+          istekGovdesi = JSON.stringify({ ...temel, vdKodu: body?.vdKodu || '' })
+        } else {
+          istekGovdesi = JSON.stringify({
+            ...temel,
+            vdKodu: body?.vdKodu || '',
+            taksitler: body?.taksitler && typeof body.taksitler === 'object' ? body.taksitler : {},
+            evIsTel: body?.evIsTel || '',
+            ePosta: body?.ePosta || '',
+            smsTelefon: body?.smsTelefon || '',
+            ekler: Array.isArray(body?.ekler) ? body.ekler : [],
+          })
+        }
+      } else {
+        if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
+        if (body.is === 'dvs-dilekce-talep') {
+          istekGovdesi = JSON.stringify({
+            is: 'dvs-dilekce-talep', asenkron: true,
+            kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+            tur: body?.tur || '', kurum: body?.kurum || '', talepNedeni: body?.talepNedeni || '',
+            bildirimEposta: body?.bildirimEposta || '', isyeriTuru: body?.isyeriTuru || '',
+          })
+        } else if (body.is === 'dvs-dilekce-indir') {
+          istekGovdesi = JSON.stringify({
+            is: 'dvs-dilekce-indir', asenkron: true,
+            kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+            dilekceAdi: body?.dilekceAdi || '', onayTarihi: body?.onayTarihi || '',
+          })
+        } else {
+          istekGovdesi = JSON.stringify({ is: 'dvs-dilekce-listele', asenkron: true, kullaniciKodu: client.dvs_username, parola: client.dvs_password })
+        }
+      }
+    } else {
+      istekGovdesi = JSON.stringify(body)
+    }
+  }
+
   if (musteri) {
     if (request.method === 'POST' && path === 'is' && !url.search) {
       let body
@@ -118,8 +195,82 @@ export async function onRequest({ env, request }) {
         if (!client || String(client.office_id) !== officeId) return yanit('Bu müşteri için yetkiniz yok', 403)
         if (!client.sgk_user || !client.sgk_sistem_sifre || !client.sgk_isyeri_sifre) return yanit('Müşteri SGK bilgileri eksik', 400)
         istekGovdesi = JSON.stringify({ is: 'sgk-borc-sorgula', asenkron: true, kullaniciAdi: client.sgk_user, sistemSifre: client.sgk_sistem_sifre, isyeriSifre: client.sgk_isyeri_sifre, isyeriKodu: client.sgk_isyeri_kodu || '' })
-      } else if (body?.is === 'vergi-etebligat-sorgula' && body?.asenkron === true) {
+      } else if (body?.is === 'sgk-borcu-yoktur-indir' && body?.asenkron === true) {
         musteriId = Number(body?.clientId)
+        if (!Number.isSafeInteger(musteriId) || musteriId <= 0) return yanit('Geçersiz sorgu', 400)
+        let client, clientError
+        try {
+          ;({ data: client, error: clientError } = await supabase.from('clients').select('id,office_id,sgk_user,sgk_sistem_sifre,sgk_isyeri_sifre,sgk_isyeri_kodu').eq('id', musteriId).eq('auth_user_id', userData.user.id).maybeSingle())
+        } catch { return yanit('Müşteri doğrulanamadı', 503) }
+        if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+        if (!client || String(client.office_id) !== officeId) return yanit('Bu müşteri için yetkiniz yok', 403)
+        if (!client.sgk_user || !client.sgk_sistem_sifre || !client.sgk_isyeri_sifre) return yanit('Müşteri SGK bilgileri eksik', 400)
+        istekGovdesi = JSON.stringify({
+          is: 'sgk-borcu-yoktur-indir', asenkron: true,
+          kullaniciAdi: client.sgk_user, sistemSifre: client.sgk_sistem_sifre,
+          isyeriSifre: client.sgk_isyeri_sifre, isyeriKodu: body?.isyeriKodu || client.sgk_isyeri_kodu || '',
+          islem: body?.islem || '', dokumTipi: body?.dokumTipi || '',
+        })
+      } else if ((body?.is === 'dvs-dilekce-talep' || body?.is === 'dvs-dilekce-listele' || body?.is === 'dvs-dilekce-indir') && body?.asenkron === true) {
+        musteriId = Number(body?.clientId)
+        if (!Number.isSafeInteger(musteriId) || musteriId <= 0) return yanit('Geçersiz sorgu', 400)
+        let client, clientError
+        try {
+          ;({ data: client, error: clientError } = await supabase.from('clients').select('id,office_id,dvs_username,dvs_password').eq('id', musteriId).eq('auth_user_id', userData.user.id).maybeSingle())
+        } catch { return yanit('Müşteri doğrulanamadı', 503) }
+        if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+        if (!client || String(client.office_id) !== officeId) return yanit('Bu müşteri için yetkiniz yok', 403)
+        if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
+        if (body.is === 'dvs-dilekce-talep') {
+          istekGovdesi = JSON.stringify({
+            is: 'dvs-dilekce-talep', asenkron: true,
+            kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+            tur: body?.tur || '', kurum: body?.kurum || '', talepNedeni: body?.talepNedeni || '',
+            bildirimEposta: body?.bildirimEposta || '', isyeriTuru: body?.isyeriTuru || '',
+          })
+        } else if (body.is === 'dvs-dilekce-indir') {
+          istekGovdesi = JSON.stringify({
+            is: 'dvs-dilekce-indir', asenkron: true,
+            kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+            dilekceAdi: body?.dilekceAdi || '', onayTarihi: body?.onayTarihi || '',
+          })
+        } else {
+          istekGovdesi = JSON.stringify({ is: 'dvs-dilekce-listele', asenkron: true, kullaniciKodu: client.dvs_username, parola: client.dvs_password })
+        }
+      } else if ((body?.is === 'dvs-tecil-bilgi' || body?.is === 'dvs-tecil-basvuru') && body?.asenkron === true) {
+        musteriId = Number(body?.clientId)
+        if (!Number.isSafeInteger(musteriId) || musteriId <= 0) return yanit('Geçersiz sorgu', 400)
+        let client, clientError
+        try {
+          ;({ data: client, error: clientError } = await supabase.from('clients')
+            .select('id,office_id,dvs_username,dvs_password,vkn,tc')
+            .eq('id', musteriId).eq('auth_user_id', userData.user.id).maybeSingle())
+        } catch { return yanit('Müşteri doğrulanamadı', 503) }
+        if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+        if (!client || String(client.office_id) !== officeId) return yanit('Bu müşteri için yetkiniz yok', 403)
+        if (!client.dvs_username || !client.dvs_password) return yanit('DVS kullanıcı adı/şifresi kayıtlı değil', 400)
+        const vkn = String(client.vkn || client.tc || '').replace(/\D/g, '')
+        if (!vkn) return yanit('VKN/TCKN bilgisi eksik', 400)
+        const kimlikAdaylari = [...new Set([client.vkn, client.tc].map(v => String(v || '').replace(/\D/g, '')).filter(Boolean))]
+        const temel = {
+          is: body.is, asenkron: true,
+          kullaniciKodu: client.dvs_username, parola: client.dvs_password,
+          beklenenVkn: vkn, kimlikAdaylari,
+        }
+        if (body.is === 'dvs-tecil-bilgi') {
+          istekGovdesi = JSON.stringify({ ...temel, vdKodu: body?.vdKodu || '' })
+        } else {
+          istekGovdesi = JSON.stringify({
+            ...temel,
+            vdKodu: body?.vdKodu || '',
+            taksitler: body?.taksitler && typeof body.taksitler === 'object' ? body.taksitler : {},
+            evIsTel: body?.evIsTel || '',
+            ePosta: body?.ePosta || '',
+            smsTelefon: body?.smsTelefon || '',
+            ekler: Array.isArray(body?.ekler) ? body.ekler : [],
+          })
+        }
+      } else if (body?.is === 'vergi-etebligat-sorgula' && body?.asenkron === true) {        musteriId = Number(body?.clientId)
         if (!Number.isSafeInteger(musteriId) || musteriId <= 0) return yanit('Geçersiz sorgu', 400)
         let client, clientError
         try {
@@ -143,6 +294,24 @@ export async function onRequest({ env, request }) {
         if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
         istekGovdesi = JSON.stringify({ is: 'dvs-sorgula', asenkron: true, kullaniciKodu: client.dvs_username, parola: client.dvs_password, yil, ay, tur: body.tur })
       }
+    } else if (request.method === 'POST' && path === 'is-girdi' && !url.search) {
+      // Tecil SMS kodu: müşteri panelinden gelen kodu VPS'e iletir. isId imzalı
+      // olduğundan önce doğrulanır, gerçek iş kimliğine çevrilir.
+      let body
+      try { body = await request.json() } catch { return yanit('Geçersiz sorgu', 400) }
+      const imzali = String(body?.isId || '')
+      const bilgi = await isKimligiDogrula(key, userData.user.id, imzali)
+      if (!bilgi) return yanit('Geçersiz sorgu kimliği', 403)
+      const kod = String(body?.kod || '').replace(/\D/g, '')
+      if (kod.length !== 6) return yanit('SMS kodu 6 haneli olmalı', 400)
+      let client, clientError
+      try {
+        ;({ data: client, error: clientError } = await supabase.from('clients').select('id,office_id').eq('id', bilgi.c).eq('auth_user_id', userData.user.id).maybeSingle())
+      } catch { return yanit('Müşteri doğrulanamadı', 503) }
+      if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+      if (!client || String(client.office_id) !== officeId) return yanit('Bu müşteri için yetkiniz yok', 403)
+      musteriIsKimligi = imzali
+      istekGovdesi = JSON.stringify({ isId: bilgi.i, kod })
     } else if (request.method === 'GET' && path === 'is-sonuc' && [...url.searchParams.keys()].length === 1) {
       musteriIsKimligi = url.searchParams.get('id')
       const bilgi = await isKimligiDogrula(key, userData.user.id, musteriIsKimligi)

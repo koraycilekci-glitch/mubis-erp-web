@@ -27,13 +27,51 @@ const GIB_PANEL_BASLIKLARI = {
   'kurulu-degil': 'Yardımcı program çalışmıyor'
 }
 
-export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDurumlari, onBeyanDurumlariUpdate }) {
+export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDurumlari, onBeyanDurumlariUpdate, beyanProfile: propBeyanProfile = null }) {
   const now = new Date()
   const year = now.getFullYear()
   const month = now.getMonth()
   const { user } = useAuth()
 
   const [beyanDurumlari, setBeyanDurumlari] = useState(propBeyanDurumlari || {})
+  // 2.8.460: Musterinin beyan profili (hangi beyanlar secili). Takvimde
+  // profilde SECILI OLMAYAN beyan turleri (or. KDV2) gosterilmez.
+  const [profil, setProfil] = useState(propBeyanProfile || {})
+  // KDV2: tevkifatli ALIS faturasi olan aylar (profil secili olmasa da acilir)
+  const [kdv2FaturaAylar, setKdv2FaturaAylar] = useState(() => new Set())
+  useEffect(() => { if (propBeyanProfile) setProfil(propBeyanProfile) }, [propBeyanProfile])
+  useEffect(() => {
+    let iptal = false
+    if (propBeyanProfile == null && clientId) {
+      ;(async () => {
+        try {
+          const { data } = await supabase.from('clients').select('beyan_profile').eq('id', clientId).maybeSingle()
+          if (!iptal && data?.beyan_profile) setProfil(data.beyan_profile)
+        } catch { /* yoksay */ }
+      })()
+    }
+    if (clientId) {
+      ;(async () => {
+        try {
+          const { data } = await supabase.from('efatura_faturalar')
+            .select('yon, fatura_turu, tarih')
+            .eq('client_id', clientId)
+            .gte('tarih', `${year}-01-01`).lte('tarih', `${year}-12-31`)
+            .or('fatura_turu.ilike.%TEVKIFAT%,fatura_turu.ilike.%TEVKİFAT%')
+          const set = new Set()
+          for (const f of (data || [])) {
+            const yon = String(f.yon || '').toLocaleLowerCase('tr')
+            const alis = yon === 'gelen' || yon === 'alis' || yon === 'alinan' || yon === ''
+            if (!alis) continue
+            const ay = parseInt(String(f.tarih || '').slice(5, 7), 10) - 1
+            if (ay >= 0 && ay <= 11) set.add(ay)
+          }
+          if (!iptal) setKdv2FaturaAylar(set)
+        } catch { /* yoksay */ }
+      })()
+    }
+    return () => { iptal = true }
+  }, [clientId, propBeyanProfile, year])
   const [loading, setLoading] = useState(true)
   const [selectedTahakkuk, setSelectedTahakkuk] = useState(null)
   const [odemeKaydediliyor, setOdemeKaydediliyor] = useState(false)
@@ -151,12 +189,39 @@ export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDuruml
 
   const sortedTum = useMemo(() => {
     const current = new Date()
+    // 2.8.460: Beyan profili filtresi — AylikBeyanTakip'teki kurallarin aynisi.
+    // Takvimde gosterilen ay = BEYAN (filing) ayi; beyanin ait oldugu donem bir onceki aydir.
+    const donemAy = month === 0 ? 11 : month - 1
+    const p = profil || {}
+    const profilAktif = (tur, m) => {
+      const g = p[tur]
+      if (!g) return true
+      const md = g[m]
+      if (!md) return true
+      return md.active !== false && md.period !== 'yok'
+    }
+    const kdv2Aktif = () => {
+      const md = p.kdv2?.[donemAy]
+      if (md && md.active !== false && md.period !== 'yok') return true
+      return kdv2FaturaAylar.has(donemAy)
+    }
+    const muhtasarAktif = () => {
+      const md = p.muhtasar?.[donemAy]
+      if (!md) return true
+      if (md.active === false || md.period === 'yok') return false
+      if (md.period === '3aylik') return [2, 5, 8, 11].includes(donemAy)
+      return true
+    }
     const calendarItems = [
       { id: 'kdv', name: 'KDV', day: 28, type: 'kdv' },
       { id: 'kdv2', name: 'KDV2', day: 25, type: 'kdv2' },
       { id: 'muhtasar', name: 'Muhtasar', day: 26, type: 'muhtasar' },
       { id: 'sgk', name: 'SGK', type: 'sgk', lastBusinessDay: true },
-    ]
+    ].filter(i => {
+      if (i.type === 'kdv2') return kdv2Aktif()
+      if (i.type === 'muhtasar') return muhtasarAktif()
+      return profilAktif(i.type, donemAy)
+    })
 
     const specialItems = []
     if (month === 1) {
@@ -210,7 +275,7 @@ export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDuruml
       if (!a.gecmi && b.gecmi) return -1
       return a.deadlineDate - b.deadlineDate
     })
-  }, [year, month, getTahakkukStatus])
+  }, [year, month, getTahakkukStatus, profil, kdv2FaturaAylar])
 
   // patch: sadece bu bilesenin degistirdigi alanlar.
   // DB'den en guncel kaydi okuyup uzerine uygulariz; aksi halde admin
@@ -466,7 +531,7 @@ export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDuruml
     try {
       const { data: client } = await supabase
         .from('clients')
-        .select('phone')
+        .select('phone, phonenumbers')
         .eq('id', clientId)
         .single()
 
@@ -475,6 +540,8 @@ export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDuruml
 
       const sonuc = await sendDocumentViaWhatsAppChannel({
         phone: client.phone,
+        // 2.8.440: ana numara + iletişim kartındaki TÜM WhatsApp numaraları
+        tumNumaralar: true,
         documentUrl,
         documentName,
         caption,

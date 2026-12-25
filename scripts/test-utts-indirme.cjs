@@ -40,7 +40,7 @@ function fixture(code, state = {}) {
   const context = vm.createContext({
     page, aktif: page, browser: { pages: async () => [page] },
     p: { mod: 'indir', yil: '2026', ay: '10', shortName: 'test' },
-    durum: state, sorguTipStr0: 'utts', etiket: 'test', indirmeKlasoru: 'downloads',
+    durum: state, sorguTipStr0: 'utts', etiket: 'test', indirmeKlasoru: 'downloads', lucaSonIndirilenDosyalar: [],
     Date: class extends Date { static now() { return now } },
     setTimeout: callback => { callback(); return 1 }, log() {}, path,
     lucaSayfaliFaturaMi: () => false, lucaListeBilgisi: async () => ({ adet: 0, satir: 0 }),
@@ -93,6 +93,8 @@ async function helperTests(code) {
   oldFile.files.delete('faturalar.xlsx.crdownload')
   assert.equal(await oldFile.step(), 'tamam', 'a replaced same-name, same-size Excel must be recognized')
   assert.ok([...oldFile.files.keys()].some(name => name.startsWith('utts_test_202610_')))
+  assert.equal(oldFile.context.lucaSonIndirilenDosyalar.length, 1)
+  assert.equal(oldFile.context.lucaSonIndirilenDosyalar[0].boyut, 100)
 
   const newFile = fixture(code, { uttsAsama: 'satir-secildi', uttsAsamaZaman: 990000 })
   await newFile.step()

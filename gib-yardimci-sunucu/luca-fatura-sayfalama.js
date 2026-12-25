@@ -2,7 +2,7 @@ const path = require("path");
 const AdmZip = require("adm-zip");
 const { DOMParser } = require("@xmldom/xmldom");
 
-function faturaSayfaEylemi({ menu, bas, bit, eylem = "oku", kimlikler = [], durumDogrula = false }) {
+function faturaSayfaEylemi({ menu, bas, bit, eylem = "oku", kimlikler = [], durumDogrula = false, onayOku = false }) {
   if (window.menu_tur !== menu) throw new Error("Luca fatura ekranının belge türü değişti.");
   const temizle = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
   const gorunur = (element) => element && element.getClientRects().length > 0;
@@ -43,7 +43,17 @@ function faturaSayfaEylemi({ menu, bas, bit, eylem = "oku", kimlikler = [], duru
   const messages = Array.from(document.querySelectorAll("div,span")).map((el) => temizle(el.innerText || el.textContent));
   const info = messages.map((text) => text.match(/^(\d+)\s+adet fatura bulundu\.\s*\(Sayfa\s*No:\s*(\d+)\)$/i)).filter(Boolean).pop();
   const identities = satirlar.map((row) => row.key);
-  if (info && Number(info[1]) === identities.length) {
+  const filtre = window.__mubisFaturaIndirmeKapsami;
+  const sayfaAlanlari = Array.from(document.querySelectorAll('#arama-window-div [name="sayfaNo"]'));
+  const filtreAlanlari = Object.fromEntries(["baslangic", "bitis", "muhasebelesmis", "belgeTuru", "vkn", "belgeNo", "unvan"].map((ad) => [ad, Array.from(document.querySelectorAll(`#arama-window-div [name="${ad}"]`))]));
+  const filtreDogrulandi = filtre?.tamam === true && filtre.menu === menu && filtre.bas === bas && filtre.bit === bit && filtre.adet === identities.length && Number.isInteger(filtre.sayfaNo) && filtre.sayfaNo > 0 && sayfaAlanlari.length === 1 && Number(sayfaAlanlari[0].value) === filtre.sayfaNo && Object.values(filtreAlanlari).every((alan) => alan.length === 1) && filtreAlanlari.baslangic[0].value === bas && filtreAlanlari.bitis[0].value === bit && filtreAlanlari.muhasebelesmis[0].value === "-1" && ["belgeTuru", "vkn", "belgeNo", "unvan"].every((ad) => !filtreAlanlari[ad][0].value);
+  const tabloSatirSayisi = document.querySelectorAll(".tab-1 .data-table tr").length;
+  if (filtreDogrulandi && tabloSatirSayisi === identities.length) {
+    pager.pageNumber = filtre.sayfaNo;
+    pager.hasPrevious = filtre.sayfaNo > 1;
+    pager.hasNext = tabloSatirSayisi >= 500;
+    pager.nextKnown = true;
+  } else if (info && Number(info[1]) === identities.length) {
     pager.pageNumber = Number(info[2]);
     if (pager.pageNumber === 1) pager.hasPrevious = false;
     if (Number(info[1]) < 500) { pager.hasNext = false; pager.nextKnown = true; }
@@ -94,8 +104,15 @@ function faturaSayfaEylemi({ menu, bas, bit, eylem = "oku", kimlikler = [], duru
     for (const row of satirlar) if (!!row.box.checked !== wanted.has(row.key)) throw new Error("Luca fatura seçimi doğrulanamadı.");
     return { secili: kimlikler.length };
   }
-  if (document.readyState !== "complete" || (typeof window.jQuery?.active === "number" && window.jQuery.active > 0)) return { pending: true };
-  if (durumDogrula && !window.__mubisListeYenileme?.degisti) return { pending: true };
+  if (document.readyState !== "complete") return { pending: true, pendingReason: "sayfa-yukleniyor" };
+  // DİKKAT: Luca "Alış" ekranında arka planda hiç bitmeyen bir AJAX isteği
+  // kalabiliyor (jQuery.active > 0 sonsuza kadar). Bu durumda listeyi sonsuza
+  // kadar "hazır değil" saymak, 307 faturalı alış sorgusunu 30 sn sonra
+  // başarısız kılıyordu. Etkin AJAX artık YUMUŞAK sinyal: liste kapsamı
+  // doğrulanmışsa (filtre tamam + satır sayısı eşleşiyor) liste okunur.
+  const etkinAjax = typeof window.jQuery?.active === "number" && window.jQuery.active > 0;
+  if (filtre && (!filtreDogrulandi || tabloSatirSayisi !== identities.length)) return { pending: true, pendingReason: "liste-kapsami-dogrulanmadi", etkinAjax };
+  if (durumDogrula && !window.__mubisListeYenileme?.degisti) return { pending: true, pendingReason: "yenileme-dogrulanmadi" };
   let dateIndex = -1, statusIndex = -1;
   for (const row of document.querySelectorAll("tr")) {
     const cells = Array.from(row.cells);
@@ -103,23 +120,23 @@ function faturaSayfaEylemi({ menu, bas, bit, eylem = "oku", kimlikler = [], duru
     const status = cells.findIndex((cell) => temizle(cell.innerText) === "Onay Durumu");
     if (date >= 0) dateIndex = date;
     if (status >= 0) statusIndex = status;
-    if (dateIndex >= 0 && (!durumDogrula || statusIndex >= 0)) break;
+    if (dateIndex >= 0 && (!(durumDogrula || onayOku) || statusIndex >= 0)) break;
   }
-  if (durumDogrula && statusIndex < 0) throw new Error("Luca Onay Durumu sütunu doğrulanamadı; indirme başlatılmadı.");
+  if ((durumDogrula || onayOku) && satirlar.length && statusIndex < 0) throw new Error("Luca Onay Durumu sütunu doğrulanamadı; indirme başlatılmadı.");
   const first = tarih(bas), last = tarih(bit);
   if (!first || !last || first > last) throw new Error("Fatura dönemi doğrulanamadı.");
   const records = [];
   for (const row of satirlar) {
     const date = dateIndex >= 0 ? tarih(row.cells[dateIndex]) : "";
     if (!date) throw new Error("Luca fatura satırının belge tarihi okunamadı; indirme başlatılmadı.");
-    if (date >= first && date <= last) records.push({ no: row.no, ettn: temizle(row.invoice.ettn || row.invoice.uuid), key: row.key, ...(durumDogrula ? { durum: temizle(row.cells[statusIndex]) } : {}) });
+    if (date >= first && date <= last) records.push({ no: row.no, ettn: temizle(row.invoice.ettn || row.invoice.uuid), key: row.key, ham: row.invoice, ...(durumDogrula || onayOku ? { durum: temizle(row.cells[statusIndex]) } : {}) });
   }
   const text = document.body?.innerText || "";
   const count = text.match(/(\d+)\s+adet fatura bulundu/i);
-  const empty = /her\s*hangi\s+bir\s+fatura\s+bulunamad[ıi]/i.test(text) || !!count && Number(count[1]) === 0;
-  if (!satirlar.length && !empty) return { pending: true };
+  const empty = /her\s*hangi\s+bir\s+fatura\s+bulunamad[ıi]/i.test(text) || !!count && Number(count[1]) === 0 || filtre?.tamam === true && filtre.menu === menu && filtre.bas === bas && filtre.bit === bit && filtre.adet === 0;
+  if (!satirlar.length && !empty) return { pending: true, pendingReason: "liste-bos-dogrulanmadi" };
   if (!satirlar.length && empty) Object.assign(pager, { hasPrevious: false, hasNext: false, nextKnown: true });
-  return { identities, records, pager, total: pager.pageNumber ? null : count ? Number(count[1]) : null };
+  return { identities, records, pager, total: pager.pageNumber ? null : count ? Number(count[1]) : null, etkinAjax };
 }
 
 function arsiviDogrula(bytes, records) {
@@ -170,14 +187,25 @@ function arsiviDogrula(bytes, records) {
       candidates.push({ stem: path.basename(leaf.name.replace(/\\/g, "/"), path.extname(leaf.name)).toUpperCase() });
     }
   }
-  const missing = records.filter((record) => !candidates.some((candidate) => {
+  const tani = { dosya: leaves.length, xml: leaves.filter((leaf) => /\.xml$/i.test(leaf.name)).length, aday: candidates.length, numaraUyusmazligi: 0, uuidUyusmazligi: 0, adayBulunamadi: 0 };
+  const missing = records.filter((record) => {
     const no = record.no.toUpperCase();
-    if (candidate.stem) return record.ettn && comparable(candidate.stem) === comparable(record.ettn) || candidate.stem === no && records.filter((other) => other.no.toUpperCase() === no).length === 1;
-    return candidate.no === no && (!(candidate.ettn && record.ettn) || comparable(candidate.ettn) === comparable(record.ettn));
-  }));
+    const matches = candidates.some((candidate) => {
+      if (candidate.stem) return record.ettn && comparable(candidate.stem) === comparable(record.ettn) || candidate.stem === no && records.filter((other) => other.no.toUpperCase() === no).length === 1;
+      return candidate.no === no && (!(candidate.ettn && record.ettn) || comparable(candidate.ettn) === comparable(record.ettn));
+    });
+    if (matches) return false;
+    if (candidates.some((candidate) => candidate.no === no)) tani.uuidUyusmazligi++;
+    else if (record.ettn && candidates.some((candidate) => comparable(candidate.ettn || candidate.stem) === comparable(record.ettn))) tani.numaraUyusmazligi++;
+    else tani.adayBulunamadi++;
+    return true;
+  });
   if (missing.length) {
     const error = new Error(`Luca ZIP içinde ${missing.length}/${records.length} fatura kimliği doğrulanamadı; indirme tamamlanmadı.`);
     error.code = "LUCA_ARCHIVE_INCOMPLETE";
+    error.tani = tani;
+    // 2.8.462: Eksik fatura numaralari (paketi yeniden indirmeden ayirmak icin).
+    error.missingNos = missing.map((record) => String(record.no || "").toUpperCase());
     throw error;
   }
   return true;
@@ -187,8 +215,9 @@ function kurtarilabilirArsivHatasi(error) {
   const message = String(error?.message || "");
   return error?.code === "LUCA_ARCHIVE_INCOMPLETE"
     || /Veri alınamadı veya veri boyutu çok küçük/i.test(message)
-    || /^Luca toplu ZIP hatasi:\s*Beklenmeyen hata\.?$/i.test(message.trim())
-    || /^Luca toplu indirme servisi:\s*Beklenmeyen hata\.?$/i.test(message.trim());
+    || /^Luca toplu ZIP hatasi:/i.test(message.trim())
+    || /^Luca toplu indirme servisi:/i.test(message.trim())
+    || /fatura indirilirken hata oluştu/i.test(message);
 }
 
 function iptalTakipEkrani(eylem) {
@@ -236,7 +265,8 @@ function iptalTakipSonucunuOku(metin, records, ilerleme, log) {
       log?.(`iptal/itiraz hata satiri [${index}/${total}] ${no}: ${status.slice(0, 300)}`);
       throw new Error("Luca iptal/itiraz sorgusunda hata bildirdi; indirme başlatılmadı.");
     }
-    if (/iptal|itiraz|\bred\b|redded/.test(normalized)) found.set(no, "iptal");
+    if (/^fatura\s+yok[.!]?$/.test(normalized)) found.set(no, "bulunamadi");
+    else if (/iptal|itiraz|\bred\b|redded/.test(normalized)) found.set(no, "iptal");
     else if (/^fatura\s+var\s*\/\s*geçerli[.!]?$/.test(normalized)) found.set(no, "gecerli");
     else {
       log?.(`iptal/itiraz taninmayan durum [${index}/${total}] ${no}: ${status.slice(0, 300)}`);
@@ -289,7 +319,7 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
   if (!refreshed) throw new Error("Luca fatura listesi yenilenemedi; indirme başlatılmadı.");
   const yeniler = new Map(refreshed.records.map((record) => [record.no.toUpperCase(), record]));
   if (yeniler.size !== records.length || refreshed.records.length !== records.length) throw new Error("Luca yenilemesinde fatura listesi değişti; indirme başlatılmadı.");
-  const allowed = [];
+  const allowed = [], sonuclar = [];
   let bilinmeyenSayisi = 0;
   for (const original of records) {
     const key = original.no.toUpperCase(), updated = yeniler.get(key);
@@ -297,13 +327,14 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
     const status = updated.durum.toLocaleLowerCase("tr");
     const cancelled = /iptal|itiraz|redded|\bred\b/i.test(status);
     if (result.get(key) === "iptal" && !cancelled) throw new Error("Luca iptal sonucu yenilenen listede doğrulanamadı; indirme başlatılmadı.");
-    if (cancelled) continue;
-    if (!/^onaylandı[.!]?$/i.test(status)) throw new Error("Luca fatura onay durumu doğrulanamadı; indirme başlatılmadı.");
-    if (result.get(key) === "bilinmiyor") bilinmeyenSayisi++;
-    allowed.push(updated);
+    if (!cancelled && !/^onaylandı[.!]?$/i.test(status)) throw new Error("Luca fatura onay durumu doğrulanamadı; indirme başlatılmadı.");
+    const sonuc = cancelled ? "iptal" : result.get(key) === "bulunamadi" ? "bulunamadi" : result.get(key) === "bilinmiyor" ? "bilinmiyor" : "gecerli";
+    sonuclar.push({ no: original.no, ettn: original.ettn, sonuc, lucaDurumu: updated.durum });
+    if (sonuc === "bilinmiyor" || sonuc === "bulunamadi") bilinmeyenSayisi++;
+    if (!cancelled) allowed.push(updated);
   }
   log(`İptal/itiraz sorgusu tamamlandı: ${records.length - allowed.length} geçersiz fatura indirmeden çıkarıldı` + (bilinmeyenSayisi ? `; ${bilinmeyenSayisi} fatura GİB doğrulaması yapılamadı, Luca onay durumuna göre işlendi` : ""));
-  return { records: allowed, page: refreshed, bilinmeyenSayisi };
+  return { records: allowed, page: refreshed, bilinmeyenSayisi, sonuclar };
 }
 
 async function guardedFrame(frame, expression, timeoutMs) {
@@ -336,13 +367,19 @@ function faturaIndirmeKapsami({ action, menu, bas, bit }) {
     const eslesme = ayar => {
       try {
         const veri = JSON.parse(ayar.data || '{}')
+        const sayfaNo = Number(veri.sayfaNo || 1)
         return /(?:^|\/)gib530\/fatura_list\.jq(?:[?]|$)/.test(ayar.url || '') && veri.tur === menu &&
-          veri.baslangic === bas && veri.bitis === bit && Number(veri.sayfaNo || 1) === 1 &&
+          veri.baslangic === bas && veri.bitis === bit && Number.isInteger(sayfaNo) && sayfaNo > 0 &&
           String(veri.muhasebelesmis) === '-1' && ['belgeTuru', 'vkn', 'belgeNo', 'unvan'].every(ad => !veri[ad])
       } catch { return false }
     }
     jq(document).off('.mubisFaturaIndirmeKapsami')
-      .on('ajaxSend.mubisFaturaIndirmeKapsami', (_olay, xhr, ayar) => { if (eslesme(ayar)) durum.istek = xhr })
+      .on('ajaxSend.mubisFaturaIndirmeKapsami', (_olay, xhr, ayar) => {
+        if (!eslesme(ayar)) return
+        durum.tamam = false
+        durum.istek = xhr
+        durum.istekSayfaNo = Number(JSON.parse(ayar.data || '{}').sayfaNo || 1)
+      })
       .on('ajaxComplete.mubisFaturaIndirmeKapsami', (_olay, xhr, ayar) => {
         if (window.__mubisFaturaIndirmeKapsami !== durum || durum.istek !== xhr || !eslesme(ayar)) return
         if (xhr.status < 200 || xhr.status >= 300 || !Array.isArray(xhr.responseJSON)) {
@@ -351,6 +388,7 @@ function faturaIndirmeKapsami({ action, menu, bas, bit }) {
         }
         durum.tamam = true
         durum.adet = xhr.responseJSON.length
+        durum.sayfaNo = durum.istekSayfaNo
       })
     for (const [ad, deger] of Object.entries({ baslangic: bas, bitis: bit, sayfaNo: '1', muhasebelesmis: '-1', belgeTuru: '', vkn: '', belgeNo: '', unvan: '' })) {
       alanlar[ad].value = deger
@@ -362,9 +400,9 @@ function faturaIndirmeKapsami({ action, menu, bas, bit }) {
   }
   const durum = window.__mubisFaturaIndirmeKapsami
   if (durum?.hata) throw Error(durum.hata)
-  if (alanlar.baslangic.value !== bas || alanlar.bitis.value !== bit || alanlar.muhasebelesmis.value !== '-1' ||
+  if (alanlar.baslangic.value !== bas || alanlar.bitis.value !== bit || alanlar.sayfaNo.value !== '1' || alanlar.muhasebelesmis.value !== '-1' ||
     ['belgeTuru', 'vkn', 'belgeNo', 'unvan'].some(ad => alanlar[ad].value)) throw Error('Luca indirme liste filtresi değişti; eski liste kullanılmadı.')
-  if (!durum?.tamam || durum.menu !== menu || durum.bas !== bas || durum.bit !== bit) return { hazir: false }
+  if (!durum?.tamam || durum.menu !== menu || durum.bas !== bas || durum.bit !== bit || durum.sayfaNo !== 1) return { hazir: false }
   const adet = Array.from(document.querySelectorAll('.sec')).filter(kutu => kutu.closest('tr')?.getAttribute('fatura')).length
   return { hazir: adet === durum.adet, adet: durum.adet }
 }
@@ -386,26 +424,34 @@ async function faturaListelemeKapsaminiAyarla(frame, { menu, bas, bit, log = () 
   throw Error('Luca indirme listesinin seçilen dönemle yüklendiği doğrulanamadı.')
 }
 
-async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerleme }) {
+async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerleme, sadeceIptal = false }) {
   await faturaListelemeKapsaminiAyarla(frame, { menu, bas, bit, log });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const read = async (previous) => {
     const deadline = Date.now() + 30000;
     let refreshed = false;
+    const beklemeler = {};
     while (Date.now() < deadline) {
       iptal();
-      const page = await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit });
-      if (!page.pending && (!previous || JSON.stringify(page.identities) !== previous)) {
+      const page = await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit, onayOku: !sadeceIptal });
+      const ayniSayfa = !page.pending && !!previous && JSON.stringify(page.identities) === previous;
+      const nedeni = page.pending ? page.pendingReason || "bilinmiyor" : ayniSayfa ? "sayfa-degismedi" : page.pager.hasPrevious && !page.pager.pageNumber ? "ilk-sayfa-belirsiz" : null;
+      if (nedeni) beklemeler[nedeni] = (beklemeler[nedeni] || 0) + 1;
+      if (!page.pending && !ayniSayfa) {
         if (page.pager.hasPrevious && !page.pager.pageNumber) {
           if (!refreshed) { refreshed = true; await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit, eylem: "refresh" }); }
-        } else return page;
+        } else {
+          if (page.etkinAjax) log("Luca ekranında takılı AJAX isteği var; liste doğrulandığı için okumaya devam ediliyor.");
+          return page;
+        }
       }
       await pause(350);
     }
+    log(`Luca sayfa doğrulama zaman aşımı; bekleme örnekleri: ${JSON.stringify(beklemeler)}`);
     throw new Error("Luca fatura sayfası veya sayfa geçişi 30 saniyede doğrulanamadı.");
   };
   let page = await read(), pageCount = 0, batchCount = 0, expected = 0, downloaded = 0, bilinmeyenSayisi = 0;
-  const backwards = new Set(), seenPages = new Set(), seenInvoices = new Set(), failed = [];
+  const backwards = new Set(), seenPages = new Set(), seenInvoices = new Set(), failed = [], sonuclar = [];
   const recover = async (batch) => {
     iptal();
     await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit, eylem: "sec", kimlikler: batch.map((record) => record.key) });
@@ -415,12 +461,40 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
       downloaded += batch.length;
     } catch (error) {
       if (!kurtarilabilirArsivHatasi(error)) throw error;
+      if (error?.code === "LUCA_ARCHIVE_INCOMPLETE" && error.tani) {
+        const tani = Object.fromEntries(["dosya", "xml", "aday", "numaraUyusmazligi", "uuidUyusmazligi", "adayBulunamadi"].map((key) => [key, Number.isSafeInteger(error.tani[key]) && error.tani[key] >= 0 ? error.tani[key] : null]));
+        log(`Luca arşiv tanısı: ${JSON.stringify(tani)}`);
+      }
       if (batch.length === 1) {
         failed.push({ record: batch[0], reason: error.message });
         return;
       }
+      // 2.8.462: Hangi faturalarin eksik oldugu biliniyorsa (ZIP icinde yoksa)
+      // o faturalari basarisiz say ve yalniz kalanlari indir; ayni hatali
+      // faturayi tekrar tekrar denemek yerine tek seferde ayir.
+      if (error?.code === "LUCA_ARCHIVE_INCOMPLETE" && Array.isArray(error.missingNos) && error.missingNos.length) {
+        const eksik = new Set(error.missingNos.map((no) => String(no || "").toUpperCase()));
+        const kalanlar = batch.filter((record) => !eksik.has(String(record.no || "").toUpperCase()));
+        const eksikler = batch.filter((record) => eksik.has(String(record.no || "").toUpperCase()));
+        if (eksikler.length && kalanlar.length) {
+          if (error.kaydedildi === true) {
+            // 2.8.463: ZIP'teki saglam faturalar zaten kaydedildi.
+            // Eksik/hatali olanlari tek tek yeniden denemek Luca UI'sini
+            // takabiliyor; bu yuzden indirilemedi olarak raporla, devam et.
+            downloaded += kalanlar.length;
+            for (const record of eksikler) failed.push({ record, reason: error.message });
+            log(`${kalanlar.length} fatura kaydedildi; ${eksikler.length} fatura Luca'dan indirilemedi (${eksikler.map((r) => r.no).join(", ")}).`);
+            return;
+          }
+          for (const record of eksikler) failed.push({ record, reason: error.message });
+          log(`${eksikler.length} fatura Luca'dan indirilemedi (${eksikler.map((r) => r.no).join(", ")}); kalan ${kalanlar.length} fatura indirilecek.`);
+          await recover(kalanlar);
+          return;
+        }
+      }
       const middle = Math.ceil(batch.length / 2);
-      log(`Arşiv içeriği doğrulanamadı; ${batch.length} fatura iki küçük pakette yeniden denenecek.`);
+      const neden = error?.code === "LUCA_ARCHIVE_INCOMPLETE" ? "arsiv-icerigi" : /Veri alınamadı veya veri boyutu çok küçük/i.test(String(error?.message || "")) ? "bos-veya-kucuk-yanit" : "luca-genel-hata";
+      log(`Arşiv içeriği doğrulanamadı (${neden}); ${batch.length} fatura iki küçük pakette yeniden denenecek.`);
       await recover(batch.slice(0, middle));
       await recover(batch.slice(middle));
     }
@@ -443,23 +517,33 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
       seenInvoices.add(identity);
     }
     if (page.records.length) {
-      const kontrol = await iptalItirazSorgula({ frame, menu, bas, bit, records: page.records, iptal, log, ilerleme });
-      bilinmeyenSayisi += kontrol.bilinmeyenSayisi || 0;
-      if (kontrol.page.identities.length !== page.identities.length || page.pager.pageNumber && kontrol.page.pager.pageNumber !== page.pager.pageNumber) throw new Error("Luca yenilemesinde fatura sayfası değişti; indirme başlatılmadı.");
-      page = kontrol.page;
-      for (let offset = 0; offset < kontrol.records.length; offset += 500) {
-        await recover(kontrol.records.slice(offset, offset + 500));
+      if (sadeceIptal) {
+        const kontrol = await iptalItirazSorgula({ frame, menu, bas, bit, records: page.records, iptal, log, ilerleme });
+        bilinmeyenSayisi += kontrol.bilinmeyenSayisi || 0;
+        if (kontrol.page.identities.length !== page.identities.length || page.pager.pageNumber && kontrol.page.pager.pageNumber !== page.pager.pageNumber) throw new Error("Luca yenilemesinde fatura sayfası değişti; sorgu doğrulanamadı.");
+        sonuclar.push(...kontrol.sonuclar);
+        page = kontrol.page;
+      } else {
+        const indirilecek = page.records.filter((record) => {
+          const status = String(record.durum || "").toLocaleLowerCase("tr");
+          if (/iptal|itiraz|redded|\bred\b/i.test(status)) return false;
+          if (!/^onaylandı[.!]?$/i.test(status)) throw new Error("Luca fatura onay durumu doğrulanamadı; indirme başlatılmadı.");
+          return true;
+        });
+        // 2.8.462: paket boyutu 500 -> 25. Luca gorunur toplu indirmede her
+        // faturayi TEK TEK hazirlar (~2-3 sn basarili, hatali faturada ~100 sn);
+        // kucuk paketler ilerlemeyi ve hata izolasyonunu saglar.
+        for (let offset = 0; offset < indirilecek.length; offset += 25) {
+          await recover(indirilecek.slice(offset, offset + 25));
+        }
       }
     }
     if (!page.pager.hasNext) {
       if (!page.pager.nextKnown && page.identities.length >= 500 || seenInvoices.size < expected) throw new Error("Luca son sayfa veya toplam fatura sayısı doğrulanamadı.");
-      if (failed.length) {
-        const error = new Error(`${downloaded} fatura indirildi; ${failed.length} fatura doğrulanamadı: ${failed.map(({ record }) => record.no).join(", ")}.`);
-        error.code = "LUCA_INVOICES_INCOMPLETE";
-        error.failedInvoices = failed;
-        throw error;
-      }
-      return { pages: pageCount, listed: seenInvoices.size, downloaded, bilinmeyenSayisi };
+      // 2.8.462: Luca'nin sunucu tarafinda indiremedigi (hatali/bayat) bir fatura
+      // tum indirmeyi iptal etmesin. Basarili inen faturalar dogrulandi ve
+      // kaydedilir; indirilemeyenler failedInvoices olarak raporlanir.
+      return { pages: pageCount, listed: seenInvoices.size, downloaded, bilinmeyenSayisi, ...(failed.length ? { failedInvoices: failed } : {}), ...(sadeceIptal ? { sonuclar } : {}) };
     }
     const sonParmakIzi = JSON.stringify(page.identities);
     await frame.evaluate(faturaSayfaEylemi, { menu, bas, bit, eylem: "next" });
@@ -472,10 +556,65 @@ function modernZipYakala() {
   const jq = window.$j || window.jQuery;
   if (typeof original !== "function" || typeof jq?.ajax !== "function") return false;
   const state = window.__mubisZipKap || (window.__mubisZipKap = { faz: "bekliyor", base64: "", boyut: 0, hata: "" });
-  const restore = () => { if (window.topluFaturaZipIndir === wrapper) window.topluFaturaZipIndir = original; };
+  // 2.8.462: Luca'nin topluFaturaIndir() fonksiyonu fatura listesini TEK TEK
+  // sunucuya hazirlatir (gib530/toplu_fatura_indir.jq), ancak hepsi bitince
+  // topluFaturaZipIndir() cagirir. 64 fatura ~2 dk surdugu icin sabit ZIP
+  // bekleme suresi dolup indirme "zaman asimi" ile iptal ediliyordu. Artik
+  // hazirlik ilerlemesi state.hazirlik {toplam, tamam} olarak sayilir; web
+  // tarafi ilerleme oldukca bekler.
+  state.hazirlik = { toplam: 0, tamam: 0 };
+  const hazirlikIslemi = (ayar) => {
+    try {
+      if (!/gib530\/toplu_fatura_indir\.jq/i.test(String(ayar?.url || ""))) return false;
+      let data = ayar?.data;
+      if (typeof data === "string") data = JSON.parse(data);
+      return ((data?.params || data)?.islem) !== "toplu_zip_indir";
+    } catch { return false; }
+  };
+  const hazirlikSend = (_e, _xhr, ayar) => {
+    if (!hazirlikIslemi(ayar)) return;
+    if (state.faz === "bekliyor") state.faz = "hazirlik";
+    state.hazirlik.toplam = Math.max(state.hazirlik.toplam, state.hazirlik.tamam + 1);
+  };
+  const hazirlikDone = (_e, _xhr, ayar) => {
+    if (!hazirlikIslemi(ayar)) return;
+    state.hazirlik.tamam++;
+    if (state.faz === "bekliyor" || state.faz === "hazirlik") state.faz = "hazirlik";
+  };
+  try { jq(document).off(".mubisHazirlik").on("ajaxSend.mubisHazirlik", hazirlikSend).on("ajaxComplete.mubisHazirlik", hazirlikDone); } catch { /* yoksay */ }
+  // 2.8.462: Tekil hazirlik istekleri Luca sunucusunda hatali/bayat bir faturada
+  // ~100 sn sonra hata donuyor; bazen istek yanitsiz kalabiliyor. Her hazirlik
+  // istegine zaman asimi eklenir; hata/zaman asiminda Luca'nin kendi dongusu
+  // devam etsin diye success({error}) cagrilir (topluFaturaIndir hata dalini
+  // success icinde isler ve sonraki faturaya gecer).
+  const asilAjax = jq.ajax;
+  const ajaxZamanAsimli = function(options, ...rest) {
+    try {
+      if (hazirlikIslemi(options)) {
+        const opts = { ...options };
+        // 2.8.463: Saglikli fatura ~7 sn'de hazirlanir; Luca sunucusu hatali/
+        // bayat faturada ~100 sn sonra hata donuyor. 25 sn'de vazgecilir
+        // (150 sn * 6 hatali fatura = 15 dk bos bekleme demekti).
+        if (!opts.timeout) opts.timeout = 25000;
+        const asilBasari = opts.success;
+        opts.error = function(xhr, text, error) {
+          try { asilBasari?.call(this, { error: String(error || text || "indirme hatasi") }); } catch { /* yoksay */ }
+        };
+        return asilAjax.call(this, opts, ...rest);
+      }
+    } catch { /* yoksay */ }
+    return asilAjax.call(this, options, ...rest);
+  };
+  jq.ajax = ajaxZamanAsimli;
+  const restore = () => {
+    if (window.topluFaturaZipIndir === wrapper) window.topluFaturaZipIndir = original;
+    try { if (jq.ajax === ajaxZamanAsimli) jq.ajax = asilAjax; } catch { /* yoksay */ }
+    try { jq(document).off(".mubisHazirlik"); } catch { /* yoksay */ }
+  };
   const fail = (error) => { state.faz = "hata"; state.hata = String(error?.message || error || "Luca ZIP yanıtı okunamadı."); restore(); };
   const wrapper = function(...args) {
-    if (state.faz !== "bekliyor") return;
+    // Hazirlik surerken (faz === "hazirlik") topluFaturaZipIndir cagrisi da yakalanmali.
+    if (state.faz === "istek" || state.faz === "hazir" || state.faz === "hata") return;
     const ajax = jq.ajax;
     let intercepted = false;
     jq.ajax = function(options, ...rest) {
@@ -488,7 +627,10 @@ function modernZipYakala() {
       return ajax.call(this, { ...options, success(response) {
         try {
           const zip = response?.data?.zip;
-          if (typeof zip !== "string" || !zip.length) throw new Error(response?.error || "Luca ZIP verisi boş.");
+          if (typeof zip !== "string" || !zip.length) {
+            if (!response?.error && response && Object.prototype.hasOwnProperty.call(response, "session")) throw new Error("Luca oturum bilgisi içeren beklenmeyen yanıt verdi; indirme durduruldu. Oturumu yeniden doğrulayın.");
+            throw new Error(response?.error || "Luca ZIP verisi boş.");
+          }
           const binary = window.atob(zip);
           if (binary.length < 4 || binary.charCodeAt(0) !== 0x50 || binary.charCodeAt(1) !== 0x4b) throw new Error("Luca yanıtı geçerli ZIP içermiyor.");
           state.base64 = zip;

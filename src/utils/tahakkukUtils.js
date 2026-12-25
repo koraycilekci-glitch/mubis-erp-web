@@ -68,19 +68,34 @@ export const getVisiblePortalDocuments = (documents = [], taxType = '') => {
 //   SGK'da tahakkuklar ayrica `${baseKey}_documents` icinde category:'sigorta_tahakkuk' olarak tutulur.
 //   Eski tek dosya kayitlari `_tahakkuk_url` / `_beyan_url` uzerinden okunmaya devam eder.
 
+// Ayni Drive dosyasinin `&v=...` / `?v=...` varyantlari birbirinden farkli
+// URL sayilip tahakkuk tutarinin IKI KEZ toplanmasina yol aciyordu
+// (Ismeal Buyukunsal Kasim muhtasari: 4.239,70 + 50.876,40 = 55.116,10 TL
+// yazilmisti; gercek tahakkuk 4.239,70 TL). Kanonik anahtar Drive id'sidir.
+function tahakkukUrlAnahtar(u) {
+  const s = String(u || '').trim()
+  if (!s) return ''
+  const dm = s.match(/\/api\/drive-dosya\?[^#]*?[?&]?id=([^&]+)/i) || s.match(/[?&]id=([^&]+)/i)
+  if (/\/api\/drive-dosya/i.test(s) && dm) return 'drive:' + decodeURIComponent(dm[1])
+  return s.split('?')[0]
+}
+
 export function getTahakkukList(beyanDurumlari, baseKey) {
   const list = []
   const seen = new Set()
   let deduped = 0
 
   // 1. Yeni coklu tahakkuk array'i
+  // 2.8.472: Eski kayitlarda `_tahakkuklar` ic ice dizi olabiliyordu
+  // (`[[{...},{...}]]`); duzlestirilmezse ogeler okunmaz ve tutarlar kaybolur.
   const arr = beyanDurumlari?.[`${baseKey}_tahakkuklar`]
   if (Array.isArray(arr)) {
-    arr.forEach(t => {
-      if (t?.url && !seen.has(t.url)) {
-        seen.add(t.url)
+    arr.flat(Infinity).filter(t => t && typeof t === 'object' && !Array.isArray(t)).forEach(t => {
+      const anahtar = tahakkukUrlAnahtar(t?.url)
+      if (anahtar && !seen.has(anahtar)) {
+        seen.add(anahtar)
         list.push(t)
-      } else if (t?.url) {
+      } else if (anahtar) {
         deduped++
       }
     })
@@ -102,7 +117,8 @@ export function getTahakkukList(beyanDurumlari, baseKey) {
       } catch { return '' }
     }
     docs.forEach(d => {
-      if (d?.category === 'sigorta_tahakkuk' && d?.url && !seen.has(d.url)) {
+      const anahtar = tahakkukUrlAnahtar(d?.url)
+      if (d?.category === 'sigorta_tahakkuk' && anahtar && !seen.has(anahtar)) {
         const donem = tahakkukDonemi(dosyaAdi(d.url))
         if (donem) {
           if (keyAy && donem.ay && donem.ay !== keyAy) return
@@ -110,7 +126,7 @@ export function getTahakkukList(beyanDurumlari, baseKey) {
         } else {
           return // donemsiz ad → gösterme (yanlis aya karismasin)
         }
-        seen.add(d.url)
+        seen.add(anahtar)
         list.push({
           url: d.url,
           name: d.name || 'tahakkuk.pdf',
@@ -118,7 +134,7 @@ export function getTahakkukList(beyanDurumlari, baseKey) {
           tutar: Number(d.tutar) || 0,
           analiz_durumu: d.analiz_durumu || ''
         })
-      } else if (d?.category === 'sigorta_tahakkuk' && d?.url) {
+      } else if (d?.category === 'sigorta_tahakkuk' && anahtar) {
         deduped++
       }
     })
@@ -126,8 +142,9 @@ export function getTahakkukList(beyanDurumlari, baseKey) {
 
   // 3. Eski tek url kaydi
   const single = beyanDurumlari?.[`${baseKey}_tahakkuk_url`]
-  if (single && !seen.has(single)) {
-    seen.add(single)
+  const singleAnahtar = tahakkukUrlAnahtar(single)
+  if (singleAnahtar && !seen.has(singleAnahtar)) {
+    seen.add(singleAnahtar)
     list.push({
       url: single,
       name: 'tahakkuk.pdf',
@@ -137,7 +154,7 @@ export function getTahakkukList(beyanDurumlari, baseKey) {
       son_odeme: beyanDurumlari[`${baseKey}_son_odeme`] || '',
       vergi_turu: beyanDurumlari[`${baseKey}_vergi_turu`] || ''
     })
-  } else if (single) {
+  } else if (singleAnahtar) {
     deduped++
   }
 
@@ -282,8 +299,12 @@ export async function oluTahakkukTemizle(dbMap) {
 
     // 3) Tutar/durum yeniden hesapla (kaynaklarin hepsi temizlendikten sonra)
     const birlesen = getTahakkukList(map, baseKey)
-    const yeniTutar = sumTahakkukTutar(birlesen)
     const eskiTutar = Number(map[`${baseKey}_tutar`]) || 0
+    // 2.8.472: Belge bazli `tutar` alanlari yoksa (eski kayitlar) toplam 0
+    // cikip mevcut `_tutar` sifirlaniyordu; listede gecerli belge varken
+    // mevcut toplam korunur.
+    let yeniTutar = sumTahakkukTutar(birlesen)
+    if (yeniTutar === 0 && birlesen.length > 0) yeniTutar = eskiTutar
     if (yeniTutar !== eskiTutar) {
       map[`${baseKey}_tutar`] = yeniTutar
       degisti = true

@@ -429,6 +429,14 @@ export default function MuhasebeKayit() {
           <h1 className="text-xl font-bold text-white">Fatura Muhasebeleştime</h1>
           <p className="text-xs text-gray-400">Hesap kodu ata, onayla, Luca Excel fiş dosyası üret</p>
         </div>
+        <button
+          onClick={() => navigate('/admin/cari-bilgi-sorgulama')}
+          className="ml-auto px-3 py-2 rounded-xl bg-yellow-500/15 border border-yellow-500/30 text-yellow-300 text-xs font-medium hover:bg-yellow-500/25 flex items-center gap-1.5"
+          title="VKN / TCKN ile cari ünvan, adres ve vergi dairesi bilgisini sorgula"
+        >
+          <Search className="w-4 h-4" />
+          Cari Bilgi Sorgula
+        </button>
       </div>
 
       {/* 1. ŞİRKET + dönem + yön seçimi */}

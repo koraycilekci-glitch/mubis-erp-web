@@ -11,7 +11,7 @@ import { listAppSettings } from './settingsService'
 // satir siniri donem toplamlarini eksik gostermesin).
 
 const TOLERANS = 1.0 // 1 TL'ye kadarki yuvarlama farki sorun sayilmaz
-const SAYFA_BOYU = 1000
+const SAYFA_BOYU = 500
 const BILINEN_ORANLAR = [0, 1, 5, 8, 10, 18, 20]
 const VARSAYILAN_ORANLAR = [1, 8, 10, 18, 20]
 
@@ -44,8 +44,9 @@ function trTarih(t) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(t).slice(0, 10)
 }
 
-// Supabase tek istekte en fazla 1000 satir dondurur. Donem toplamlari ve
-// listeler eksik kalmasin diye range() ile sayfa sayfa okunur.
+// Supabase/PostgREST tek istekte en fazla 999 satir dondurur (1000 istense
+// de). Donem toplamlari ve listeler eksik kalmasin diye range() ile 500'luk
+// sayfa sayfa okunur; sayfa boyu 999'un altinda tutulur.
 async function sayfaliGetir(kur) {
   const hepsi = []
   for (let bas = 0; ; bas += SAYFA_BOYU) {

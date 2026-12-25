@@ -1,1 +1,6 @@
 /downloads/mubis-gib-yardimci.zip https://gxuqrxmpgoeyykoolmwv.supabase.co/storage/v1/object/public/indirilenler/mubis-gib-yardimci.zip?v=2.7.386 302
+
+# Tek seferlik test sayfaları — yayından kaldırıldı (Cloudflare eski
+# deployment dosyalarını silmediği için ana sayfaya yönlendirilir).
+/makbuz-pdf-test.html / 302
+/makbuz-gorsel-test.html / 302

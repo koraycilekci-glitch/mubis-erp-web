@@ -93,7 +93,14 @@ function parseTurkishAmount(str) {
 }
 
 function detectTaxType(text) {
-  if (text.includes("KATMA DEĞER VERGİSİ") || text.includes("KDV")) return "KDV"
+  const t = String(text || '')
+  // 2.8.479: KDV2 (tevkifat / vergi sorumluları) KDV'den ayrı raporlanır.
+  // Tahakkuk fişi: "ANA VERGİ KODU 4017", "KDV TEVKİFATI", "4017 - KDV2".
+  // Beyanname: "... (Vergi Sorumluları İçin)", "Tevkif Edilen KDV", "KDV Matrahı".
+  if (/KDV|KATMA DEĞER/.test(t)) {
+    if (/KDV\s*TEVK[İI]FATI|4017\s*[-–]\s*KDV\s*2|ANA VERG[İI] KODU\s*4017|\bKDV\s*2\b|\bKDV2\b|VERG[İI] SORUMLULARI [İI]Ç[İI]N|TEVK[İI]F ED[İI]LEN KDV|KDV MATRAH[Iİ]/.test(t)) return "KDV2"
+    return "KDV"
+  }
   if (text.includes("MUHTASAR")) return "MUHTASAR"
   if (text.includes("SGK") || text.includes("SOSYAL GÜVENLİK")) return "SGK"
   if (text.includes("KURUMLAR VERGİSİ")) return "KURUMLAR"

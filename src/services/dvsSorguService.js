@@ -463,7 +463,6 @@ export async function faturaKdvToplamlari({ clientId, yil, ay }) {
       if (!data || data.length === 0) break
       sonuc.push(...data)
       from += data.length
-      if (data.length < 1000) break
     }
     return sonuc
   }

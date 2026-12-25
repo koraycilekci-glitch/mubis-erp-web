@@ -54,6 +54,10 @@ function ornekCerceve({ yanit = [1, 2], liste = [1, 2] } = {}) {
   assert.equal(frame.alanlar.bitis.value, '30/11/2026')
   assert.equal(frame.alanlar.muhasebelesmis.value, '-1')
 
+  const bos = await faturaListelemeKapsaminiAyarla(ornekCerceve({ yanit: [], liste: [] }), { menu: 'gib_efatura_alis', bas: '01/11/2026', bit: '30/11/2026' })
+  assert.equal(bos.hazir, true)
+  assert.equal(bos.adet, 0)
+
   const eksik = ornekCerceve({ liste: [1] })
   await assert.rejects(
     faturaListelemeKapsaminiAyarla(eksik, { menu: 'gib_efatura_alis', bas: '01/11/2026', bit: '30/11/2026', zamanAsimi: 30 }),
@@ -65,8 +69,8 @@ function ornekCerceve({ yanit = [1, 2], liste = [1, 2] } = {}) {
   let filtreSayisi = 0
   const indirilen = []
   const sayfalar = {
-    1: { identities: ['a'], records: [{ no: 'A-1', ettn: '', key: 'a' }], pager: { nextKnown: true, hasNext: true, hasPrevious: false, pageNumber: 1 }, total: 2 },
-    2: { identities: ['b'], records: [{ no: 'A-2', ettn: '', key: 'b' }], pager: { nextKnown: true, hasNext: false, hasPrevious: true, pageNumber: 2 }, total: 2 }
+    1: { identities: ['a'], records: [{ no: 'A-1', ettn: '', key: 'a', durum: 'Onaylandı' }], pager: { nextKnown: true, hasNext: true, hasPrevious: false, pageNumber: 1 }, total: 2 },
+    2: { identities: ['b'], records: [{ no: 'A-2', ettn: '', key: 'b', durum: 'Onaylandı' }], pager: { nextKnown: true, hasNext: false, hasPrevious: true, pageNumber: 2 }, total: 2 }
   }
   const olustur = new Function(
     'faturaListelemeKapsaminiAyarla', 'faturaSayfaEylemi', 'iptalItirazSorgula',

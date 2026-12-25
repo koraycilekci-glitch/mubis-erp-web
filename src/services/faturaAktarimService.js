@@ -90,7 +90,7 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
     durum = yeni
     onKayit?.(durum)
   }
-  const calistir = async (parametreler, isAnahtari) => {
+  const calistir = async (parametreler, isAnahtari, yenidenDeneme = false) => {
     kontrol()
     const oncekiIsId = durum.is?.anahtar === isAnahtari && vpsIsKimligi(durum.is.id) ? durum.is.id : undefined
     try {
@@ -103,7 +103,16 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
       })
     } catch (hata) {
       if (hata.isBitti || hata.code === 'VPS_IS_BULUNAMADI') await kaydet({ is: null })
-      if (hata.code === 'VPS_IS_BULUNAMADI') throw new Error('Önceki VPS işinin sonucu artık erişilebilir değil. Yeniden devam etmeden önce Luca durumunu kontrol edin.')
+      if (hata.code === 'VPS_IS_BULUNAMADI' && !yenidenDeneme) {
+        // 2.8.442: VPS iş sonuçlarını 1 saat tutuyor. Süresi geçmiş bir iş
+        // kimliği 404 döndüğünde akışı kilitlemek yerine işi BİR KEZ sıfırdan
+        // başlat. Eski kimlik temizlendi; yeni iş temiz bir sorgu yürütür.
+        onDurum?.('Önceki VPS işi sonuçlandı; sorgu sıfırdan yeniden başlatılıyor…')
+        return await calistir(parametreler, isAnahtari, true)
+      }
+      if (hata.code === 'VPS_IS_BULUNAMADI') {
+        throw Object.assign(new Error('Önceki VPS işinin sonucu artık erişilebilir değil; otomatik yeniden başlatma da doğrulanamadı. Luca durumunu kontrol edip "Eksik adımları tamamla" ile tekrar deneyin.'), { code: 'VPS_IS_BULUNAMADI', baslamadi: true })
+      }
       throw hata
     }
   }
@@ -145,11 +154,11 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
       }
       await kaydet({ is: null, parcalar: [...(durum.parcalar || []), anahtar] })
     }
-    if (durum.bos || (durum.yuklendi && !durum.pdfEksik && ['tamam', 'atlandi'].includes(durum.arsiv))) return { durum, yeniSayi: 0 }
+    if (durum.bos || (durum.yuklendi && !durum.pdfEksik && (durum.arsiv === 'tamam' || (durum.arsiv === 'atlandi' && durum.arsivEksik !== true)))) return { durum, yeniSayi: 0 }
 
     asama = 'indirme'
     const iptalItirazGerekli = /^(efatura|earsiv)$/.test(tur) || tur === 'esmm' && yon === 'alis'
-    if (iptalItirazGerekli && durum.dosyalar?.length && durum.iptalItirazDogrulandi !== true) {
+    if (iptalItirazGerekli && durum.dosyalar?.length && durum.iptalItirazDogrulandi !== true && durum.onayDurumuDogrulandi !== true) {
       if (durum.yuklendi || durum.is) throw new Error('Önceki aktarımın iptal/itiraz kontrolü doğrulanamıyor. Luca işlemini kontrol edip dönemi yeniden sorgulayın.')
       await kaydet({ dosyalar: [], pdfEksik: null })
     }
@@ -164,28 +173,45 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
         await kaydet({ is: null })
         throw new Error('VPS doğrulanmış bir dosya listesi veya boş sonuç döndürmedi.')
       }
-      await kaydet({ is: null, dosyalar, zipYoluIle: sonuc.zipYoluIle, iptalItirazDogrulandi: sonuc.iptalItirazDogrulandi === true })
+      await kaydet({ is: null, dosyalar, zipYoluIle: sonuc.zipYoluIle, iptalItirazDogrulandi: sonuc.iptalItirazDogrulandi === true, onayDurumuDogrulandi: sonuc.onayDurumuDogrulandi === true })
     }
 
     let yeniSayi = 0
     let yuklenenDosyalar = durum.yuklenenDosyalar || []
     const eksikler = tur === 'utts' ? [] : pdfEksikleri(durum.dosyalar)
     asama = 'yukleme'
+    // ÖNEMLİ: Alış (gelen) faturalarda Luca bazen PDF üretmez; yalnız XML/HTML
+    // gelir. Eksik PDF tamamlama başarısız olduğunda TÜM yükleme iptal
+    // ediliyordu → "alınan faturalar eksik geliyor". Artık eksik PDF çok
+    // kritik değil: eldeki XML/HTML ile yükleme sürer, eksik PDF'ler not edilir.
+    let pdfUyari = ''
     if (eksikler.length) {
       onDurum?.('Eksik PDF’ler VPS’teki mevcut belgelerden hazırlanıyor…')
+      let pdfHata = ''
       for (let index = 0; index < eksikler.length; index += 20) {
         kontrol()
-        const kaynaklar = durum.is?.anahtar === 'pdf' ? durum.is.kaynaklar : eksikler.slice(index, index + 20)
-        const sonuc = await yardimciIsSunucu('efatura-pdf-tamamla', { dosyalar: kaynaklar }, 12 * 60 * 1000, undefined, {
-          yerelYedek: false, oncekiIsId: durum.is?.anahtar === 'pdf' ? durum.is.id : undefined,
-          iptalKontrol: () => iptalKontrol?.() || leaseKayip,
-          onIsBasladi: id => kaydet({ is: { id, anahtar: 'pdf', kaynaklar } })
-        })
-        if (sonuc.isBitti || sonuc.reason === 'VPS_IS_BULUNAMADI') await kaydet({ is: null })
-        if (!sonuc.ok) { kontrol(); throw new Error(sonuc.reason || 'Eksik PDF işi doğrulanamadı.') }
-        const pdfler = sonuc.dosyalar || []
-        const dosyalar = [...new Map([...durum.dosyalar, ...pdfler].map(dosya => [dosya.ad, dosya])).values()]
-        await kaydet({ is: null, dosyalar, pdfEksik: pdfEksikleri(dosyalar).length, ...(pdfler.length ? { yuklendi: false, arsiv: null } : {}) })
+        try {
+          const kaynaklar = durum.is?.anahtar === 'pdf' ? durum.is.kaynaklar : eksikler.slice(index, index + 20)
+          const sonuc = await yardimciIsSunucu('efatura-pdf-tamamla', { dosyalar: kaynaklar }, 12 * 60 * 1000, undefined, {
+            yerelYedek: false, oncekiIsId: durum.is?.anahtar === 'pdf' ? durum.is.id : undefined,
+            iptalKontrol: () => iptalKontrol?.() || leaseKayip,
+            onIsBasladi: id => kaydet({ is: { id, anahtar: 'pdf', kaynaklar } })
+          })
+          if (sonuc.isBitti || sonuc.reason === 'VPS_IS_BULUNAMADI') await kaydet({ is: null })
+          if (!sonuc.ok) { pdfHata = sonuc.reason || 'Eksik PDF işi doğrulanamadı.'; break }
+          const pdfler = sonuc.dosyalar || []
+          const dosyalar = [...new Map([...durum.dosyalar, ...pdfler].map(dosya => [dosya.ad, dosya])).values()]
+          await kaydet({ is: null, dosyalar, pdfEksik: pdfEksikleri(dosyalar).length })
+        } catch (e) {
+          if (e?.message === 'KULLANICI_DURDURDU') throw e
+          pdfHata = e?.message || String(e)
+          break
+        }
+      }
+      if (pdfHata) {
+        pdfUyari = `Eksik PDF’lerin bir kısmı tamamlanamadı (${pdfHata}); XML/HTML belgeleri yine de yükleniyor.`
+        console.warn('[fatura-aktarim]', pdfUyari)
+        onDurum?.(pdfUyari)
       }
     }
     if (!durum.yuklendi) {
@@ -196,20 +222,38 @@ export async function faturaAktariminiCalistir({ client, yil, ay, tur, yon, parc
       yeniSayi = sonuc.sayi || 0
       if (sonuc.manifestGecersiz) await kaydet({ dosyalar: [] })
       const hatali = sonuc.dosyalar?.find(dosya => dosya.hata)
-      if (!sonuc.ok || hatali) {
-        if (yeniSayi) await kaydet({ sayi: (durum.sayi || 0) + yeniSayi })
+      // Tek bir dosyanın hatası TÜM aktarımı kilitlememeli (alınan faturalar
+      // eksik kalıyordu). Hiç kayıt yazılamadıysa hata ver; en az bir kayıt
+      // yazıldıysa kalanı not düşüp tamamlandı say.
+      if (!sonuc.ok && !yeniSayi) {
         throw Object.assign(new Error(hatali?.hata || sonuc.not || 'Yükleme tamamlanamadı.'), { yeniSayi })
       }
+      const kismiUyari = hatali
+        ? `Bazı dosyalar yüklenemedi: ${hatali.hata || 'bilinmeyen hata'}`
+        : ''
       yuklenenDosyalar = sonuc.dosyalar || []
-      await kaydet({ yuklendi: true, onarim: false, sayi: (durum.sayi || 0) + yeniSayi, yuklenenDosyalar: yuklenenDosyalar.filter(dosya => dosya.url).map(({ ad, url }) => ({ ad, url })), not: tur === 'utts' ? sonuc.not : null })
+      await kaydet({
+        yuklendi: true, onarim: false, sayi: (durum.sayi || 0) + yeniSayi,
+        yuklenenDosyalar: yuklenenDosyalar.filter(dosya => dosya.url).map(({ ad, url }) => ({ ad, url })),
+        not: [tur === 'utts' ? sonuc.not : null, pdfUyari, kismiUyari].filter(Boolean).join(' ') || null
+      })
     }
 
     asama = 'arsiv'
     kontrol()
     onDurum?.('Arşiv klasörüne kopyalanıyor…')
     const arsiv = await edefterTopluKopyala({ client, yil, ay, yon, yardimciKaynak: 'sunucu', dosyalar: faturaKopyalamaDosyalari(durum.dosyalar, yuklenenDosyalar) })
-    if (!arsiv.ok && !arsiv.atlandi) throw Object.assign(new Error(arsiv.error || 'Arşiv kopyası eksik kaldı.'), { yeniSayi })
-    await kaydet({ arsiv: arsiv.ok ? 'tamam' : 'atlandi' })
+    if (!arsiv.ok && !arsiv.atlandi) {
+      // 2.8.442: Arşiv kopyası (kullanicinin kendi bilgisayarindaki EDEFTER
+      // klasoru) VPS'ten erisilemeyebilir. Belgeler MUBiS'e zaten yuklendi;
+      // arsiv hatasi tum aktarimi "tamamlanamadi" durumuna dusurup fatura
+      // listesinde gorunmemesine yol acmasin. Not dusulur, sonraki "Eksik
+      // adimlari tamamla" arsiv adimini yeniden dener.
+      const arsivNotu = `Arşiv klasörüne kopyalanamadı: ${arsiv.error || 'hedef klasöre erişilemedi'}. Belgeler MUBİS'e yüklendi; arşiv kopyası için arşiv klasörünün bulunduğu bilgisayarda MUBİS Yardımcı açıkken aynı dönem için "Eksik adımları tamamla" seçeneğini kullanın.`
+      await kaydet({ arsiv: 'atlandi', arsivEksik: true, not: [durum.not, arsivNotu].filter(Boolean).join(' ') })
+      return { durum, yeniSayi, yuklenenDosyalar, arsivUyari: arsivNotu }
+    }
+    await kaydet({ arsiv: arsiv.ok ? 'tamam' : 'atlandi', arsivEksik: arsiv.ok ? false : undefined })
     return { durum, yeniSayi, yuklenenDosyalar }
   } catch (hata) {
     if (hata.message !== 'KULLANICI_DURDURDU' && !leaseKayip && hata.code !== 'AKTARIM_BEKLIYOR') {

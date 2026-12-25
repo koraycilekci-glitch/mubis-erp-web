@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx'
 import { bulkAddClients, addClient, updateClient } from '../services/clientService'
 import { lucaFirmalariGetir } from '../services/lucaFirmaService'
 import { naceSadeceKod, naceAciklama } from '../utils/naceCodes'
+import { devirGidenTarihi } from '../utils/beyanKapanis'
 import { gibLucaSorguDurdur } from '../utils/gibOdemeHelper'
 import {
   Plus, Search, Filter, MapPin,
@@ -407,8 +408,9 @@ export default function MusteriListesi() {
       if (filterType === 'company') matchType = client.type === 'company'
       else if (filterType === 'individual') matchType = client.type === 'individual'
 
-      // Kapanış tarihi olan şirketler pasif sayılır (status alanından bağımsız)
-      const pasif = client.status === 'inactive' || !!(client.closeDate && String(client.closeDate).trim())
+      // Kapanış tarihi (veya devir giden) olan şirketler pasif sayılır (status alanından bağımsız)
+      const devirGiden = devirGidenTarihi(client)
+      const pasif = client.status === 'inactive' || !!(client.closeDate && String(client.closeDate).trim()) || !!devirGiden
       let matchStatus = true
       if (filterStatus === 'active') matchStatus = !pasif
       else if (filterStatus === 'inactive') matchStatus = pasif
@@ -450,7 +452,7 @@ export default function MusteriListesi() {
 
   const stats = {
     total: clients.length,
-    active: clients.filter(c => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()))).length,
+    active: clients.filter(c => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))).length,
     companies: clients.filter(c => c.type === 'company').length,
     individuals: clients.filter(c => c.type === 'individual').length,
     kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
@@ -1183,11 +1185,12 @@ export default function MusteriListesi() {
                     </td>
                     <td className="px-6 py-4 cursor-pointer" onClick={() => navigate(`/admin/client/${client.id}`)}>
                       {(() => {
-                        const pasif = client.status === 'inactive' || !!(client.closeDate && String(client.closeDate).trim())
+                        const devirGiden = devirGidenTarihi(client)
+                        const pasif = client.status === 'inactive' || !!(client.closeDate && String(client.closeDate).trim()) || !!devirGiden
                         return (
                           <span className={`px-2 py-1 rounded text-xs font-medium ${
                             pasif ? 'bg-red-500/20 text-red-400' : 'bg-green-500/20 text-green-400'
-                          }`} title={client.closeDate ? `İşyeri Kapanış: ${client.closeDate}` : undefined}>
+                          }`} title={client.closeDate ? `İşyeri Kapanış: ${client.closeDate}` : devirGiden ? `Devir Giden: ${devirGiden}` : undefined}>
                             {pasif ? 'Pasif' : 'Aktif'}
                           </span>
                         )

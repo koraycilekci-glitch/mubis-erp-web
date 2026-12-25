@@ -16,7 +16,7 @@ import { kdv2AktifEtGerekirse } from '../services/efaturaService'
 
 const AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
   'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
-const TAMAM = ['yapildi', 'onaylandi', 'tahakkuk_gonderildi', 'kapandi']
+const TAMAM = ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi', 'kapandi']
 
 export default function TevkifatKdv2Uyarisi() {
   const [bekleyenler, setBekleyenler] = useState([])
@@ -50,16 +50,23 @@ export default function TevkifatKdv2Uyarisi() {
         const bas = `${donem.yil}-${ayStr}-01`
         const bit = `${donem.yil}-${ayStr}-${String(sonGun).padStart(2, '0')}`
         // 1) Dönemin tevkifatlı alış faturaları — müşteri bazında
+        // PostgREST tek istekte en fazla 999 satır döndürür (1000 istense de).
+        // Sabit 1000'lik adım hem ilk sayfada "bitti" sanıp duruyor hem de her
+        // sayfada bir satır atlıyordu; sayfa yalnızca BOŞ döndüğünde biter ve
+        // offset dönen satır sayısı kadar ilerler.
         const faturaHarita = new Map()
-        for (let i = 0; i < 50; i++) {
+        let atlanan = 0
+        for (let i = 0; i < 200; i++) {
           const { data, error } = await supabase
             .from('efatura_faturalar')
             .select('id,client_id,yon,fatura_turu,tarih,matrah,kdv,tutar')
             .gte('tarih', bas).lte('tarih', bit)
             .order('id', { ascending: true })
-            .range(i * 1000, i * 1000 + 999)
+            .range(atlanan, atlanan + 999)
           if (error) throw error
           const parti = data || []
+          if (!parti.length) break
+          atlanan += parti.length
           for (const f of parti) {
             const yon = String(f.yon || '').toLowerCase()
             const gelen = yon === 'gelen' || yon === 'alis' || yon === 'alinan' || yon === ''
@@ -69,7 +76,6 @@ export default function TevkifatKdv2Uyarisi() {
             if (!faturaHarita.has(cid)) faturaHarita.set(cid, [])
             faturaHarita.get(cid).push(f)
           }
-          if (parti.length < 1000) break
         }
         if (!faturaHarita.size) { if (canli) setBekleyenler([]); return }
 

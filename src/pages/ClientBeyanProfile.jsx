@@ -9,13 +9,18 @@ import { sgkBeyanTipleri, sgkHesaplariniKaydet, sgkIsyerleriniGetir, sgkProfilin
 const UC_AYLIK_DONEM_AYLARI = [2, 5, 8, 11]
 const HIZLI_BEYAN_SECENEKLERI = [
   { id: 'kdv2', label: 'KDV2', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
-  { id: 'muhtasar', label: 'Muhtasar', options: [{ value: 'aylik', label: 'Aylık' }, { value: '3aylik', label: '3 Aylık' }, { value: 'yok', label: 'Yok' }] },
+  { id: 'muhtasar', label: 'Muhtasar', options: [{ value: 'aylik', label: 'Aylık' }, { value: '3aylik', label: '3 Aylık' }, { value: 'ikisi', label: 'İkisi (Aylık + 3 Aylık)' }, { value: 'yok', label: 'Yok' }] },
   { id: 'sgk', label: 'SGK', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
 ]
 
 export function beyanSatiriOlustur(period) {
   const satir = {}
   for (let month = 0; month < 12; month++) {
+    if (period === 'ikisi') {
+      // Her ay hem aylik hem 3 aylik muhtasar beyani var
+      satir[month] = { period: 'ikisi', active: true }
+      continue
+    }
     const active = period === 'aylik' || (period === '3aylik' && UC_AYLIK_DONEM_AYLARI.includes(month))
     satir[month] = { period: active ? period : 'yok', active }
   }
@@ -25,6 +30,7 @@ export function beyanSatiriOlustur(period) {
 export function beyanTopluSecim(satir) {
   const aylar = Array.from({ length: 12 }, (_, month) => satir?.[month])
   if (aylar.every(data => data?.active && data.period === 'aylik')) return 'aylik'
+  if (aylar.every(data => data?.active && data.period === 'ikisi')) return 'ikisi'
   if (aylar.every((data, month) => {
     const ucAylikAy = UC_AYLIK_DONEM_AYLARI.includes(month)
     return ucAylikAy ? data?.active && data.period === '3aylik' : data && !data.active && data.period === 'yok'
@@ -179,7 +185,7 @@ export default function ClientBeyanProfile() {
       try {
         const { data, error } = await supabase
           .from('clients')
-          .select('id, name, type, company, vkn, tc, taxType, tax_type, edefter, edefter_period, parent_client_id, beyan_profile, luca_bilgileri, sgk_user, sgk_isyeri_kodu, sgk_sistem_sifre, sgk_isyeri_sifre')
+          .select('id, name, type, company, vkn, tc, tax_type, edefter, edefter_period, parent_client_id, beyan_profile, luca_bilgileri, sgk_user, sgk_isyeri_kodu, sgk_sistem_sifre, sgk_isyeri_sifre')
           .eq('id', parseInt(id))
           .single()
         if (!error && data) {
@@ -318,17 +324,19 @@ export default function ClientBeyanProfile() {
       const guncelSgkHesaplar = sgkHesaplariniKaydet(sgkIsyerleri)
       const guncelLucaBilgileri = { ...(client.lucaBilgileri || {}), sgkHesaplar: guncelSgkHesaplar }
 
-      // Dogrudan Supabase uzerinden guncelle
-      const { error } = await supabase
-        .from('clients')
-        .update({ beyan_profile: cleanProfile, luca_bilgileri: guncelLucaBilgileri })
-        .eq('id', parseInt(id))
+      // 2.8.442: AuthContext.updateClient uzerinden kaydet — dogrudan
+      // supabase.update() clients:raw onbellegini temizlemiyordu; sayfaya
+      // donuldugunde eski profil gorunup "kaydedilmedi" izlenimi veriyordu.
+      const sonuc = await updateClient(parseInt(id), {
+        beyanProfile: cleanProfile,
+        lucaBilgileri: guncelLucaBilgileri
+      })
 
       setSaving(false)
 
-      if (error) {
-        console.error('Supabase hatasi:', error)
-        alert('Kaydetme sirasinda hata olustu: ' + error.message)
+      if (!sonuc?.success) {
+        console.error('Kaydetme hatasi:', sonuc?.error)
+        alert('Kaydetme sirasinda hata olustu: ' + (sonuc?.error || 'bilinmeyen hata'))
       } else {
         // Client state'ini de guncelle ki yeniden yuklemede kaybolmasin
         setClient(prev => prev ? { ...prev, beyanProfile: cleanProfile, beyan_profile: cleanProfile, lucaBilgileri: guncelLucaBilgileri, luca_bilgileri: guncelLucaBilgileri } : prev)
@@ -348,6 +356,7 @@ export default function ClientBeyanProfile() {
     const colors = {
       'aylik': 'bg-blue-500/20 text-blue-400 border-blue-500/30',
       '3aylik': 'bg-purple-500/20 text-purple-400 border-purple-500/30',
+      'ikisi': 'bg-amber-500/20 text-amber-300 border-amber-500/30',
       'yillik': 'bg-green-500/20 text-green-400 border-green-500/30',
       'yok': 'bg-gray-500/20 text-gray-400 border-gray-500/30'
     }
@@ -355,11 +364,19 @@ export default function ClientBeyanProfile() {
   }
 
   const getPeriodOptions = (beyanId) => {
+    if (beyanId === 'muhtasar') {
+      return [
+        { value: 'aylik', label: 'Aylık' },
+        { value: '3aylik', label: '3 Aylık' },
+        { value: 'ikisi', label: 'İkisi' },
+        { value: 'yok', label: 'Yok' }
+      ]
+    }
     const options = [
       { value: 'aylik', label: 'Aylık' },
       { value: 'yok', label: 'Yok' }
     ]
-    if (beyanId === 'muhtasar' || beyanId === 'gecici_vergi' || beyanId === 'edefter') {
+    if (beyanId === 'gecici_vergi' || beyanId === 'edefter') {
       options.push({ value: '3aylik', label: '3 Aylık' })
     }
     if (beyanId === 'kurumlar_vergi' || beyanId === 'gelir_vergi') {
@@ -520,8 +537,8 @@ export default function ClientBeyanProfile() {
                               className={`text-xs rounded-lg px-1.5 py-1 border ${getPeriodColor(period)} focus:outline-none focus:border-yellow-400 transition-colors w-full max-w-[70px]`}
                             >
                               {getPeriodOptions(beyan.id).map(opt => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label.substring(0, 4)}
+                                <option key={opt.value} value={opt.value} title={opt.label}>
+                                  {opt.value === 'ikisi' ? 'İkisi' : opt.label.substring(0, 4)}
                                 </option>
                               ))}
                             </select>

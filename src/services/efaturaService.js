@@ -108,6 +108,85 @@ export async function lucaHesapEkle({ client, yil, hesaplar }) {
 // 'gelen' yazip Kesilen listesini bosaltiyordu.
 export function faturaMetadatasiXml(xmlText, musteriVkn = '', sorguYon = '') {
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml')
+  // 2.8.453: e-Arşiv SERBEST MESLEK MAKBUZU (eArsivVeri/serbestMeslekMakbuz).
+  // e-SMM XML'i UBL (cbc:/cac:) DEĞİL, düz etiketlidir: makbuzNo, belgeTarihi,
+  // toplamTutar, vergiKodu 0015 ... Eski parser bunları okuyamadığı için gelen
+  // makbuzlar tarih/tutar/no boş, tur 'efatura' olarak kaydediliyor ve hiçbir
+  // ay filtresine girmediğinden "Alınan" listesinde görünmüyordu.
+  if (/<serbestmeslekmakbuz[\s>]/i.test(String(xmlText || ''))) {
+    const etiket = (ad) => {
+      for (const el of doc.getElementsByTagName(ad)) {
+        const v = (el.textContent || '').trim()
+        if (v) return v
+      }
+      return ''
+    }
+    const sayi = (v) => { const n = parseFloat(String(v || '').replace(',', '.')); return isFinite(n) ? n : null }
+    const baslik = doc.getElementsByTagName('baslik')[0]
+    const mukellef = baslik?.getElementsByTagName('mukellef')[0]
+    const saticiVkn = (mukellef?.getElementsByTagName('tckn')[0]?.textContent
+      || mukellef?.getElementsByTagName('vkn')[0]?.textContent || '').trim()
+    const saticiUnvan = (mukellef?.getElementsByTagName('unvan')[0]?.textContent
+      || mukellef?.getElementsByTagName('adiSoyadi')[0]?.textContent || '').trim()
+    const aliciBlok = doc.getElementsByTagName('aliciBilgileri')[0]
+    const kisi = aliciBlok?.getElementsByTagName('gercekKisi')[0] || aliciBlok
+    const aliciVkn = (kisi?.getElementsByTagName('tckn')[0]?.textContent
+      || kisi?.getElementsByTagName('vkn')[0]?.textContent
+      || aliciBlok?.getElementsByTagName('tckn')[0]?.textContent
+      || aliciBlok?.getElementsByTagName('vkn')[0]?.textContent || '').trim()
+    const aliciUnvan = (kisi?.getElementsByTagName('adiSoyadi')[0]?.textContent
+      || kisi?.getElementsByTagName('unvan')[0]?.textContent
+      || aliciBlok?.getElementsByTagName('unvan')[0]?.textContent || '').trim()
+    // KDV yalnız vergiKodu 0015; 0003 gelir vergisi stopajı, 9015 tevkifat vb. KDV değil.
+    const kdvParcalari = []
+    for (const v of doc.getElementsByTagName('vergi')) {
+      const kod = (v.getElementsByTagName('vergiKodu')[0]?.textContent || '').trim()
+      if (kod !== '0015') continue
+      const kdvDeger = sayi(v.getElementsByTagName('vergiTutari')[0]?.textContent)
+      const matrahDeger = sayi(v.getElementsByTagName('matrah')[0]?.textContent)
+      if (kdvDeger == null && matrahDeger == null) continue
+      const oran = matrahDeger > 0 && kdvDeger != null ? Math.round((kdvDeger / matrahDeger) * 10000) / 100 : null
+      kdvParcalari.push({ oran, matrah: matrahDeger ?? 0, kdv: kdvDeger ?? 0 })
+    }
+    const yuvarla = (n) => Math.round(n * 100) / 100
+    let listeMatrah = sayi(etiket('matrah'))
+    let listeKdv = null
+    if (kdvParcalari.length) {
+      listeMatrah = yuvarla(kdvParcalari.reduce((s, p) => s + (p.matrah || 0), 0))
+      listeKdv = yuvarla(kdvParcalari.reduce((s, p) => s + (p.kdv || 0), 0))
+    }
+    const listeTutar = sayi(etiket('toplamTutar')) ?? sayi(etiket('odenecekTutar'))
+    const mv = String(musteriVkn || '').replace(/\s/g, '')
+    let yon = ''
+    if (mv && saticiVkn === mv && aliciVkn !== mv) yon = 'giden'
+    else if (mv && aliciVkn === mv && saticiVkn !== mv) yon = 'gelen'
+    if (!yon) {
+      const sy = String(sorguYon || '').toLocaleLowerCase('tr')
+      if (sy.includes('sat') || sy.includes('giden')) yon = 'giden'
+      else if (sy.includes('al') || sy.includes('gelen')) yon = 'gelen'
+      if (!yon) yon = 'gelen'
+    }
+    return {
+      uuid: etiket('ETTN').toLowerCase(),
+      faturaNo: etiket('makbuzNo'),
+      tarih: etiket('belgeTarihi') || null,
+      tutar: listeTutar,
+      matrah: listeMatrah,
+      kdv: listeKdv,
+      paraBirimi: etiket('paraBirimi') || 'TRY',
+      dovizKur: null,
+      karsiVkn: yon === 'giden' ? aliciVkn : saticiVkn,
+      karsiUnvan: yon === 'giden' ? aliciUnvan : saticiUnvan,
+      saticiVkn: saticiVkn || '',
+      saticiUnvan: saticiUnvan || '',
+      aliciVkn: aliciVkn || '',
+      aliciUnvan: aliciUnvan || '',
+      faturaTuru: '',
+      yon,
+      tur: 'esmm',
+      kdvParcalari
+    }
+  }
   const al = (ad) => {
     for (const onek of ['cbc:', '']) {
       const el = doc.getElementsByTagName(onek + ad)[0]
@@ -211,7 +290,7 @@ export function faturaMetadatasiXml(xmlText, musteriVkn = '', sorguYon = '') {
   // KDV hesaplamasinin e-SMM kapsaminda gorunmuyordu.
   const smmIsareti = () => {
     const duz = xmlText.replace(/\s+/g, '')
-    if (/serbestmeslekmakbuzu/i.test(duz)) return true
+    if (/serbestmeslekmakbuz/i.test(duz)) return true
     if (/^(SMM|EMAKBUZ)$/.test(al('DocumentTypeCode').toLocaleUpperCase('tr'))) return true
     if (/^(SMM|EMAKBUZ)$/.test(al('InvoiceTypeCode').toLocaleUpperCase('tr'))) return true
     return false
@@ -529,13 +608,32 @@ export function faturaIlerlemeMetni(ilerleme) {
 async function faturalariKdvleriyleKaydet(kayitlar, kdvParcaMap) {
   let kaydedilen = 0
   for (let index = 0; index < kayitlar.length; index += 100) {
-    const parti = kayitlar.slice(index, index + 100).map(kayit => {
+    const partiHam = kayitlar.slice(index, index + 100)
+    const parti = partiHam.map(kayit => {
       const detay = kdvParcaMap[kayit.fatura_uuid]
       return detay?.length ? { ...kayit, kdv_detay: detay } : kayit
     })
     const { data, error } = await supabase.rpc('efatura_kdvli_kaydet', { p_kayitlar: parti })
-    if (error || data !== parti.length) return { error: error || new Error('Kaydedilen fatura sayısı doğrulanamadı.'), kaydedilen }
-    kaydedilen += data
+    if (!error && data === parti.length) { kaydedilen += data; continue }
+
+    // KDV detay unique-cakismasi vb. durumlarda faturayi kaydet, detayi ayri yaz.
+    const msg = String(error?.message || '')
+    if (error && /efatura_kdv_detay|duplicate key|unique constraint/i.test(msg)) {
+      const yalniz = partiHam.map(({ kdv_detay: _k, ...rest }) => rest)
+      const { error: err2 } = await supabase
+        .from('efatura_faturalar')
+        .upsert(yalniz, { onConflict: 'client_id,yon,tur,fatura_uuid' })
+      if (err2) return { error: err2, kaydedilen }
+      kaydedilen += yalniz.length
+      // KDV detayi tek tek/guvenli yaz (cakismayi yut)
+      try {
+        const parca = {}
+        for (const k of partiHam) { if (kdvParcaMap[k.fatura_uuid]?.length) parca[k.fatura_uuid] = kdvParcaMap[k.fatura_uuid] }
+        await kdvDetayKaydet(partiHam[0]?.client_id, parca)
+      } catch { /* detay yazilamazsa fatura kaydi yine gecerli */ }
+      continue
+    }
+    return { error: error || new Error('Kaydedilen fatura sayisi dogrulanamadi.'), kaydedilen }
   }
   return { error: null, kaydedilen }
 }
@@ -544,6 +642,30 @@ const dosyaImzasi = d => `${Number(d?.boyut) || 0}|${Number(d?.tarih) || 0}`
 const dosyaDegistiMi = (fotograf, d) => fotograf instanceof Map
   ? fotograf.get(d.ad) !== dosyaImzasi(d)
   : !fotograf?.has?.(d.ad)
+
+export async function lucaIptalItirazSorgula(client, yil, ay, tur, yon, secenekler = {}) {
+  const luca = await lucaBilgileriGetir()
+  if (!luca.username || !luca.password || !luca.member) return { ok: false, reason: 'Luca bağlantı bilgileri eksik.' }
+  const sonuc = await yardimciIsSunucu('iptal-itiraz-sorgula', {
+    lucaMember: luca.member,
+    lucaUsername: luca.username,
+    lucaPassword: luca.password,
+    vkn: vergiKimligi(client),
+    shortName: client.shortName || client.name || '',
+    fullName: client.name || client.company || '',
+    yil, ay, sorguTip: tur, yon
+  }, 15 * 60 * 1000, secenekler.onDurum, {
+    yerelYedek: false,
+    devralma: false,
+    iptalKontrol: secenekler.iptalKontrol
+  })
+  if (!sonuc?.ok) return { ok: false, reason: sonuc?.reason || 'İptal/itiraz sorgusu tamamlanamadı.' }
+  const veri = sonuc
+  if (veri.girisOk !== true || veri.akisTamam !== true || veri.iptalItirazDogrulandi !== true || !Array.isArray(veri.iptalItirazSonuclari)) {
+    return { ok: false, reason: veri.not || 'VPS iptal/itiraz sonucunu doğrulamadı. Sunucu sürümünü kontrol edin.' }
+  }
+  return { ok: true, sonuclar: veri.iptalItirazSonuclari }
+}
 
 export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yon = 'hepsi', mod = 'sorgula', baslangicTarih, bitisTarih, kaynak = 'luca', onDurum, onIlerleme, sadeceIndir = false, sadeceSorgu = false, iptalKontrol = null, oncekiIsId, onIsBasladi }) {
   const durum = (m) => { try { onDurum?.(m) } catch { /* yoksay */ } }
@@ -694,8 +816,8 @@ export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yo
     throw Object.assign(new Error(isSonuc.not || 'Luca sorgusu tamamlanamadı; belge durumu doğrulanamadı.'), { isBitti: true, code: isSonuc.sorguHataKodu })
   }
   const iptalItirazGerekli = !sadeceSorgu && mod === 'indir' && (/^(efatura|earsiv)$/.test(sorguTip) || sorguTip === 'esmm' && yon === 'alis')
-  if (iptalItirazGerekli && isSonuc.iptalItirazDogrulandi !== true) {
-    throw Object.assign(new Error('İptal/itiraz sorgusu doğrulanamadı. VPS yardımcı programı güncellenmeden faturalar MUBİS’e yüklenmedi.'), { isBitti: true })
+  if (iptalItirazGerekli && isSonuc.iptalItirazDogrulandi !== true && isSonuc.onayDurumuDogrulandi !== true) {
+    throw Object.assign(new Error('Luca fatura onay durumları doğrulanamadı; belgeler MUBİS’e yüklenmedi.'), { isBitti: true })
   }
 
   // 2.7.461: sadeceSorgu — yalniz GİB'den Getir tetiklendi; dosya bekleme/
@@ -712,15 +834,18 @@ export async function efaturaSorgula({ client, yil, ay, sorguTip = 'efatura', yo
   // (bilgi amacli); gercek yukleme tum parcalar bitince dosyalariMubisYukle
   // ile KOMPLE yapilir. Dosyalar EDEFTER klasorune de kopyalanmadi
   // (klasorKopyala:false) — edefterTopluKopyala sonda toplu kopyalar.
-  const vpsDosyalari = (Array.isArray(isSonuc.dosyalar) ? isSonuc.dosyalar : []).filter(d => d?.ad && /\.(pdf|xml|xlsx|xls|html?)$/i.test(d.ad))
+  // 2.8.5xx: UTTS'te VPS belgeyi Excel olarak indirip arşiv adıyla .zip'e
+  // çevirebiliyor; bu yüzden UTTS için .zip de geçerli bir çıktıdır.
+  const vpsDosyaGecerli = d => d?.ad && (/\.(pdf|xml|xlsx|xls|html?)$/i.test(d.ad) || (sorguTip === 'utts' && /\.zip$/i.test(d.ad)))
+  const vpsDosyalari = (Array.isArray(isSonuc.dosyalar) ? isSonuc.dosyalar : []).filter(vpsDosyaGecerli)
   if (sadeceIndir) {
     const yeniListe = [...vpsDosyalari]
     if (!yeniListe.length && !isSonuc.bosDogrulandi) {
       ;(await gibDosyalariListele(aktifKaynak)).forEach(d => {
-        if (dosyaDegistiMi(aktifFotograf, d) && /\.(pdf|xml|xlsx|xls|html?)$/i.test(d.ad)) yeniListe.push(d)
+        if (dosyaDegistiMi(aktifFotograf, d) && vpsDosyaGecerli(d)) yeniListe.push(d)
       })
     }
-    return { ok: true, sadeceIndir: true, sayi: yeniListe.length, dosyalar: yeniListe, vpsDosyalari, bosDogrulandi: isSonuc.bosDogrulandi === true, iptalItirazDogrulandi: isSonuc.iptalItirazDogrulandi === true, zipYoluIle: isSonuc.zipYoluIle === true, not: isSonuc.not || '', yerelYedek: isYereldeCalisti, yardimciKaynak: aktifKaynak, oncekiSet: aktifFotograf }
+    return { ok: true, sadeceIndir: true, sayi: yeniListe.length, dosyalar: yeniListe, vpsDosyalari, bosDogrulandi: isSonuc.bosDogrulandi === true, iptalItirazDogrulandi: isSonuc.iptalItirazDogrulandi === true, onayDurumuDogrulandi: isSonuc.onayDurumuDogrulandi === true, zipYoluIle: isSonuc.zipYoluIle === true, not: isSonuc.not || '', yerelYedek: isYereldeCalisti, yardimciKaynak: aktifKaynak, oncekiSet: aktifFotograf }
   }
 
   // 2.7.460: eski davranis (tek cagri = bekle + yukle). Yeni toplu akista web
@@ -742,11 +867,41 @@ async function uttsExcelDosyalariniYukle({ client, yil, ay, dosyalar, kaynak, il
   let toplam = 0
   const anahtar = (row) => JSON.stringify([row.tarih, String(row.faturaNo || row.fatura_no || '').trim(), String(row.vkn || row.karsi_vkn || '').trim()])
   try {
-    if (dosyalar.some(d => !/\.xlsx?$/i.test(d.ad))) throw new Error('UTTS için beklenmeyen dosya türü')
+    // 2.8.5xx: UTTS raporu .xls/.xlsx beklenir; ancak eski işlerden kalan
+    // veya arşiv adlandırmasına takılmış .zip paketleri de gelebilir.
+    // Bunların içindeki Excel dosyaları çıkarılıp işlenir (aksi halde
+    // "UTTS için beklenmeyen dosya türü" hatası veriyordu).
+    const excelMi = ad => /\.xlsx?$/i.test(ad)
+    const zipMi = ad => /\.zip$/i.test(ad)
+    if (dosyalar.some(d => !excelMi(d.ad) && !zipMi(d.ad))) throw new Error('UTTS için beklenmeyen dosya türü')
     const dosyaVerileri = []
     const tumAnahtarlar = new Set()
+    const excelDosyalari = []
     for (const dosya of dosyalar) {
-      const blob = await gibDosyaGetir(dosya.ad, kaynak, dosya)
+      if (excelMi(dosya.ad)) { excelDosyalari.push({ ad: dosya.ad, dosya }); continue }
+      // ZIP: içindeki Excel dosyalarını sırayla ekle
+      try {
+        const JSZip = (await import('jszip')).default
+        const zipBlob = await gibDosyaGetir(dosya.ad, kaynak, dosya)
+        const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer())
+        const iceridekiler = Object.values(zip.files)
+          .filter(f => !f.dir && excelMi(f.name))
+          .sort((a, b) => a.name.localeCompare(b.name))
+        if (!iceridekiler.length) throw new Error('ZIP içinde Excel raporu yok')
+        for (const girdi of iceridekiler) {
+          const ikili = await girdi.async('arraybuffer')
+          excelDosyalari.push({
+            ad: girdi.name,
+            dosya: { ad: girdi.name, boyut: ikili.byteLength, blob: async () => new Blob([ikili]) },
+          })
+        }
+      } catch (e) {
+        throw new Error(`UTTS ZIP paketi açılamadı (${dosya.ad}): ${e?.message || 'bilinmeyen hata'}`)
+      }
+    }
+    for (const kayit of excelDosyalari) {
+      const dosya = kayit.dosya
+      const blob = dosya.blob ? await dosya.blob() : await gibDosyaGetir(kayit.ad, kaynak, dosya)
       const satirlar = await uttsOtomatikSatirlariniOku(await blob.arrayBuffer())
       for (const satir of satirlar) {
         const donem = String(yil || '') + (ay ? '-' + String(ay).padStart(2, '0') : '')
@@ -755,7 +910,7 @@ async function uttsExcelDosyalariniYukle({ client, yil, ay, dosyalar, kaynak, il
         if (tumAnahtarlar.has(key)) throw new Error('UTTS dosyalarında tekrarlı satır bulundu')
         tumAnahtarlar.add(key)
       }
-      dosyaVerileri.push({ dosya, blob, satirlar })
+      dosyaVerileri.push({ dosya: { ...dosya, ad: kayit.ad }, blob, satirlar })
     }
     const mevcut = new Map()
     const numaralar = new Set(dosyaVerileri.flatMap(d => d.satirlar.map(row => row.faturaNo)))

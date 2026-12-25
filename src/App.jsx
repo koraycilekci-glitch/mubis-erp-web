@@ -38,6 +38,7 @@ const DocumentCenter = lazy(() => import('./pages/DocumentCenter'))
 const SmartImport = lazy(() => import('./pages/SmartImport'))
 const ClientBeyanProfile = lazy(() => import('./pages/ClientBeyanProfile'))
 const AylikBeyanTakip = lazy(() => import('./pages/AylikBeyanTakip'))
+const CariBilgiSorgulama = lazy(() => import('./pages/CariBilgiSorgulama'))
 const EDefterGonderimListesi = lazy(() => import('./pages/EDefterGonderimListesi'))
 const ClientBeyanTakip = lazy(() => import('./pages/ClientBeyanTakip'))
 const MusteriListesi = lazy(() => import('./pages/MusteriListesi'))
@@ -73,6 +74,7 @@ const Fisler = lazy(() => import('./pages/Fisler'))
 const KdvDokumler = lazy(() => import('./pages/KdvDokumler'))
 const KrediKartiHasilat = lazy(() => import('./pages/KrediKartiHasilat'))
 const MusteriBorcDokumu = lazy(() => import('./pages/MusteriBorcDokumu'))
+const SgkVergiSorgulamalar = lazy(() => import('./pages/SgkVergiSorgulamalar'))
 import { KVCCAydinlatma, GizlilikPolitikasi, CerezPolitikasi, KullanimKosullari } from './pages/Yasal'
 import CerezBanneri from './components/CerezBanneri'
 import Analytics from './components/Analytics'
@@ -302,6 +304,7 @@ function AppContent() {
           <Route path="/admin/client/:id/beyan-profile" element={<ClientBeyanProfile />} />
           <Route path="/admin/beyan-takip" element={<Navigate to="/admin/aylik-beyan-takip" replace />} />
           <Route path="/admin/aylik-beyan-takip" element={<AylikBeyanTakip />} />
+          <Route path="/admin/cari-bilgi-sorgulama" element={<CariBilgiSorgulama />} />
           <Route path="/admin/edefter-gonderim-listesi" element={<EDefterGonderimListesi />} />
           <Route path="/admin/client/:id/beyan-takip" element={<ClientBeyanTakip />} />
           <Route path="/admin/ayarlar" element={<Settings />} />
@@ -334,6 +337,13 @@ function AppContent() {
           <Route path="/admin/kdv-dokumleri" element={<KdvDokumler />} />
           <Route path="/admin/kredi-karti-hasilat" element={<KrediKartiHasilat />} />
           <Route path="/admin/musteri-borc-dokumu" element={<MusteriBorcDokumu />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar" element={<Navigate to="/admin/sgk-vergi-sorgulamalar/borcu-yok" replace />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/ehaciz" element={<SgkVergiSorgulamalar mod="ehaciz" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/borcu-yok" element={<SgkVergiSorgulamalar mod="borcu-yok" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/mukellefiyet" element={<SgkVergiSorgulamalar mod="mukellefiyet" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/tecil" element={<SgkVergiSorgulamalar mod="tecil" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/ito" element={<SgkVergiSorgulamalar mod="ito" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/eyoklama" element={<SgkVergiSorgulamalar mod="eyoklama" />} />
           <Route path="/admin/efatura-islemleri" element={<EFaturaKesim />} />
           <Route path="/admin/z-raporu-yukle" element={<TaramaYuklemeEkrani tip="zrapor" />} />
           <Route path="/admin/gider-fisi-yukle" element={<TaramaYuklemeEkrani tip="gider" />} />

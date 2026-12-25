@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+﻿import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
 import { Link, useNavigate } from 'react-router-dom'
@@ -13,6 +13,9 @@ import {
   Calculator, MessageSquareText, Inbox, Wallet
 } from 'lucide-react'
 import { getMonthName, getFormattedBeyanDeadline, getBeyanDeadline, getFormattedSgkOdemeGunu, getSgkOdemeGunu, formatDateTR } from '../utils/dateUtils'
+import { beyanDonemiKapandi, beyanDonemiAcilmadi, GECICI_VERGI_DONEMLERI } from '../utils/beyanKapanis'
+import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
+import { muhtasarAylikMi, muhtasarUcAylikMi } from '../utils/muhtasarProfil'
 import { yardimciIsYerel } from '../utils/gibOdemeHelper'
 import { getNotifications, markNotificationRead, subscribeToNotifications } from '../services/notificationService'
 import { supabase } from '../lib/supabase'
@@ -24,19 +27,35 @@ import YouTubeMuzik from '../components/YouTubeMuzik'
 import SpotifyUstBant from '../components/SpotifyUstBant'
 import AnalyticsOzet from '../components/AnalyticsOzet'
 import TevkifatKdv2Uyarisi from '../components/TevkifatKdv2Uyarisi'
+import GoogleDriveUyari from '../components/GoogleDriveUyari'
+import EHacizOnayUyari from '../components/EHacizOnayUyari'
 
 // ── Beyan tipleri ve son tarih gunleri ──
 const BEYAN_TYPES = [
   { id: 'kdv', label: 'KDV', day: 28, color: 'red' },
   { id: 'kdv2', label: 'KDV2', day: 25, color: 'rose' },
   { id: 'muhtasar', label: 'Muhtasar', day: 26, color: 'orange' },
+  { id: 'muhtasar_3aylik', label: 'Muhtasar (3 Aylık)', day: 26, color: 'amber' },
   { id: 'sgk', label: 'SGK', day: 26, color: 'blue' },
   { id: 'gecici_vergi', label: 'Gecici Vergi', day: 17, color: 'purple', months: [1, 4, 7, 10] },
   { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', day: 30, color: 'indigo', months: [3] },
   { id: 'gelir_vergi', label: 'Gelir Vergisi', day: 31, color: 'teal', months: [2] },
   { id: 'edefter', label: 'e-Defter', day: 30, color: 'cyan' },
-  { id: 'damga', label: 'Damga Vergisi', day: 26, color: 'pink' },
+  // Damga vergisi beyanı Aylık Beyan Takip'te yok ve hiçbir mükellefin
+  // profilinde damga kaydı bulunmuyor. Varsayılan aktif kuralıyla 104 kişi
+  // görünüyordu; listeden çıkarıldı.
 ]
+
+// Aylık Beyan Takip'in checkProfile kuralı: profil/ay kaydı yoksa aktif,
+// 'active:false' veya 'period:yok' kapalı. KDV/SGK/Muhtasar bu kuralı kullanır;
+// KDV2 ve e-Defter gibi opt-in türler ayrıca açıkça kontrol edilir.
+function beyanProfiliAktif(profile, typeId, month) {
+  const p = profile?.[typeId]
+  if (!p) return true
+  const md = p[month]
+  if (!md) return true
+  return md.active !== false && md.period !== 'yok'
+}
 
 // ── Zaman bazli karsilama ──
 function getGreeting() {
@@ -436,18 +455,30 @@ export default function AdminDashboard() {
   // 2.7.543: saat + tarih + hava durumu ortak HavaSaatKarti komponentinde
   const [showAllDeadlines, setShowAllDeadlines] = useState(false)
   const [showAllTasks, setShowAllTasks] = useState(false)
+  // 2.8.474: Bekleyen / Tamamlanan Beyan kartlarına tıklayınca açılan
+  // beyan bazında liste penceresi ('bekleyen' | 'tamamlanan' | null)
+  const [beyanModal, setBeyanModal] = useState(null)
+  const [beyanModalArama, setBeyanModalArama] = useState('')
 
   // ── Beyan istatistikleri hesapla ──
+  // Aylık beyanlar bir sonraki ayda verilir. Aylık Beyan Takip ekranı hangi
+  // dönemi (beyan ayını) gösteriyorsa ana ekran da aynı dönemi saymalı.
+  // Aralık 2026'da Kasım 2026 beyanları takip edilir; Aralık dönemi beyanları
+  // Ocak 2027'de gündeme gelir. Bu yüzden durum anahtarlarında beyan ayı,
+  // son tarihlerde ise verilme ayı (içinde bulunulan ay) kullanılır.
   const dashboardData = useMemo(() => {
     const now = new Date()
-    const currentMonth = now.getMonth()
+    const currentMonth = now.getMonth()      // verilme ayı (son tarihler)
     const currentYear = now.getFullYear()
+    const beyanAyi = currentMonth === 0 ? 11 : currentMonth - 1
+    const beyanYili = currentMonth === 0 ? currentYear - 1 : currentYear
 
     let bekleyenBeyanlar = 0
     let tamamlananBeyanlar = 0
     let gecmisBeyanlar = 0
     let toplamBeyanlar = 0
     const deadlines = []
+    const tamamlananList = []
     const todaysTasks = []
 
     // e-Imza / Mali Muhur uyarilari
@@ -475,33 +506,73 @@ export default function AdminDashboard() {
       const profile = client.beyanProfile || {}
       const durumlari = client.beyanDurumlari || {}
 
+      // 2.8.482: Muhtasar dönem türü Aylık Beyan Takip ile aynı kuraldan okunur.
+      // 3 aylık mükelleflere aylık muhtasar satırı üretilmez; aksi halde
+      // "28.12.2026 · Yapılmadı" diye aylık beyan gibi görünürler.
+      const muhtasarProfili = profile.muhtasar || {}
+      const aylikProfVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => muhtasarAylikMi(muhtasarProfili, m))
+      const ucAylikProfVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => muhtasarUcAylikMi(muhtasarProfili, m))
+      const karmaMuhtasar = aylikProfVar && ucAylikProfVar
+      const aylikMuhtasarVar = muhtasarAylikMi(muhtasarProfili, beyanAyi) ||
+        (karmaMuhtasar && typeof durumlari[`${beyanYili}_${beyanAyi}_muhtasar`] === 'string')
+      const ucAylikMuhtasarVar = [2, 5, 8, 11].includes(beyanAyi) && muhtasarUcAylikMi(muhtasarProfili, beyanAyi)
+
       BEYAN_TYPES.forEach(beyanType => {
-        // Beyan profili kontrol - SADECE profilde aktif olanlari say
-        const profile = client.beyanProfile || {}
-        const monthConfig = profile[beyanType.id]?.[currentMonth]
-        
-        // Ozel aylar icin kontrol (gecici, kurumlar, gelir)
+        // Özel aylar (geçici vergi, kurumlar, gelir) VERİLME ayına göre filtrelenir.
+        // Kasım dönemi Aralık'ta verilir; Aralık'ta geçici vergi beyanı yoktur.
         if (beyanType.months && !beyanType.months.includes(currentMonth)) return
+        if (beyanType.id === 'muhtasar' && !aylikMuhtasarVar) return
+        if (beyanType.id === 'muhtasar_3aylik' && !ucAylikMuhtasarVar) return
 
-        // Profilde tanimli degilse beyanSettings'e bak
-        const settings = client.beyanSettings || {}
-        const settingVal = settings[beyanType.id]
+        let durumAy = beyanAyi
+        let durumYil = beyanYili
+        let donemAylar = [beyanAyi]
+        let isActive = beyanProfiliAktif(profile, beyanType.id, beyanAyi)
 
-        // Aktiflik kontrol - profilde varsa profilden, yoksa ayarlardan
-        let isActive = false
-        if (monthConfig) {
-          isActive = monthConfig.active === true
-        } else if (settingVal === true || settingVal === 'monthly' || settingVal === '3monthly') {
-          isActive = true
+        if (beyanType.id === 'muhtasar_3aylik') {
+          // 3 aylık muhtasarın anahtarı çeyreğin İLK ayıdır (örn. Eylül=8 -> 2026_9_muhtasar_3aylik)
+          durumAy = beyanAyi - 2
+          donemAylar = [durumAy, durumAy + 1, durumAy + 2]
+        } else if (beyanType.id === 'kdv2') {
+          // KDV2 opt-in: profilde o ay açık olmalı (Aylık Beyan Takip kuralı).
+          const md = profile.kdv2?.[beyanAyi]
+          isActive = !!(md && md.active !== false && md.period !== 'yok')
+        } else if (beyanType.id === 'gecici_vergi') {
+          // Geçici vergi çeyrek SONU ayındaki profil kaydıyla aktiftir;
+          // beyan/durum anahtarı dönemin İLK ayıdır (örn. 2026_6 = 3. dönem).
+          const gd = GECICI_VERGI_DONEMLERI[currentMonth]
+          if (!gd) return
+          durumAy = gd.months[0]
+          durumYil = beyanYili + gd.yilFarki
+          isActive = beyanProfiliAktif(profile, 'gecici_vergi', gd.months[gd.months.length - 1])
+        } else if (beyanType.id === 'edefter') {
+          // Aylık e-Defter: ilgili ayı takip eden 4. ay; 3 aylık e-Defter
+          // çeyrek sonu ayında verilir. Yıl bazlı mükelleflik esas alınır.
+          const edBelongM = (beyanAyi + 9) % 12
+          const edBelongY = beyanAyi <= 2 ? beyanYili - 1 : beyanYili
+          const ucAylik = edefterPeriyotYil(client, edBelongY) === '3aylik' ||
+            (!client.edefterPeriod && String(profile.edefter?.[0]?.period || '').toLowerCase() === '3aylik')
+          if (ucAylik) {
+            const q = { 5: [0, 1, 2], 8: [3, 4, 5], 11: [6, 7, 8], 3: [9, 10, 11], 4: [9, 10, 11] }[currentMonth]
+            durumAy = q ? q[2] : edBelongM
+            durumYil = currentMonth === 3 || currentMonth === 4 ? edBelongY - 1 : edBelongY
+          } else {
+            durumAy = edBelongM
+            durumYil = edBelongY
+          }
+          isActive = edefterAktifYil(client, durumYil) && beyanProfiliAktif(profile, 'edefter', durumAy)
         }
-        // Profil veya ayar yoksa aktif DEGIL (varsayilan kapali)
 
         if (!isActive) return
+
+        // Kapalı / açılmamış dönemler Aylık Beyan Takip'te toplama girmez.
+        if (beyanDonemiAcilmadi(client, durumYil, donemAylar)) return
+        if (beyanDonemiKapandi(client, beyanType.id, durumYil, donemAylar)) return
 
         toplamBeyanlar++
 
         // Durum kontrol
-        const statusKey = `${currentYear}_${currentMonth}_${beyanType.id}`
+        const statusKey = `${durumYil}_${durumAy}_${beyanType.id}`
         const status = durumlari[statusKey] || 'yapilmadi'
 
         // Son tarih hesapla — hafta sonu / resmi tatile denk gelirse takip eden
@@ -509,24 +580,43 @@ export default function AdminDashboard() {
         // SGK: BEYAN son günü muhtasarla birlikte 26 (ertelenmiş),
         // ÖDENEcek prim son günü ayin son gunudur; hafta sonu/tatile denk
         // gelirse TAKIP EDEN ilk is gunune ertelenir — ayrı gösterilir.
-        const deadlineDate = getBeyanDeadline(currentYear, currentMonth, beyanType.day)
+        // e-Defter: takip eden ayın 10'u (gerçek kişi / şahıs) veya 14'ü (şirket).
+        // Mükellef türü, dönem yılına göre belirlenir (Aylık Beyan Takip ile aynı).
+        const deadlineDate = beyanType.id === 'edefter'
+          ? getBeyanDeadline(currentYear, currentMonth, vergiMukellefTuru(client, durumYil) === 'gelir' ? 10 : 14)
+          : getBeyanDeadline(currentYear, currentMonth, beyanType.day)
         const daysLeft = getDaysUntil(deadlineDate)
         // SGK odeme tarihi (son gunden ILERI ertelenmis is gunu) — kartta "Odeme:" olarak yazilir
         const odemeTarihi = beyanType.id === 'sgk'
           ? getFormattedSgkOdemeGunu(currentYear, currentMonth)
           : null
 
-        if (status === 'yapilmadi' || status === 'yapilamadi') {
+        // Aylık Beyan Takip'teki "kalan" tanımı: yapıldı / onaylandı /
+        // tahakkuk gönderildi / yüklendi dışındaki tüm durumlar bekliyor.
+        // 2.8.481: "Dilekçe" de Onaylandı gibi tamamlanmış sayılır.
+        const beyanBitti = ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi', 'yuklendi'].includes(status)
+        if (!beyanBitti) {
           bekleyenBeyanlar++
           if (daysLeft < 0) {
             gecmisBeyanlar++
           }
         } else {
           tamamlananBeyanlar++
+          tamamlananList.push({
+            client: client.name || client.company,
+            clientId: client.id,
+            type: beyanType.label,
+            typeId: beyanType.id,
+            deadline: deadlineDate,
+            daysLeft,
+            color: beyanType.color,
+            odemeTarihi,
+            status
+          })
         }
 
         // Son tarih listesine ekle (sadece bekleyenler)
-        if (status === 'yapilmadi' || status === 'yapilamadi') {
+        if (!beyanBitti) {
           deadlines.push({
             client: client.name || client.company,
             clientId: client.id,
@@ -541,7 +631,7 @@ export default function AdminDashboard() {
         }
 
         // Bugunku isler (7 gun icindekiler)
-        if ((status === 'yapilmadi' || status === 'yapilamadi') && daysLeft >= 0 && daysLeft <= 7) {
+        if (!beyanBitti && daysLeft >= 0 && daysLeft <= 7) {
           todaysTasks.push({
             client: client.name || client.company,
             clientId: client.id,
@@ -556,7 +646,7 @@ export default function AdminDashboard() {
 
       // Standalone localStorage beyan kontrol (System A fallback)
       BEYAN_TYPES.forEach(beyanType => {
-        const key = `beyan_${client.id}_${beyanType.id}_${currentMonth}_${currentYear}`
+        const key = `beyan_${client.id}_${beyanType.id}_${beyanAyi}_${beyanYili}`
         const val = localStorage.getItem(key)
         if (val === 'overdue') {
           gecmisBeyanlar = Math.max(gecmisBeyanlar, 1)
@@ -599,6 +689,7 @@ export default function AdminDashboard() {
       gecmisBeyanlar,
       toplamBeyanlar,
       deadlines,
+      tamamlananList,
       groupedDeadlines: groupedDeadlineList,
       todaysTasks,
       maliMuhurUyari,
@@ -618,6 +709,32 @@ export default function AdminDashboard() {
   const totalTasks = dashboardData.bekleyenBeyanlar + dashboardData.maliMuhurUyari
   const veriBekleniyor = !clients.length && (clientsLoading || !!clientsError)
   const ozetDeger = (deger) => veriBekleniyor ? '—' : deger
+
+  // 2.8.474: Bekleyen / Tamamlanan Beyan penceresi verisi — beyan türüne göre
+  // gruplanmış, isim veya tür ile aranabilen liste (ör. "KDV (18)").
+  const beyanDurumEtiket = {
+    yapildi: 'Yapıldı', onaylandi: 'Onaylandı', tahakkuk_gonderildi: 'Gönderildi', yuklendi: 'Yüklendi',
+    yapilmadi: 'Yapılmadı', hazir: 'Hazır', dilekce: 'Dilekçe', eksik: 'Eksik', belirlenmedi: 'Belirlenmedi'
+  }
+  const beyanModalVerisi = useMemo(() => {
+    if (!beyanModal) return null
+    const kaynak = beyanModal === 'bekleyen' ? dashboardData.deadlines : dashboardData.tamamlananList
+    const q = beyanModalArama.trim().toLocaleLowerCase('tr')
+    const filtreli = q
+      ? kaynak.filter(k =>
+        String(k.client || '').toLocaleLowerCase('tr').includes(q) ||
+        String(k.type || '').toLocaleLowerCase('tr').includes(q))
+      : kaynak
+    const gruplar = new Map()
+    for (const k of filtreli) {
+      if (!gruplar.has(k.typeId)) gruplar.set(k.typeId, { typeId: k.typeId, type: k.type, color: k.color, items: [] })
+      gruplar.get(k.typeId).items.push(k)
+    }
+    const sira = (id) => { const i = BEYAN_TYPES.findIndex(b => b.id === id); return i < 0 ? 99 : i }
+    const liste = [...gruplar.values()].sort((a, b) => sira(a.typeId) - sira(b.typeId))
+    for (const g of liste) g.items.sort((a, b) => String(a.client || '').localeCompare(String(b.client || ''), 'tr'))
+    return { gruplar: liste, toplam: filtreli.length, toplamKayit: kaynak.length }
+  }, [beyanModal, beyanModalArama, dashboardData])
 
   // Yardimci program admin bayragi (yesil ADMIN AKTIF / kirmizi KAPALI):
   // Bu ayar YEREL registry'de tutulur (HKCU AppCompatFlags). Sunucu modu
@@ -647,12 +764,12 @@ export default function AdminDashboard() {
 
   return (
     <div className="flex min-h-screen">
-      {/* ═══════════ ICERIK (sol menu global AdminSidebar'da) ═══════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â• ICERIK (sol menu global AdminSidebar'da) â•â•â•â•â•â•â•â•â•â•â• */}
       <div className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pt-16 lg:pt-6">
 
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       {/* KARSILAMA SERIDI + ASISTAN (2.7.542) */}
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       <div className="relative bg-gradient-to-r from-blue-950 via-blue-900 to-indigo-950 rounded-2xl border border-blue-700/30 px-6 md:px-8 pt-6 pb-8 mb-6">
         {/* Filigran + dekorlar kendi kivrilma katmaninda — ustbandin kendisi acik
             (overflow-hidden) degil, cunku namaz/imsakiye acilir paneli banda tasmaali */}
@@ -702,7 +819,7 @@ export default function AdminDashboard() {
               </p>
             )}
           </div>
-          {/* Orta: tarih + saat + hava, altinda yan yana radyo + namaz vakitleri (Ayarlar'dan acilir) */}
+          {/* Orta: tarih + saat + hava, altinda yan yana radyo + namaz vakitleri (Ayarlar'dan açılır) */}
           <div className="flex flex-col items-center gap-3 shrink-0">
             <HavaSaatKarti />
             {kurlarGoster && <KurAltinBandi />}
@@ -713,22 +830,25 @@ export default function AdminDashboard() {
               {namazGoster && <NamazVakitleri />}
             </div>
           </div>
-          {/* Sag: asistan modeli + konusma balonu */}
+          {/* Sağ: asistan modeli + konuşma balonu */}
           <div className="hidden lg:flex items-end gap-2 shrink-0">
             <div className="relative mb-8">
               <div className="bg-white/95 text-blue-950 rounded-xl rounded-br-sm px-3 py-2 text-xs font-semibold shadow-lg whitespace-nowrap">
-                "Doğru veri, sağlam gelecek."
+                                "Doğru veri, sağlam gelecek."
                 <span className="absolute -bottom-1 right-5 h-2.5 w-2.5 rotate-45 bg-white/95" />
               </div>
             </div>
             <img
-              src={adminCinsiyet === 'kadin' ? '/mascot-admin-kadin.png' : adminCinsiyet === 'erkek2' ? '/mascot-admin-erkek2-v4.png' : adminCinsiyet === 'kadin2' ? '/mascot-admin-kadin2-v2.png' : adminCinsiyet === 'kadin3' ? '/mascot-admin-kadin3-v2.png' : '/mascot-admin-erkek.png'}
-              alt={adminCinsiyet === 'kadin' || adminCinsiyet === 'kadin2' || adminCinsiyet === 'kadin3' ? 'Kadın asistan' : 'Erkek asistan'}
+              src={adminCinsiyet === 'kadin' ? '/mascot-admin-kadin.png' : adminCinsiyet === 'erkek2' ? '/mascot-admin-erkek2-v4.png' : adminCinsiyet === 'kadin2' ? '/mascot-admin-kadin2-v2.png' : adminCinsiyet === 'kadin3' ? '/mascot-admin-kadin3-v2.png' : adminCinsiyet === 'kadin4' ? '/mascot-admin-kadin4.png' : '/mascot-admin-erkek.png'}
+              alt={adminCinsiyet === 'kadin' || adminCinsiyet === 'kadin2' || adminCinsiyet === 'kadin3' || adminCinsiyet === 'kadin4' ? 'Kadın asistan' : 'Erkek asistan'}
               className="h-36 w-auto object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.5)]"
             />
           </div>
         </div>
       </div>
+
+      {/* GOOGLE DRIVE BAGLANTI UYARISI */}
+      <GoogleDriveUyari />
 
       {clientsError && (
         <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
@@ -739,26 +859,29 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* ═══════════════════════════════════════════ */}
-      {/* TEVKİFATLI ALIŞ → KDV2 BEYAN UYARISI */}
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+      {/* TEVKÄ°FATLI ALIÅ â†’ KDV2 BEYAN UYARISI */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       <TevkifatKdv2Uyarisi />
 
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       {/* E-TEBLIGAT UYARISI */}
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       <EtebligatUyari />
+      {/* e-HACIZ: onay bekleyen bildirim uyarisi -> Ayarlar > Otomatik Sorgular > e-Haciz */}
+      <EHacizOnayUyari />
       {/* 2.7.542: e-Tebligat bildirim simgesi kaldirildi — MUBiS asistan balonu
           uyarir, panel acar ve e-Tebligat sayfasina goturur (MubisAssistant.jsx) */}
 
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       {/* OZET KARTLARI (2.7.542: beyaz kart tasarimi) */}
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4 mb-6">
-        {/* Bekleyen Beyanlar */}
-        <Link
-          to="/admin/aylik-beyan-takip"
-          className="group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
+        {/* Bekleyen Beyanlar — tıklayınca beyan bazında liste açılır (sayfa değişmez) */}
+        <button
+          type="button"
+          onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
+          className="group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
         >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-red-500 rounded-lg flex items-center justify-center shadow-md shadow-red-500/30">
@@ -774,12 +897,13 @@ export default function AdminDashboard() {
               {dashboardData.gecmisBeyanlar} süresi geçmiş
             </div>
           )}
-        </Link>
+        </button>
 
-        {/* Tamamlanan Beyanlar */}
-        <Link
-          to="/admin/aylik-beyan-takip"
-          className="group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
+        {/* Tamamlanan Beyanlar — tıklayınca beyan bazında liste açılır (sayfa değişmez) */}
+        <button
+          type="button"
+          onClick={() => { setBeyanModalArama(''); setBeyanModal('tamamlanan') }}
+          className="group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
         >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-green-500 rounded-lg flex items-center justify-center shadow-md shadow-green-500/30">
@@ -790,7 +914,7 @@ export default function AdminDashboard() {
           <div className="text-2xl font-bold text-white">{ozetDeger(dashboardData.tamamlananBeyanlar)}</div>
           <div className="text-green-600 text-xs font-medium mt-0.5">Tamamlanan Beyan</div>
           <div className="text-gray-400 text-[10px]">Bu hafta</div>
-        </Link>
+        </button>
 
         {/* Mali Muhur Uyarlari */}
         <div className="group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer">
@@ -840,9 +964,9 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       {/* ANA İÇERİK - 2 KOLON */}
-      {/* ═══════════════════════════════════════════ */}
+      {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
         {/* ── SOL KOLON (2/3) ── */}
@@ -883,7 +1007,7 @@ export default function AdminDashboard() {
                   return (
                     <div
                       key={group.typeId}
-                      onClick={() => navigate('/admin/aylik-beyan-takip')}
+                      onClick={() => navigate(`/admin/aylik-beyan-takip?beyan=${group.typeId}`)}
                       className={`px-5 py-3.5 flex items-center gap-3 hover:bg-blue-800/20 transition-colors cursor-pointer ${
                         group.daysLeft <= 0 ? 'bg-red-500/5' : ''
                       }`}
@@ -969,7 +1093,7 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {/* MÜŞTERİ LİSTESİ OZET */}
+          {/* MÃœÅTERÄ° LÄ°STESÄ° OZET */}
           <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
             <div className="px-5 py-4 border-b border-blue-700/30 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -1065,7 +1189,7 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* ── SAĞ KOLON (1/3) ── */}
+        {/* â”€â”€ SAÄ KOLON (1/3) â”€â”€ */}
         <div className="space-y-6">
 
           {/* VERGİ TAKVİMİ (mini) */}
@@ -1218,6 +1342,95 @@ export default function AdminDashboard() {
         </div>
       </div>
 
+      {/* 2.8.474: Bekleyen / Tamamlanan Beyan listesi (beyan bazında) */}
+      {beyanModal && beyanModalVerisi && (() => {
+        const bekleyen = beyanModal === 'bekleyen'
+        const renkNokta = { red: 'bg-red-500', rose: 'bg-rose-500', orange: 'bg-orange-500', amber: 'bg-amber-500', blue: 'bg-blue-500', purple: 'bg-purple-500', indigo: 'bg-indigo-500', teal: 'bg-teal-500', cyan: 'bg-cyan-500' }
+        const durumRenk = (st) => {
+          if (['yapildi', 'onaylandi', 'tahakkuk_gonderildi', 'yuklendi'].includes(st)) return 'bg-green-500/15 text-green-300 border-green-500/30'
+          if (st === 'hazir') return 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30'
+          if (st === 'dilekce') return 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+          if (st === 'eksik') return 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+          if (st === 'belirlenmedi') return 'bg-gray-500/15 text-gray-300 border-gray-500/30'
+          return 'bg-red-500/15 text-red-300 border-red-500/30'
+        }
+        const kalanMetni = (gun) => {
+          if (gun == null) return ''
+          if (gun < 0) return `${-gun} gün geçti`
+          if (gun === 0) return 'Bugün'
+          return `${gun} gün kaldı`
+        }
+        return (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setBeyanModal(null)}>
+            <div className="bg-blue-950 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between gap-3 p-5 border-b border-blue-700/30 shrink-0">
+                <div>
+                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                    {bekleyen ? <FileText className="w-5 h-5 text-red-400" /> : <CheckCircle className="w-5 h-5 text-green-400" />}
+                    {bekleyen ? 'Bekleyen Beyanlar' : 'Tamamlanan Beyanlar'}
+                    <span className="text-sm font-normal text-gray-400">({beyanModalVerisi.toplamKayit})</span>
+                  </h3>
+                  <p className="text-xs text-gray-400 mt-0.5">{getMonthName((new Date().getMonth() === 0 ? 11 : new Date().getMonth() - 1))} dönemi · beyan bazında liste</p>
+                </div>
+                <button type="button" onClick={() => setBeyanModal(null)} className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-blue-800/40" title="Kapat">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="px-5 pt-4 shrink-0">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                  <input
+                    type="text"
+                    value={beyanModalArama}
+                    onChange={e => setBeyanModalArama(e.target.value)}
+                    placeholder="Müşteri adı veya beyan türü ara (ör. KDV, Muhtasar)…"
+                    className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 pl-9 pr-3 text-white text-sm focus:outline-none focus:border-yellow-400"
+                  />
+                </div>
+              </div>
+              <div className="overflow-y-auto p-5 space-y-4">
+                {beyanModalVerisi.gruplar.length === 0 ? (
+                  <div className="text-center py-10 text-gray-400 text-sm">
+                    {beyanModalVerisi.toplamKayit === 0 ? (bekleyen ? 'Bekleyen beyan bulunmuyor.' : 'Tamamlanan beyan bulunmuyor.') : 'Aramaya uygun beyan bulunamadı.'}
+                  </div>
+                ) : beyanModalVerisi.gruplar.map(grup => (
+                  <div key={grup.typeId} className="rounded-xl border border-blue-700/30 bg-blue-900/20 overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-blue-900/50 border-b border-blue-700/30">
+                      <span className="flex items-center gap-2 text-sm font-semibold text-white">
+                        <span className={`w-2.5 h-2.5 rounded-full ${renkNokta[grup.color] || 'bg-blue-500'}`} />
+                        {grup.type} beyanı
+                      </span>
+                      <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-800/70 text-blue-100">{grup.items.length} beyan</span>
+                    </div>
+                    <div className="divide-y divide-blue-700/20">
+                      {grup.items.map((k, i) => (
+                        <div key={`${k.clientId}-${i}`} className="flex items-center justify-between gap-3 px-4 py-2 hover:bg-blue-800/20">
+                          <span className="text-sm text-gray-100 truncate" title={k.client}>{k.client}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {bekleyen && k.deadline && (
+                              <span className={`text-[11px] ${k.daysLeft < 0 ? 'text-red-400' : k.daysLeft <= 3 ? 'text-orange-400' : 'text-gray-400'}`} title="Son tarih">
+                                Son: {formatDateTR(k.deadline)}{k.daysLeft != null ? ` · ${kalanMetni(k.daysLeft)}` : ''}
+                              </span>
+                            )}
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${durumRenk(k.status)}`}>
+                              {beyanDurumEtiket[k.status] || k.status || (bekleyen ? 'Yapılmadı' : 'Tamamlandı')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-5 py-3 border-t border-blue-700/30 flex items-center justify-between gap-3 shrink-0">
+                <span className="text-xs text-gray-400">{beyanModalVerisi.toplam} beyan · {beyanModalVerisi.gruplar.length} tür</span>
+                <button type="button" onClick={() => setBeyanModal(null)} className="bg-blue-800/60 text-white px-4 py-1.5 rounded-lg text-sm font-medium border border-blue-600/50 hover:bg-blue-700 transition-colors">Kapat</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {/* SITE İSTATİSTİKLERİ (Google Analytics 4) — ana ekranın en altında */}
       {['admin', 'super_admin'].includes(user?.role) && (
         <div className="mt-6">
@@ -1228,5 +1441,6 @@ export default function AdminDashboard() {
     </div>
   )
 }
+
 
 

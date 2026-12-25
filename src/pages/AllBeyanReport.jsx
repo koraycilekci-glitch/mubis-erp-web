@@ -87,7 +87,8 @@ export default function AllBeyanReport() {
 
         totalBeyan++
         if (status === 'hazir') hazir++
-        else if (status === 'onaylandi' || status === 'yapildi') onaylandi++
+        // 2.8.481: Dilekçe de Onaylandı gibi tamamlanmış sayılır.
+        else if (status === 'onaylandi' || status === 'yapildi' || status === 'dilekce') onaylandi++
         else if (status === 'tahakkuk_gonderildi') tahakkukGonderildi++
         else yapilmadi++
       })
@@ -220,7 +221,7 @@ export default function AllBeyanReport() {
         ) : (
           reportData.clientRows.map((row, idx) => {
             const isExpanded = expandedClient === row.clientId
-            const completedCount = row.beyanlar.filter(b => b.status === 'onaylandi' || b.status === 'yapildi' || b.status === 'tahakkuk_gonderildi').length
+            const completedCount = row.beyanlar.filter(b => b.status === 'onaylandi' || b.status === 'yapildi' || b.status === 'dilekce' || b.status === 'tahakkuk_gonderildi').length
             const totalCount = row.beyanlar.length
 
             return (

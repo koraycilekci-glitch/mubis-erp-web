@@ -5,7 +5,7 @@
 // kez gonderir (beyan_durumlari'daki _hatirlatma_gonderildi bayragi ile).
 // Ayar: app_settings.odeme_hatirlatma_gun (kac gun once, varsayilan 5)
 import nodemailer from 'nodemailer'
-import { json, supabaseAdmin, normalizePhone } from './_lib.js'
+import { json, supabaseAdmin, whatsappNumaralari, epostaAdresleri } from './_lib.js'
 
 const BEYAN_ETIKETLERI = {
   kdv: 'KDV Beyannamesi', kdv2: 'KDV-2 Beyannamesi', muhtasar: 'Muhtasar Beyannamesi',
@@ -46,7 +46,7 @@ async function calistir(env) {
 
     const { data: clients, error: cErr } = await supabase
       .from('clients')
-      .select('id, name, email, phone, beyan_durumlari, whatsapp_opt_out')
+      .select('id, name, email, emails, phone, phonenumbers, office_id, beyan_durumlari, whatsapp_opt_out, email_opt_out')
     if (cErr) throw cErr
 
     const bugun = new Date(); bugun.setHours(0, 0, 0, 0)
@@ -72,13 +72,11 @@ async function calistir(env) {
       for (const anahtar of anahtarlar) {
         const base = anahtar.replace(/_son_odeme$/, '')
         if (dm[`${base}_odendi`] === true) continue
-        if (dm[`${base}_hatirlatma_gonderildi`] === true) continue
 
         const sonOdeme = new Date(dm[anahtar])
         if (isNaN(sonOdeme)) continue
         sonOdeme.setHours(0, 0, 0, 0)
         const kalanGun = Math.round((sonOdeme - bugun) / 86400000)
-        if (kalanGun < 0 || kalanGun > hatirlatmaGun) continue
 
         const m = base.match(/^(\d{4})_(\d{1,2})_(.+)$/)
         if (!m) continue
@@ -87,6 +85,13 @@ async function calistir(env) {
         const tip = m[3]
         const etiket = BEYAN_ETIKETLERI[tip] || tip
         const tutar = Number(dm[`${base}_tutar`]) || 0
+
+        // e-Defter'in ayri bir odemesi yoktur; berat son gunu uyarisi
+        // beyan-hatirlatma icinde mali musavire gidiyor, burada tekrarlanmaz.
+        if (tip === 'edefter') continue
+
+        if (kalanGun < 0 || kalanGun > hatirlatmaGun) continue
+        if (dm[`${base}_hatirlatma_gonderildi`] === true) continue
 
         const mesaj = [
           `Sayın ${c.name || ''},`,
@@ -98,11 +103,13 @@ async function calistir(env) {
           `Saygılarımızla, MUBiS ERP`
         ].filter(Boolean).join('\n')
 
-        // 1) WhatsApp (yalniz API kanalinda + musteri opt-out secmemisse)
+        // 1) WhatsApp (yalniz API kanalinda + musteri opt-out secmemisse).
+        // 2.8.434: Ana numara + iletisim kartindaki TUM WhatsApp numaralari.
         let waSonuc = 'atlandi'
         if (waChannel === 'api' && settings.whatsapp_phone_number_id && settings.whatsapp_access_token && !c.whatsapp_opt_out) {
-          const to = normalizePhone(c.phone)
-          if (to.length >= 12) {
+          const numaralar = whatsappNumaralari(c)
+          let basariliWa = 0
+          for (const to of numaralar) {
             try {
               const body = { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { body: mesaj } }
               const r = await fetch(`https://graph.facebook.com/v18.0/${settings.whatsapp_phone_number_id}/messages`, {
@@ -110,40 +117,47 @@ async function calistir(env) {
                 headers: { Authorization: `Bearer ${settings.whatsapp_access_token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
               })
-              waSonuc = r.ok ? 'gonderildi' : 'hata'
+              if (r.ok) basariliWa++
               await supabase.from('whatsapp_logs').insert({
                 client_id: c.id, beyan_type: tip, year: parseInt(yil), month: ay + 1,
                 document_type: 'odeme_hatirlatma', phone: to, email: '', channel: 'whatsapp',
                 message_id: '', status: r.ok ? 'sent' : 'failed', sent_at: new Date().toISOString()
               })
             } catch (e) {
-              waSonuc = 'hata'
-              hatalar.push(`${c.name}/wa: ${e.message}`)
+              hatalar.push(`${c.name}/wa(${to}): ${e.message}`)
             }
           }
+          if (numaralar.length) waSonuc = basariliWa ? 'gonderildi' : 'hata'
         }
 
-        // 2) E-posta
+        // 2) E-posta (email_opt_out ise otomatik mail atlanir).
+        // 2.8.434: Ana adres + karttaki TUM e-posta adresleri.
         let mailSonuc = 'atlandi'
-        if (transporter && c.email) {
-          try {
-            await transporter.sendMail({
-              from: settings.smtp_from || settings.smtp_user,
-              to: c.email,
-              subject: `Ödeme Hatırlatması - ${etiket} (${ODEME_AY_ADLARI[ay]} ${yil})`,
-              text: mesaj,
-              html: `<p>${mesaj.replace(/\n/g, '<br/>')}</p>`
-            })
-            mailSonuc = 'gonderildi'
-            await supabase.from('whatsapp_logs').insert({
-              client_id: c.id, beyan_type: tip, year: parseInt(yil), month: ay + 1,
-              document_type: 'odeme_hatirlatma', phone: '', email: c.email, channel: 'email',
-              message_id: '', status: 'sent', sent_at: new Date().toISOString()
-            })
-          } catch (e) {
-            mailSonuc = 'hata'
-            hatalar.push(`${c.name}/mail: ${e.message}`)
+        const adresler = epostaAdresleri(c)
+        if (c.email_opt_out) {
+          mailSonuc = 'opt-out'
+        } else if (transporter && adresler.length) {
+          let basariliMail = 0
+          for (const adres of adresler) {
+            try {
+              await transporter.sendMail({
+                from: settings.smtp_from || settings.smtp_user,
+                to: adres,
+                subject: `Ödeme Hatırlatması - ${etiket} (${ODEME_AY_ADLARI[ay]} ${yil})`,
+                text: mesaj,
+                html: `<p>${mesaj.replace(/\n/g, '<br/>')}</p>`
+              })
+              basariliMail++
+              await supabase.from('whatsapp_logs').insert({
+                client_id: c.id, beyan_type: tip, year: parseInt(yil), month: ay + 1,
+                document_type: 'odeme_hatirlatma', phone: '', email: adres, channel: 'email',
+                message_id: '', status: 'sent', sent_at: new Date().toISOString()
+              })
+            } catch (e) {
+              hatalar.push(`${c.name}/mail(${adres}): ${e.message}`)
+            }
           }
+          mailSonuc = basariliMail ? 'gonderildi' : 'hata'
         }
 
         // 3) Uygulama ici bildirim (musteri)

@@ -10,7 +10,7 @@ import {
   User, Settings, Send, Receipt, CreditCard, Calendar,
   Phone, Mail, MapPin, Building2, Save, DollarSign, Copy, ExternalLink,
   FileSearch, ChevronRight, ChevronDown, Folder, X, RefreshCw, Users, ChevronLeft, Camera, Calculator,
-  Home as HomeIcon, Megaphone, Mic, Menu as MenuIcon, Headphones, LayoutGrid, ArrowRight, KeyRound, Monitor, Inbox, BookOpen, LogOut, ScanLine, Landmark
+  Home as HomeIcon, Megaphone, Mic, Menu as MenuIcon, Headphones, LayoutGrid, ArrowRight, KeyRound, Monitor, Inbox, BookOpen, LogOut, ScanLine, Landmark, ShieldCheck
 } from 'lucide-react'
 import { etebligatlariGetir, etebligatlariSorgula, sgkEtebligatlariSorgula, etebligatBelgesiAl, tebligatPdfGetir, yeniTebligatlariTemizle, okunduAyarla, kullaniciOkunduSeti } from '../services/etebligatService'
 import EFaturaKesim from './EFaturaKesim'
@@ -41,6 +41,12 @@ import PratikHesaplamalar from './PratikHesaplamalar'
 import { getPendingRenewals, replyRenewal, postponeRenewal } from '../services/kiraYenilemeService'
 import { getBeyanDocuments } from '../services/beyanDocumentService'
 import VergiTakvimi from '../components/VergiTakvimi'
+import EHacizPaneli from '../components/EHacizPaneli'
+import BorcuYokIcerik from '../components/BorcuYokIcerik'
+import TecilDilekcesiPaneli from '../components/TecilDilekcesiPaneli'
+import ItoIslemPaneli from '../components/ItoIslemPaneli'
+import EYoklamaPaneli from '../components/EYoklamaPaneli'
+import KurAltinBandi from '../components/KurAltinBandi'
 import ZReportManager from '../components/ZReportManager'
 import ExpenseUploader from '../components/ExpenseUploader'
 import ClientKiraStopaj from './ClientKiraStopaj'
@@ -80,7 +86,7 @@ const hazirOnbellek = new Map()
 
 export default function ClientPortal({ embedded = false, initialTab = null, ownerClientId = null }) {
   const [searchParams] = useSearchParams()
-  const { user, office, logout } = useAuth()
+  const { user, office, logout, updatePassword } = useAuth()
   const [activeTab, setActiveTab] = useState(initialTab || searchParams.get('tab') || 'anasayfa')
   const [sidebarAcik, setSidebarAcik] = useState(false)
   const [menuHover, setMenuHover] = useState(false)
@@ -113,6 +119,12 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
   }
   const [showProfileEdit, setShowProfileEdit] = useState(false)
   const [showEdevletSifre, setShowEdevletSifre] = useState(false)
+  // Portal Ayarlar: musteri kendi giris sifresini degistirir
+  const [sifreDegistirAcik, setSifreDegistirAcik] = useState(false)
+  const [yeniSifre, setYeniSifre] = useState('')
+  const [yeniSifreTekrar, setYeniSifreTekrar] = useState('')
+  const [sifreKaydediliyor, setSifreKaydediliyor] = useState(false)
+  const [sifreMesaj, setSifreMesaj] = useState(null) // { tip: 'ok'|'hata', metin }
   // 2.7.543: Namaz vakitleri/imsakiye gostersin mi? (varsayilan kapali, Ayarlar'dan acilir)
   const [namazGoster, setNamazGoster] = useState(() => localStorage.getItem('musteri_namaz_v1') === '1')
   const namazDegistir = acik => {
@@ -134,6 +146,12 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
   const spotifyDegistir = acik => {
     setSpotifyGoster(acik)
     try { localStorage.setItem('musteri_spotify_v1', acik ? '1' : '0') } catch (e) { /* yoksay */ }
+  }
+  // 2.8.459: Doviz & Altin kurlari ana ekranda gosterilsin mi? (varsayilan acik, Ayarlar'dan kapatilir)
+  const [kurlarGoster, setKurlarGoster] = useState(() => localStorage.getItem('musteri_kurlar_v1') !== '0')
+  const kurlarDegistir = acik => {
+    setKurlarGoster(acik)
+    try { localStorage.setItem('musteri_kurlar_v1', acik ? '1' : '0') } catch (e) { /* yoksay */ }
   }
   const [editProfile, setEditProfile] = useState({
     name: user?.name || '',
@@ -1438,6 +1456,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
     ...(clientDetail?.personel_modulu !== false ? [{ id: 'personel', label: 'Personel', icon: Users }] : []),
     ...(clientDetail?.etebligatlarim_modulu !== false ? [{ id: 'tebligatlarim', label: 'e-Tebligatlarım', icon: Inbox }] : []),
     { id: 'borclarim', label: 'Kamu Borçlarım', icon: Landmark },
+    { id: 'sgk-vergi', label: 'SGK / Vergi Belgeleri', icon: ShieldCheck },
     ...(clientDetail?.evraklarim_modulu !== false ? [{ id: 'documents', label: 'Evraklarım', icon: FolderOpen }] : []),
     ...(clientDetail?.beyannamelerim_modulu !== false ? [{ id: 'beyannamelerim', label: 'Beyannamelerim', icon: FileSearch }] : []),
     ...(clientDetail?.muhasebe_borcum_modulu !== false ? [{ id: 'borc', label: 'Muhasebe Borcum', icon: DollarSign }] : []),
@@ -1448,6 +1467,8 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
     { id: 'hesaplamalar', label: 'Hesaplamalar', icon: Calculator },
     { id: 'profile', label: 'Ayarlar', icon: User },
   ]
+  // SGK / Vergi Belgeleri sekmesinin alt sekmeleri: belgeler + tecil dilekçesi
+  const [sgkVergiAltSekme, setSgkVergiAltSekme] = useState('belgeler')
   // DVS e-Tebligatlari (admin/musteri tarafindan sorgulanip kaydedilenler).
   // Ana sayfa ozeti icin giriste bir kez yuklenir; tebligatlarim sekmesindeki
   // Yenile butonu ve sorgular tazeler.
@@ -1909,6 +1930,33 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
 
   const displayName = user?.name || clientDetail?.name || user?.company || 'Kullanıcı'
 
+  // Müşteri kendi giriş şifresini değiştirir (Ayarlar > Şifre Değiştir).
+  // Supabase oturumla çalışır; temp_password bayrağı AuthContext'te kalkar.
+  const sifreDegistir = async () => {
+    setSifreMesaj(null)
+    if (yeniSifre.length < 6) {
+      setSifreMesaj({ tip: 'hata', metin: 'Yeni şifre en az 6 karakter olmalıdır.' })
+      return
+    }
+    if (yeniSifre !== yeniSifreTekrar) {
+      setSifreMesaj({ tip: 'hata', metin: 'Şifreler eşleşmiyor.' })
+      return
+    }
+    setSifreKaydediliyor(true)
+    try {
+      const sonuc = await updatePassword(yeniSifre)
+      if (!sonuc?.success) throw new Error(sonuc?.error || 'Şifre değiştirilemedi')
+      setSifreMesaj({ tip: 'ok', metin: 'Şifreniz başarıyla değiştirildi.' })
+      setYeniSifre('')
+      setYeniSifreTekrar('')
+      setTimeout(() => { setSifreDegistirAcik(false); setSifreMesaj(null) }, 2000)
+    } catch (e) {
+      setSifreMesaj({ tip: 'hata', metin: e.message || 'Şifre değiştirilemedi.' })
+    } finally {
+      setSifreKaydediliyor(false)
+    }
+  }
+
   // Admin (embedded) modunda muhasebe odemesi ve hesaplamalar gosterilmez
   // (hesaplamalar sol menude bagimsiz olarak zaten var)
   const gorunurTablar = embedded
@@ -1919,6 +1967,17 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
     <div className="min-h-screen">
     <div className="flex min-h-screen">
       {/* ==================== SOL MENU ==================== */}
+      {/* Mobil ac/kapa butonu — telefonda/surfletde menüyü acar (lg ustunde gizli) */}
+      {!embedded && (
+        <button
+          onClick={() => setSidebarAcik(true)}
+          className="lg:hidden fixed top-3 left-3 z-40 bg-blue-800/90 border border-blue-600/40 text-white p-2.5 rounded-xl shadow-lg"
+          title="Menü"
+          aria-label="Menüyü aç"
+        >
+          <MenuIcon className="w-5 h-5" />
+        </button>
+      )}
       {sidebarAcik && !embedded && (
         <div className="fixed inset-0 bg-black/60 z-40 lg:hidden" onClick={() => setSidebarAcik(false)} />
       )}
@@ -2045,6 +2104,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
               {/* 2.7.543: saat + tarih + hava, altinda yan yana muzik rozetleri + namaz vakitleri (Ayarlar'dan acilir) */}
               <div className="flex flex-col items-center gap-3 order-3 md:order-none">
                 <HavaSaatKarti />
+                {kurlarGoster && <KurAltinBandi />}
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   {radyoGoster && <RadioUstBant />}
                   {ytMuzikGoster && <YouTubeMuzik />}
@@ -2331,6 +2391,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
             {clientId && (
               <VergiTakvimi
                 clientId={clientId}
+                beyanProfile={clientDetail?.beyan_profile || {}}
                 beyanDurumlari={clientDetail?.beyan_durumlari || {}}
                 onBeyanDurumlariUpdate={(updated) => {
                   setClientDetail(prev => prev ? { ...prev, beyan_durumlari: updated } : prev)
@@ -2338,6 +2399,8 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
               />
             )}
           </div>
+
+          {clientId && <EHacizPaneli key={clientId} clientId={clientId} />}
 
           {/* e-Tebligatlar ozeti: vergi ve sgk ayri ayri listelenir */}
           <div className="bg-blue-900/30 border border-blue-700/30 rounded-2xl p-5 lg:p-6">
@@ -3063,6 +3126,62 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
         )
       })()}
 
+      {activeTab === 'sgk-vergi' && (
+        <div className="space-y-4">
+          <div>
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-6 h-6 text-emerald-400" /> SGK / Vergi Belgeleri
+            </h2>
+            <p className="text-gray-400 text-sm mt-1">
+              SGK e-Borcu Yoktur belgesi, vergi borcu yoktur yazısı ve mükellefiyet yazısı taleplerinizi buradan oluşturabilirsiniz.
+            </p>
+          </div>
+          {clientId ? (
+            <div className="space-y-4">
+              <div className="inline-flex flex-wrap rounded-xl border border-blue-700/40 overflow-hidden">
+                {[
+                  { id: 'belgeler', ad: 'Belgeler (SGK / Vergi)' },
+                  { id: 'eyoklama', ad: 'e-Yoklama / e-Denetim' },
+                  { id: 'tecil', ad: 'Taksitlendirme / Tecil Dilekçesi' },
+                  { id: 'ito', ad: 'İTO İşlemleri' },
+                ].map(s => (
+                  <button key={s.id} type="button" onClick={() => setSgkVergiAltSekme(s.id)}
+                    className={`px-4 py-2 text-sm font-medium transition ${sgkVergiAltSekme === s.id ? 'bg-emerald-600 text-white' : 'bg-blue-950/40 text-gray-300 hover:bg-blue-800/40'}`}>
+                    {s.ad}
+                  </button>
+                ))}
+              </div>
+              {sgkVergiAltSekme === 'eyoklama' ? (
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-blue-700/30 bg-blue-900/30 p-4">
+                    <p className="text-xs text-blue-300">
+                      Dijital Vergi Dairesi (Bilgilerim &gt; e-Yoklamalarım) üzerinden adınıza düzenlenen e-Yoklama ve e-Denetim tutanaklarını sorgulayabilir, görüntüleyebilir ve indirebilirsiniz.
+                    </p>
+                  </div>
+                  <EYoklamaPaneli clientId={clientId} />
+                </div>
+              ) : sgkVergiAltSekme === 'tecil' ? (
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-blue-700/30 bg-blue-900/30 p-4">
+                    <p className="text-xs text-blue-300">
+                      Seri:B Sıra No:21 Tahsilat Genel Tebliği kapsamında taksitlendirme/tecil başvurunuzu buradan yapabilirsiniz.
+                      Onay için kayıtlı cep telefonunuza gelen SMS kodunu girmeniz istenir.
+                    </p>
+                  </div>
+                  <TecilDilekcesiPaneli clientId={clientId} client={clientDetail || {}} musteriModu />
+                </div>
+              ) : sgkVergiAltSekme === 'ito' ? (
+                <ItoIslemPaneli clientId={clientId} client={clientDetail || {}} musteriModu />
+              ) : (
+                <BorcuYokIcerik clientId={clientId} client={clientDetail || {}} baslangicSekme="sgk" />
+              )}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-blue-700/30 bg-blue-900/30 p-6 text-sm text-blue-200">Müşteri kaydınız bulunamadı.</div>
+          )}
+        </div>
+      )}
+
       {activeTab === 'tebligatlarim' && (
         <div className="space-y-6">
           <div className="flex items-center justify-between flex-wrap gap-3">
@@ -3641,6 +3760,7 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
           {/* Vergi Takvimi */}
           <VergiTakvimi
             clientId={clientId}
+            beyanProfile={clientDetail?.beyan_profile || {}}
             beyanDurumlari={clientDetail?.beyan_durumlari || {}}
             onBeyanDurumlariUpdate={(updated) => {
               setClientDetail(prev => prev ? { ...prev, beyan_durumlari: updated } : prev)
@@ -4022,6 +4142,92 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
                     ? (showEdevletSifre ? (clientDetail?.edevlet_pass || user?.edevlet_pass) : '••••••••')
                     : 'Kayıtlı değil — Düzenle\'den ekleyin'}
                 </p>
+              </div>
+
+              {/* Giris sifresi: musteri kendi portal sifresini degistirir */}
+              <div className="bg-blue-900/20 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center space-x-3">
+                    <KeyRound className="w-4 h-4 text-gray-500" />
+                    <span className="text-gray-400 text-sm">Giriş Şifresi</span>
+                  </div>
+                  {!sifreDegistirAcik && (
+                    <button
+                      type="button"
+                      onClick={() => { setSifreDegistirAcik(true); setSifreMesaj(null) }}
+                      className="text-yellow-400 hover:text-yellow-300 text-xs font-medium"
+                    >
+                      Değiştir
+                    </button>
+                  )}
+                </div>
+
+                {sifreDegistirAcik ? (
+                  <div className="space-y-2">
+                    <input
+                      type="password"
+                      value={yeniSifre}
+                      onChange={(e) => setYeniSifre(e.target.value)}
+                      placeholder="Yeni şifre (en az 6 karakter)"
+                      autoComplete="new-password"
+                      className="w-full bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400"
+                    />
+                    <input
+                      type="password"
+                      value={yeniSifreTekrar}
+                      onChange={(e) => setYeniSifreTekrar(e.target.value)}
+                      placeholder="Yeni şifre (tekrar)"
+                      autoComplete="new-password"
+                      className="w-full bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400"
+                    />
+                    {sifreMesaj && (
+                      <p className={`text-xs ${sifreMesaj.tip === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {sifreMesaj.metin}
+                      </p>
+                    )}
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={sifreDegistir}
+                        disabled={sifreKaydediliyor}
+                        className="flex-1 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-blue-950 rounded-lg px-3 py-2 text-sm font-semibold transition-colors"
+                      >
+                        {sifreKaydediliyor ? 'Kaydediliyor...' : 'Kaydet'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setSifreDegistirAcik(false); setSifreMesaj(null); setYeniSifre(''); setYeniSifreTekrar('') }}
+                        disabled={sifreKaydediliyor}
+                        className="px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-white border border-blue-700/40 transition-colors"
+                      >
+                        Vazgeç
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-white font-medium">••••••••</p>
+                )}
+              </div>
+              {/* 2.8.459: Doviz + Altin kurlari ac-kapa (varsayilan acik) */}
+              <div className="bg-blue-900/20 rounded-xl p-4 md:col-span-2">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-start space-x-3">
+                    <span className="text-2xl leading-none" aria-hidden="true">💱</span>
+                    <div>
+                      <span className="text-gray-300 text-sm font-medium">Döviz &amp; Altın Kurları</span>
+                      <p className="text-gray-500 text-xs mt-0.5">Açık olursa ana ekranda tarih/saat kartının altında döviz ve altın fiyatları şeridi gösterilir. Döviz kurları TCMB, altın fiyatları Harem Altın kaynaklıdır.</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={kurlarGoster}
+                    onClick={() => kurlarDegistir(!kurlarGoster)}
+                    className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${kurlarGoster ? 'bg-emerald-500' : 'bg-blue-700/60'}`}
+                  >
+                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${kurlarGoster ? 'translate-x-6' : 'translate-x-1'}`} />
+                  </button>
+                </div>
               </div>
               {/* 2.7.543: Namaz vakitleri / imsakiye ac-kapa (varsayilan kapali) */}
               <div className="bg-blue-900/20 rounded-xl p-4 md:col-span-2">

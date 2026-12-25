@@ -36,8 +36,13 @@ export function getBeyanDocumentKeys(year, month, type) {
 
 function versionedUrl(url) {
   if (!url) return url
-  const base = url.split('?')[0]
-  return `${base}?v=${Date.now()}`
+  // NOT: base=url.split('?')[0] YAPMA — drive URL'lerindeki ?id=... kaybolur.
+  // Eski bozuk kayitlari (?id=ABC?v=123) da onarir.
+  const temiz = String(url)
+    .replace(/([?&])v=\d+(?=&|$)/g, '')
+    .replace(/\?&/, '?')
+    .replace(/[?&]$/, '')
+  return temiz + (temiz.includes('?') ? '&' : '?') + 'v=' + Date.now()
 }
 
 /**

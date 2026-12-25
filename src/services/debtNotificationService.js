@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase'
+﻿import { supabase } from '../lib/supabase'
 import { getAccountingFee, getPayments, hesaplaBorcOzeti, getBankInfo, getBankAccounts, buildBorcMesaji, getActivePaymentProvider } from './paymentService'
 import { getWhatsAppConfig, getSMTPConfig, getSettings } from './settingsService'
 import { getWhatsAppChannel, openWhatsAppWeb } from './whatsappService'
@@ -156,7 +156,7 @@ export async function buildDebtPayload(clientId, { settings = null, bankInfo = n
     if (client?.phone) waNumbers.push(client.phone)
     if (Array.isArray(client?.phonenumbers)) {
       client.phonenumbers.forEach(pn => {
-        if (pn.isWhatsapp && pn.phone && !waNumbers.includes(pn.phone)) waNumbers.push(pn.phone)
+        if (pn.isWhatsapp !== false && pn.phone && !waNumbers.includes(pn.phone)) waNumbers.push(pn.phone)
       })
     }
 
@@ -222,7 +222,7 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
       
       if (client?.phonenumbers && Array.isArray(client.phonenumbers)) {
         client.phonenumbers.forEach(pn => {
-          if (pn.isWhatsapp && pn.phone && !waNumbers.includes(pn.phone)) {
+          if (pn.isWhatsapp !== false && pn.phone && !waNumbers.includes(pn.phone)) {
             waNumbers.push(pn.phone)
           }
         })

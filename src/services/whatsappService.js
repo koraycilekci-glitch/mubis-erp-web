@@ -17,6 +17,68 @@ function normalizePhone(phone) {
   return cleaned
 }
 
+// ---- Müşteri iletişim listeleri (TÜM kişiler) -----------------------------
+// Müşteri kartında birden fazla kişi/numara ve birden fazla e-posta olabilir.
+// WA işaretli (isWhatsapp !== false) tüm numaralara, tüm e-posta adreslerine
+// gönderim yapılır. Aynı numara/adres bir kez işlenir.
+export function musteriWhatsAppNumaralari(client) {
+  if (!client) return []
+  const liste = Array.isArray(client.phoneNumbers) ? client.phoneNumbers : []
+  const gorulen = new Set()
+  const sonuc = []
+  const ekle = (phone, name = '') => {
+    const anahtar = normalizePhone(phone)
+    if (!anahtar || anahtar.length < 12 || gorulen.has(anahtar)) return
+    gorulen.add(anahtar)
+    sonuc.push({ phone: String(phone || '').trim(), name: String(name || '').trim(), anahtar })
+  }
+  for (const kisi of liste) {
+    if (!kisi || typeof kisi !== 'object') continue
+    if (kisi.isWhatsapp === false) continue
+    ekle(kisi.phone, kisi.name)
+  }
+  if (client.phone) ekle(client.phone)
+  return sonuc
+}
+
+export function musteriEpostaAdresleri(client) {
+  if (!client) return []
+  const liste = Array.isArray(client.emails) ? client.emails : []
+  const gorulen = new Set()
+  const sonuc = []
+  const ekle = (adres) => {
+    const temiz = String(adres || '').trim()
+    if (!temiz || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(temiz)) return
+    const anahtar = temiz.toLowerCase()
+    if (gorulen.has(anahtar)) return
+    gorulen.add(anahtar)
+    sonuc.push(temiz)
+  }
+  for (const kayit of liste) {
+    if (typeof kayit === 'string') ekle(kayit)
+    else if (kayit && typeof kayit === 'object') ekle(kayit.email || kayit.adres)
+  }
+  if (client.email) ekle(client.email)
+  return sonuc
+}
+
+// clientId verildiğinde müşteri kartındaki TÜM alıcıları döndürür.
+async function musteriIletisim(clientId) {
+  if (!clientId) return null
+  try {
+    const { getClientById } = await import('./clientService')
+    const client = await getClientById(clientId)
+    if (!client) return null
+    return {
+      telefonlar: musteriWhatsAppNumaralari(client),
+      adresler: musteriEpostaAdresleri(client),
+      client
+    }
+  } catch {
+    return null
+  }
+}
+
 export function getWhatsAppChannel(settings) {
   if (settings?.whatsapp_channel === 'web') return 'web'
   if (settings?.whatsapp_channel === 'masaustu') return 'masaustu'
@@ -27,9 +89,50 @@ export function getWhatsAppChannel(settings) {
  * Ayarlardaki kanala gore WhatsApp gonderimi yapar.
  * - api: WhatsApp Business API uzerinden dosya eki ile gonderir.
  * - web: web.whatsapp.com uzerinden link iceren hazir mesaj acar.
+ *
+ * ÇOKLU ALICI: `clientId` verilirse müşteri kartındaki WA işaretli TÜM
+ * numaralara gönderilir (phone ile verilen numara da dahil).
  */
-export async function sendDocumentViaWhatsAppChannel({
+export async function sendDocumentViaWhatsAppChannel(secenekler) {
+  const { clientId } = secenekler
+  if (clientId && secenekler.tumNumaralar === true) {
+    const iletisim = await musteriIletisim(clientId)
+    const numaralar = []
+    const gorulen = new Set()
+    const ekle = (p) => {
+      const n = normalizePhone(p)
+      if (!n || n.length < 12 || gorulen.has(n)) return
+      gorulen.add(n)
+      numaralar.push(n)
+    }
+    if (secenekler.phone) ekle(secenekler.phone)
+    for (const k of (iletisim?.telefonlar || [])) ekle(k.phone)
+    if (numaralar.length > 1) {
+      const basarili = []
+      const hatali = []
+      let son = null
+      for (const n of numaralar) {
+        try {
+          const r = await sendDocumentViaWhatsAppTek({ ...secenekler, phone: n })
+          son = r
+          if (r?.ok === false) hatali.push({ phone: n, not: r?.not || r?.reason || 'gönderilemedi' })
+          else basarili.push(n)
+        } catch (e) {
+          hatali.push({ phone: n, not: e?.message || 'gönderilemedi' })
+        }
+      }
+      if (!basarili.length) {
+        return { ok: false, coklu: true, gonderilen: [], hatali, not: hatali[0]?.not || 'WhatsApp gönderilemedi.' }
+      }
+      return { ...(son || {}), ok: true, coklu: true, gonderilen: basarili, hatali }
+    }
+  }
+  return sendDocumentViaWhatsAppTek(secenekler)
+}
+
+async function sendDocumentViaWhatsAppTek({
   phone,
+  grup = '',
   documentUrl,
   documentName,
   caption,
@@ -40,7 +143,9 @@ export async function sendDocumentViaWhatsAppChannel({
   documentType,
   settings = null
 }) {
-  const channel = getWhatsAppChannel(settings)
+  const grupAdi = String(grup || '').replace(/\s+/g, ' ').trim()
+  const hedefLog = grupAdi ? `grup:${grupAdi}` : normalizePhone(phone)
+  const channel = grupAdi ? 'web' : getWhatsAppChannel(settings)
 
   // 2.7.172: WINDOWS WHATSAPP UYGULAMASI — whatsapp:// derin baglantisiyla
   // masastu programdan otomatik gonderim (yardimci program >= 2.7.172).
@@ -55,7 +160,7 @@ export async function sendDocumentViaWhatsAppChannel({
         await logSend({
           clientId, beyanType, year, month, documentType,
           channel: 'whatsapp_desktop',
-          target: normalizePhone(phone),
+          target: hedefLog,
           status: 'sent',
           messageId: ''
         })
@@ -67,12 +172,67 @@ export async function sendDocumentViaWhatsAppChannel({
   }
 
   if (channel === 'web') {
-    const message = [
-      caption || 'Merhaba, dosyaniz asagidaki linktedir:',
-      documentUrl
-    ].join('\n')
+    const aciklama = caption || 'Merhaba, dosyaniz ektedir.'
+    let result = null
 
-    const result = await openWhatsAppWeb({ phone, message })
+    if (documentUrl) {
+      // 2.8.450 KRİTİK: PDF gönderilemediğinde SESSİZCE linke düşmek YASAK.
+      // Eskiden linke düşüp durumu yine "sent" yazıyordu; müşteriye PDF değil
+      // link gidiyor, ekranda "gönderildi" görünüyordu. Artık:
+      //   1) Belge olarak gönderilir,
+      //   2) geçici/teknik bir nedenle başarısızsa BİR KEZ daha denenir,
+      //   3) yine olmazsa ok:false + net mesaj döner (durum "failed" yazılır).
+      // Belge gerçekten yoksa (404/410) hemen net hata ver — boşa denemeyiz.
+      let belgeYok = false
+      try {
+        const h = await fetch(documentUrl, { method: 'HEAD' })
+        if (h.status === 404 || h.status === 410) belgeYok = true
+      } catch { /* HEAD desteklenmiyorsa devam */ }
+      if (belgeYok) {
+        const sonucEksik = {
+          ok: false, channel: 'whatsapp_web', otomatik: false, belge: false, linkYedek: false,
+          reason: 'dosya-yok', not: "Belge sunucuda bulunamadı (404). PDF yüklenmemiş olabilir; gönderim yapılmadı."
+        }
+        await logSend({
+          clientId, beyanType, year, month, documentType,
+          channel: 'whatsapp_web', target: hedefLog, status: 'failed',
+          errorMessage: sonucEksik.not, messageId: ''
+        })
+        return sonucEksik
+      }
+      const belge = { url: documentUrl, ad: documentName || 'belge.pdf' }
+      // VPS (veya secili makine) disinda yerel tarayicida WhatsApp ACMA:
+      // VPS'e ulasilamazsa net hata don, bilgisayarda WhatsApp Web acma.
+      result = await openWhatsAppWeb({ phone, grup: grupAdi, message: aciklama, dosya: belge, fallbackOnHelperFailure: false })
+      if (result?.ok === false) {
+        const neden = String(result.reason || result.not || '')
+        const gecici = /dosya-indirilemedi|dosya-yuklenemedi|zaman-asimi|timeout|yuklenemedi|baglanti|sayfasi kapatildi|sayfa kapandi|VPS_IS_BULUNAMADI|is-bulunamadi|crash|target closed/i.test(neden)
+        if (gecici) {
+          // Gecici yardimci sekme/sunucu hatasi: birkac saniye bekleyip bir kez
+          // daha dene (VPS yardimcisi yeniden acilirken is kaydi kaybolabilir).
+          for (let deneme = 1; deneme <= 2 && result?.ok === false; deneme++) {
+            console.warn(`[whatsapp-web] belge gonderilemedi, ${deneme}. tekrar deneniyor:`, neden)
+            await new Promise(r => setTimeout(r, 2500 * deneme))
+            const tekrar = await openWhatsAppWeb({ phone, grup: grupAdi, message: aciklama, dosya: belge, fallbackOnHelperFailure: false })
+            if (tekrar?.ok !== false) { result = tekrar; break }
+            const yeniNeden = String(tekrar?.reason || tekrar?.not || '')
+            if (!/sayfasi kapatildi|sayfa kapandi|VPS_IS_BULUNAMADI|is-bulunamadi|target closed/i.test(yeniNeden)) { result = tekrar; break }
+          }
+        }
+      }
+      if (result?.ok === false) {
+        const neden = String(result.reason || result.not || '').trim()
+        result = {
+          ...result,
+          ok: false,
+          belge: false,
+          linkYedek: false,
+          not: `Belge WhatsApp'tan gönderilemedi${neden ? ` (${neden})` : ''}. Yardımcı programı güncelleyin (2.8.440+) ve tekrar deneyin. Link gönderilmedi.`
+        }
+      }
+    } else {
+      result = await openWhatsAppWeb({ phone, grup: grupAdi, message: aciklama, fallbackOnHelperFailure: false })
+    }
 
     const basarili = result?.ok !== false
     await logSend({
@@ -82,7 +242,7 @@ export async function sendDocumentViaWhatsAppChannel({
       month,
       documentType,
       channel: 'whatsapp_web',
-      target: normalizePhone(phone),
+      target: hedefLog,
       status: basarili ? (result?.otomatik ? 'sent' : 'pending') : 'failed',
       errorMessage: basarili ? '' : (result?.not || result?.reason || 'WhatsApp Web gonderimi yapilamadi'),
       messageId: ''
@@ -203,8 +363,61 @@ export async function sendDocumentToWhatsApp({
 
 /**
  * Kendi /api/send-email endpoint'imiz uzerinden mail gonderir.
+ *
+ * ÇOKLU ALICI: `tumAdresler: true` + `clientId` verilirse müşteri kartındaki
+ * TÜM e-posta adreslerine gönderilir (toEmail de dahil, tekrarlar ayıklanır).
  */
-export async function sendEmail({
+export async function sendEmail(secenekler) {
+  const { clientId } = secenekler
+  // Alıcı listesi: verilen adres(ler) + müşteri kartındaki tüm adresler
+  const verilen = []
+  const kaynak = secenekler.toEmail
+  if (Array.isArray(kaynak)) verilen.push(...kaynak)
+  else if (kaynak) verilen.push(kaynak)
+  let adresler = []
+  // tumAdresler: çağıran taraf zaten adres adres döngü kurmuyorsa true verilir.
+  // Böylece müşteri kartındaki TÜM e-postalara tek çağrıda gönderilir ve
+  // dış döngüyle birlikte kullanıldığında mükerrer gönderim olmaz.
+  if (clientId && secenekler.tumAdresler === true) {
+    const iletisim = await musteriIletisim(clientId)
+    if (iletisim) adresler = iletisim.adresler
+  }
+  const birlesik = []
+  const gorulen = new Set()
+  for (const adres of [...verilen, ...adresler]) {
+    const temiz = String(adres || '').trim()
+    if (!temiz || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(temiz)) continue
+    const anahtar = temiz.toLowerCase()
+    if (gorulen.has(anahtar)) continue
+    gorulen.add(anahtar)
+    birlesik.push(temiz)
+  }
+  if (!birlesik.length) throw new Error('E-posta adresi bulunamadı.')
+  if (birlesik.length === 1) return sendEmailTek({ ...secenekler, toEmail: birlesik[0] })
+
+  // Birden fazla alıcı: her birine ayrı ayrı gönder
+  const sonuclar = []
+  const hatalar = []
+  for (const adres of birlesik) {
+    try {
+      sonuclar.push({ adres, sonuc: await sendEmailTek({ ...secenekler, toEmail: adres }) })
+    } catch (e) {
+      hatalar.push({ adres, hata: e?.message || 'gönderilemedi' })
+    }
+  }
+  if (!sonuclar.length) throw new Error(hatalar[0]?.hata || 'E-posta gönderilemedi.')
+  // 2.8.452: Kısmi başarı "tam gönderildi" sayılmasın. Bir alıcı even
+  // başarısızsa ok=false döner ve hatalar listesi çağırana iletilir.
+  return {
+    ok: hatalar.length === 0,
+    channel: sonuclar[0].sonuc?.channel,
+    adresler: sonuclar.map(s => s.adres),
+    hatali: hatalar,
+    coklu: true
+  }
+}
+
+async function sendEmailTek({
   toEmail,
   toName,
   subject,
@@ -231,6 +444,25 @@ export async function sendEmail({
     throw new Error('SMTP ayarlari eksik. Lutfen Ayarlar > Iletisim kismindan girin.')
   }
 
+  // 2.8.471 KRITIK: Ek URL'leri MUTLAK olmali. `beyan_durumlari` icindeki
+  // tahakkuk URL'leri goreli (/api/drive-dosya?id=...). VPS/Cloudflare
+  // yardimcisi goreli URL'i fetch edemiyor, hata sessizce yutulup mail
+  // EKSIZ gonderiliyor ve "gonderildi" yaziliyordu (TURAN OTO Kasim 2026).
+  const mutlakUrl = (ham) => {
+    const u = String(ham || '').trim()
+    if (!u) return ''
+    if (/^https?:\/\//i.test(u)) return u
+    const taban = (typeof window !== 'undefined' && window.location?.origin)
+      ? window.location.origin
+      : 'https://mubiserp.com'
+    return `${taban}${u.startsWith('/') ? '' : '/'}${u}`
+  }
+  const eklenecekBelgeler = (Array.isArray(documents) && documents.length
+    ? documents
+    : (documentUrl ? [{ url: documentUrl, name: documentType === 'tahakkuk' ? 'tahakkuk.pdf' : 'belge.pdf' }] : []))
+    .filter(d => d && d.url)
+    .map(d => ({ ...d, url: mutlakUrl(d.url) }))
+
   // 2.7.171: ONCE LOKAL YARDIMCI — Cloudflare Workers raw SMTP acamadigi
   // icin e-posta nodemailer'la lokal yardimci programdan gider (PDF ekleri
   // URL'den indirilip eklenir). Yardimci yoksa eski /api/send-email yolu
@@ -249,9 +481,14 @@ export async function sendEmail({
       subject,
       mesaj: message,
       html: emailStyle === 'announcement' ? createAnnouncementEmailHtml({ subject, message }) : undefined,
-      documents: documents || (documentUrl ? [{ url: documentUrl, name: 'belge.pdf' }] : [])
+      documents: eklenecekBelgeler
     }, 120000, fallbackOnHelperFailure ? {} : { yerelYedek: false })
     if (res?.ok) {
+      // 2.8.471: Istenen eklerden biri bile indirilemediyse "gonderildi" deme;
+      // /api/send-email yedegine dus (oradan da olmazsa hata yukari cikar).
+      if (Number(res.ekHata) > 0) {
+        throw new Error(`Mail eklerinin ${res.ekHata} tanesi indirilemedi`)
+      }
       await logSend({
         clientId,
         beyanType,
@@ -260,9 +497,10 @@ export async function sendEmail({
         documentType,
         channel: 'email',
         target: toEmail,
-        status: 'sent'
+        status: 'sent',
+        messageId: res.messageId || ''
       })
-      return { ok: true, channel: 'yardimci', ekAdet: res.ekAdet }
+      return { ok: true, channel: 'yardimci', ekAdet: res.ekAdet, messageId: res.messageId || '' }
     }
     throw new Error(res?.error || res?.reason || 'Yardimci program mail gonderemedi')
   } catch (yardimciHatasi) {
@@ -276,8 +514,8 @@ export async function sendEmail({
     subject,
     message,
     emailStyle,
-    documentUrl,
-    documents,
+    documentUrl: eklenecekBelgeler[0]?.url || mutlakUrl(documentUrl),
+    documents: eklenecekBelgeler,
     clientId,
     beyanType,
     year,
@@ -302,7 +540,8 @@ export async function sendEmail({
       documentType,
       channel: 'email',
       target: toEmail,
-      status: 'sent'
+      status: 'sent',
+      messageId: data?.messageId || ''
     })
 
     return data
@@ -371,9 +610,58 @@ async function logSend({
  * Yardimci yoksa eski davranis: tarayicida hazir mesaj acilir, gonderi kullanici basar.
  * Otomatik PDF eklenemez; sadece metin ve link gonderilir.
  */
-export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackOnHelperFailure = true }) {
-  const to = normalizePhone(phone)
-  if (!to) throw new Error('Gecerli telefon numarasi bulunamadi')
+export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackOnHelperFailure = true, clientId = null, tumNumaralar = false, dosya = null, grup = '' }) {
+  const mesaj = message || ''
+  // 2.8.470: Müşteri bazlı WhatsApp grubuna gönderim. `grup` verilirse
+  // müşteri numaralarına ek olarak (veya yerine) grup sohbetine gider.
+  if (grup) {
+    return openWhatsAppWebTek({ phone, grup, message: mesaj, kaynak, fallbackOnHelperFailure, dosya })
+  }
+
+  // ÇOKLU ALICI: tumNumaralar + clientId verilirse müşteri kartındaki WA
+  // işaretli TÜM numaralara gönderilir (phone ile verilen numara da dahil).
+  // Dışarıda numara numara döngü kuruluyorsa bu bayrak KULLANILMAZ (mükerrer
+  // gönderim olmasın).
+  if (clientId && tumNumaralar === true) {
+    const iletisim = await musteriIletisim(clientId)
+    const numaralar = []
+    const gorulen = new Set()
+    const ekle = (p) => {
+      const n = normalizePhone(p)
+      if (!n || n.length < 12 || gorulen.has(n)) return
+      gorulen.add(n)
+      numaralar.push(n)
+    }
+    if (phone) ekle(phone)
+    for (const k of (iletisim?.telefonlar || [])) ekle(k.phone)
+    if (!numaralar.length) throw new Error('Gecerli telefon numarasi bulunamadi')
+    if (numaralar.length === 1) {
+      return openWhatsAppWebTek({ phone: numaralar[0], message: mesaj, kaynak, fallbackOnHelperFailure, dosya })
+    }
+    const basarili = []
+    const hatali = []
+    for (const n of numaralar) {
+      try {
+        const r = await openWhatsAppWebTek({ phone: n, message: mesaj, kaynak, fallbackOnHelperFailure, dosya })
+        if (r?.ok === false) hatali.push({ phone: n, not: r?.not || r?.reason || 'gönderilemedi' })
+        else basarili.push(n)
+      } catch (e) {
+        hatali.push({ phone: n, not: e?.message || 'gönderilemedi' })
+      }
+    }
+    if (!basarili.length) {
+      return { ok: false, channel: 'whatsapp_web', otomatik: false, coklu: true, gonderilen: [], hatali, not: hatali[0]?.not || 'WhatsApp gönderilemedi.' }
+    }
+    return { ok: true, channel: 'whatsapp_web', otomatik: true, coklu: true, gonderilen: basarili, hatali }
+  }
+
+  return openWhatsAppWebTek({ phone, message: mesaj, kaynak, fallbackOnHelperFailure, dosya })
+}
+
+async function openWhatsAppWebTek({ phone, grup = '', message, kaynak = null, fallbackOnHelperFailure = true, dosya = null }) {
+  const grupAdi = String(grup || '').replace(/\s+/g, ' ').trim()
+  const to = grupAdi ? '' : normalizePhone(phone)
+  if (!to && !grupAdi) throw new Error('Gecerli telefon numarasi veya grup adi bulunamadi')
   const mesaj = message || ''
 
   // 2.8.35: Gonderim makinesi secimi (Ayarlar > Iletisim > WhatsApp Web):
@@ -396,11 +684,31 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackO
   // 1) Yardimci program varsa tam otomatik gonderim (GONDER tusuna otomatik basar)
   let yardimciHata = ''
   let yardimciSonuc = null
+  // 2.8.440: dosya verildiyse yardimci belge olarak gonderir (5 dk zaman asimi).
+  // KRITIK: Yardimci (ozellikle VPS'teki Node sureci) goreli URL'i (/api/drive-dosya...)
+  // cozemez — fetch hatasi verir ("dosya-indirilemedi"). Bu yuzden adres her
+  // zaman mutlak URL olarak gonderilir.
+  const mutlakBelgeUrl = (ham) => {
+    const u = String(ham || '').trim()
+    if (!u) return ''
+    if (/^https?:\/\//i.test(u)) return u
+    const taban = (typeof window !== 'undefined' && window.location?.origin)
+      ? window.location.origin
+      : 'https://mubiserp.com'
+    return `${taban}${u.startsWith('/') ? '' : '/'}${u}`
+  }
+  const dosyaParam = dosya && (dosya.url || dosya.yol)
+    ? (dosya.yol && !dosya.url
+        ? { yol: dosya.yol, ad: dosya.ad || dosya.name || 'belge.pdf' }
+        : { url: mutlakBelgeUrl(dosya.url), ad: dosya.ad || dosya.name || 'belge.pdf' })
+    : null
+  const zamanAsimi = dosyaParam ? 5 * 60 * 1000 : 3 * 60 * 1000
   try {
     const gonder = hedefKaynak === 'vps'
-      ? (p) => yardimciIsSunucu('whatsapp-web-gonder', p, 3 * 60 * 1000, undefined, fallbackOnHelperFailure ? {} : { yerelYedek: false })
-      : (p) => gibYardimciIs('whatsapp-web-gonder', p, 3 * 60 * 1000, fallbackOnHelperFailure ? {} : { yerelYedek: false })
-    const res = await gonder({ telefon: to, mesaj })
+      ? (p) => yardimciIsSunucu('whatsapp-web-gonder', p, zamanAsimi, undefined, fallbackOnHelperFailure ? {} : { yerelYedek: false })
+      : (p) => gibYardimciIs('whatsapp-web-gonder', p, zamanAsimi, fallbackOnHelperFailure ? {} : { yerelYedek: false })
+    const hedefParam = grupAdi ? { grup: grupAdi } : { telefon: to }
+    const res = await gonder(dosyaParam ? { ...hedefParam, mesaj, dosya: dosyaParam } : { ...hedefParam, mesaj })
     yardimciSonuc = res
     if (res?.ok) {
       // 2.8.394: teslim durumu (gonderildi/iletildi/okundu) arayuze tasinir.
@@ -409,8 +717,23 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackO
         channel: 'whatsapp_web',
         otomatik: true,
         kaynak: hedefKaynak,
+        grup: grupAdi || res.grup || '',
         teslimDurumu: res.teslimDurumu || 'gonderildi',
-        teslimIkonlari: res.teslimIkonlari || ''
+        teslimIkonlari: res.teslimIkonlari || '',
+        belge: !!res.belge,
+        dosya: res.dosya || dosyaParam?.ad || ''
+      }
+    }
+    // 2.8.440: Eski yardimci surumu "dosya" parametresini bilmiyorsa metin
+    // gonderir (belge gitmez). Bu durumu ayirt edip cagirana bildir.
+    if (dosyaParam && /dosya-tur-desteklenmiyor|dosya-indirilemedi|dosya-yuklenemedi|dosya-gonderilemedi|dosya-boyut-asildi/.test(String(res?.reason || ''))) {
+      return {
+        ok: false,
+        channel: 'whatsapp_web',
+        otomatik: false,
+        kaynak: hedefKaynak,
+        reason: res?.reason || 'dosya-gonderilemedi',
+        not: res?.not || 'Belge WhatsApp uzerinden gonderilemedi. Yardimci programi guncelleyin (2.8.440+).'
       }
     }
     // QR girisi gerekli: yardimci Chrome penceresi acik; fallback YAPILMAZ
@@ -485,6 +808,18 @@ export async function openWhatsAppWeb({ phone, message, kaynak = null, fallbackO
     }
   }
   return { ok: false, channel: 'whatsapp_web', otomatik: false, kaynak: hedefKaynak, reason: yardimciHata || 'gonderim-yapilamadi', not: 'Otomatik gönderim yapılamadı (' + (yardimciHata || 'bilinmeyen hata') + '). Yardımcı programı (VPS/yerel) kontrol edin.' }
+}
+
+/**
+ * 2.8.470: VPS WhatsApp Web'deki sohbet/grup listesini getirir.
+ * Müşteri kartına grup adı eşlerken otomatik tamamlama için kullanılır.
+ */
+export async function vpsWhatsAppSohbetleri(arama = '') {
+  try {
+    const res = await yardimciIsSunucu('whatsapp-web-sohbetler', { arama }, 60 * 1000)
+    if (!res?.ok) return []
+    return Array.isArray(res.sohbetler) ? res.sohbetler : []
+  } catch { return [] }
 }
 
 /**

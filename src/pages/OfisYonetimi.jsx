@@ -306,21 +306,30 @@ function OfisDetayModal({ ofis, onClose, onDone, onError }) {
     ...(ofis.personel_yetkileri || {})
   }))
 
-  const yetkiAcik = (anahtar) => anahtar === '/admin' ? true : !!yetkiler[anahtar]
+  const yetkiAcik = (anahtar) => {
+    if (anahtar === '/admin') return true
+    // 2.8.432: yetki haritasinda anahtar YOKSA varsayilan gecerli
+    // (menu'ye sonradan eklenen sayfalar eski haritalarda yok). Bu yuzden
+    // Ofis Yonetimi ekrani da ayni varsayilani gosterir; admin kapattiysa
+    // anahtar acikca false yazilir.
+    if (yetkiler[anahtar] === undefined) return VARSAYILAN_YETKI[anahtar] === true
+    return yetkiler[anahtar] === true
+  }
   const yetkiDegistir = (anahtar, acik) => setYetkiler(y => {
-    const n = { ...y }
-    if (acik) n[anahtar] = true
-    else delete n[anahtar]
+    // Anahtar silinmez: false olarak yazilir ki "varsayilan acik" sayfalari
+    // (ornegin Tevkifatli Faturalar) admin gercekten kapatabilsin.
+    const n = { ...y, [anahtar]: !!acik }
     return n
   })
   const tumunuDegistir = (acik) => {
-    if (!acik) { setYetkiler({}); return }
     const n = {}
     for (const m of MENU) {
       if (m.superAdminOnly) continue
-      n[m.id || m.to] = true
-      ;(m.children || []).forEach(c => { n[c.to] = true })
+      if (m.id || m.to) n[m.id || m.to] = !!acik
+      ;(m.children || []).forEach(c => { n[c.to] = !!acik })
     }
+    // 2.8.432: "tumu kapali" durumunda da anahtarlar false yazilir; aksi halde
+    // varsayilani acik sayfalar (Tevkifatli Faturalar vb.) acik kalirdi.
     setYetkiler(n)
   }
   // --------------------------------------------------------------------

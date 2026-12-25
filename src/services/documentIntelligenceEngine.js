@@ -40,14 +40,28 @@ export async function analyzeDocument(pdfUrl) {
 // Sunucu PDF metnini cikaramazsa (Vercel bundle/OCR sorunlari) tarayicida
 // pdfjs ile metin cikarip tekrar dener. Taranan goruntü belgelerde bu da
 // basarisiz olur; o zaman sunucudaki AI fallback devreye girer.
-async function extractTextClientSide(pdfUrl) {
+async function pdfjsYukle() {
   const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs')
   if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
     const worker = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
     pdfjsLib.GlobalWorkerOptions.workerSrc = worker.default
   }
-  const loadingTask = pdfjsLib.getDocument({ url: pdfUrl })
-  const pdf = await loadingTask.promise
+  return pdfjsLib
+}
+
+// pdfjs ile PDF metnini cikarir. kaynak: URL | Blob | ArrayBuffer | Uint8Array
+async function pdfMetniCikar(kaynak) {
+  const pdfjsLib = await pdfjsYukle()
+  let yukleme
+  if (typeof kaynak === 'string') {
+    yukleme = pdfjsLib.getDocument({ url: kaynak })
+  } else {
+    const veri = kaynak instanceof Uint8Array
+      ? kaynak
+      : new Uint8Array(kaynak instanceof ArrayBuffer ? kaynak : await kaynak.arrayBuffer())
+    yukleme = pdfjsLib.getDocument({ data: veri })
+  }
+  const pdf = await yukleme.promise
   let text = ''
   for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
     const page = await pdf.getPage(pageNo)
@@ -55,6 +69,43 @@ async function extractTextClientSide(pdfUrl) {
     text += textContent.items.map(item => item.str).join(' ') + ' '
   }
   return text.replace(/\s+/g, ' ').trim()
+}
+
+async function extractTextClientSide(pdfUrl) {
+  return pdfMetniCikar(pdfUrl)
+}
+
+/**
+ * 2.8.479: PDF metninden KDV belgesinin alt türünü belirler:
+ *  'kdv'  -> KDV1 (gerçek usulde KDV, tahakkuk ana vergi kodu 0015)
+ *  'kdv2' -> KDV2 (KDV tevkifatı / vergi sorumluları, kod 4017)
+ *  ''     -> KDV belgesi değil ya da ayırt edilemedi
+ * KDV ve KDV2 aynı arşiv klasörünü (KDV) paylaştığı için, bir türün
+ * belgesi indirilirken diğer türün tahakkuk/beyannamesi karışabiliyordu
+ * (Serhan Aydın 24.12.2026: KDV2 onayında KDV fişi + KDV2 tutarı karıştı).
+ */
+export function kdvBelgeAltTuru(metin) {
+  const t = String(metin || '').replace(/\s+/g, ' ').toLocaleUpperCase('tr')
+  if (!/KATMA DEĞER|KDV/.test(t)) return ''
+  // KDV2 (tevkifat) belirgin ifadeleri
+  if (/KDV\s*TEVKİFATI|KDV\s*TEVKIFATI|4017\s*[-–]\s*KDV\s*2|ANA VERGİ KODU\s*4017|\bKDV\s*2\b|\bKDV2\b|VERGİ SORUMLULARI İÇİN|VERGI SORUMLULARI ICIN|TEVKİF EDİLEN KDV|TEVKIF EDILEN KDV|KDV MATRAHI|KDV MATRAHİ/.test(t)) {
+    return 'kdv2'
+  }
+  // KDV1 (gerçek usulde) belirgin ifadeleri
+  if (/GERÇEK USULDE|GERCEK USULDE|0015\s*[-–]\s*KDV|ANA VERGİ KODU\s*0015|HESAPLANAN KDV|TOPLAM MATRAH/.test(t)) {
+    return 'kdv'
+  }
+  return ''
+}
+
+/** PDF (URL/Blob/bayt) metnini güvenli biçimde okur; hata olursa '' döner. */
+export async function pdfMetniOku(kaynak) {
+  try {
+    const metin = await pdfMetniCikar(kaynak)
+    return metin || ''
+  } catch {
+    return ''
+  }
 }
 
 async function postAnalyze(payload) {

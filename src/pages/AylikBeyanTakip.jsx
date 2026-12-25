@@ -1,20 +1,23 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+﻿import { useState, useEffect, useCallback, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useClients } from '../hooks/useClients'
 import TahakkukEvrakPaneli from '../components/TahakkukEvrakPaneli'
 import EimzaMusavirYildizi from '../components/EimzaMusavirYildizi'
+import YatayKaydirma from '../components/YatayKaydirma'
 import { supabase } from '../lib/supabase'
 import * as clientService from '../services/clientService'
 import * as XLSX from 'xlsx'
 import {
   Calendar, Search, Eye,
   CheckCircle, Clock, AlertTriangle, X,
-  ChevronLeft, ChevronRight, RefreshCw,
+  ChevronLeft, ChevronRight, ChevronDown, ChevronUp, RefreshCw,
   FileText, FileSpreadsheet, List, LayoutGrid, BookOpen,
   Send, FileCheck, Upload, Trash2, Download, Pencil
 } from 'lucide-react'
 import { 
   getFormattedBeyanDeadline,
   getFormattedSgkOdemeGunu,
+  resmiOdemeSonGunu,
   formatDateTimeTR,
   getMonthName,
   isResmiTatil
@@ -27,13 +30,89 @@ import { createNotification } from '../services/notificationService'
 import { addBeyanDocument, removeBeyanDocument, getBeyanDocuments } from '../services/beyanDocumentService'
 import { uploadClientDocument, uploadClientBulkDocument, tahakkukDonemi } from '../services/documentService'
 import { getTahakkukList, getBeyanList, sumTahakkukTutar, oluTahakkukTemizle } from '../utils/tahakkukUtils'
-import { gibBelgeIndirVeYukle, beyanOnayOtomatikIndir, tahakkuklariGonder } from '../services/gibIndirmeService'
+import { gibBelgeIndirVeYukle, beyanOnayOtomatikIndir, beyanOnayYerelBelgeleriGetir, tahakkuklariTopluGonder, driveTahakkukBelgeleriGetir } from '../services/gibIndirmeService'
+import { BIRLESTIRME_MS, bekleyenMusteriSayisi, kuyrukListesi, musteriKalemleri, kuyrugaEkle, kuyruktanSil, topluGonderimGirdisi } from '../utils/tahakkukGonderimKuyrugu'
 import { beyannameKayitlariGetir, donemKapsiyor } from '../services/beyannameService'
-import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari, yillikBeyanTekAyi, yillikBeyanBuAyGosterilirMi } from '../utils/beyanKapanis'
+import { beyanDonemiKapandi, beyanDonemiAcilmadi, matrisBeyanAylari, yillikBeyanTekAyi, yillikBeyanBuAyGosterilirMi, geciciVergiDonemYili, GECICI_VERGI_DONEMLERI } from '../utils/beyanKapanis'
 import { sgkBeyanHesabiGetir, sgkBeyanTipleri, sgkTuruMu } from '../utils/sgkIsyerleri'
 import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 import { tevkifatMi } from '../services/tevkifatService'
 import { edefterKontrolSonuclariniUygula } from '../services/edefterDurumSenkronService'
+import { muhtasarAylikMi, muhtasarUcAylikMi, muhtasarDonemiKapsar } from '../utils/muhtasarProfil'
+import { getVeriYedekleri, geriYukleVeriYedegi, yedekOzeti, yedekTarihi } from '../services/veriYedekService'
+
+/**
+ * Onaylanan beyan için gönderilecek tahakkuk belgelerini MUBİS
+ * (beyan_durumlari) kayıtlarından okur. Otomatik indirme yeni belge
+ * getirmediğinde (belgeler zaten yüklü / manuel yükleme / yardımcı hatası)
+ * WhatsApp-mail gönderiminin yine de çalışması için kullanılır.
+ */
+async function mevcutTahakkukBelgeleriniOku(clientId, beyan) {
+  const y = beyan?.belongYear
+  const m = beyan?.belongMonths?.[0]
+  const tur = beyan?.type
+  if (!clientId || y == null || m == null || !tur) return []
+  const baseKey = `${y}_${m}_${tur}`
+  let d = {}
+  try {
+    const { data } = await supabase
+      .from('clients')
+      .select('beyan_durumlari')
+      .eq('id', clientId)
+      .single()
+    d = data?.beyan_durumlari || {}
+  } catch { return [] }
+  const belgeler = []
+  const gorulen = new Set()
+  const ekle = (url, ad, documentType) => {
+    const u = String(url || '').trim()
+    if (!u || gorulen.has(u)) return
+    gorulen.add(u)
+    belgeler.push({ url: u, ad: ad || 'tahakkuk.pdf', documentType })
+  }
+  const duz = (v) => Array.isArray(v)
+    ? v.flat(Infinity).filter(x => x && typeof x === 'object' && !Array.isArray(x))
+    : []
+  // 2.8.452: `_tahakkuklar` dizisinde baska aylardan kalma eski URL'ler
+  // bulunabiliyor (MURAT GÖLTAŞI Kasım kaydında Ekim tahakkukfişi vardı).
+  // Güvenilir kaynak `_tahakkuk_url` ve `_documents[kategori=tahakkuk]`;
+  // yalnızca bunlarla eşleşen eski kayıtlar gönderime alınır.
+  const kanonik = new Set()
+  const tahakkukUrl = String(d[`${baseKey}_tahakkuk_url`] || '').trim()
+  if (tahakkukUrl) kanonik.add(tahakkukUrl.split('?')[0])
+  for (const doc of duz(d[`${baseKey}_documents`])) {
+    if (/tahakkuk/i.test(String(doc?.category || '')) && doc?.url) kanonik.add(String(doc.url).split('?')[0])
+  }
+  if (tahakkukUrl) ekle(tahakkukUrl, 'tahakkuk.pdf', 'tahakkuk')
+  for (const doc of duz(d[`${baseKey}_documents`])) {
+    if (/tahakkuk/i.test(String(doc?.category || ''))) ekle(doc?.url, doc?.name, 'tahakkuk')
+  }
+  for (const t of duz(d[`${baseKey}_tahakkuklar`])) {
+    const u = String(t?.url || '').trim()
+    if (!u) continue
+    if (kanonik.size && !kanonik.has(u.split('?')[0])) continue
+    ekle(u, t?.name || t?.ad, 'tahakkuk')
+  }
+  for (const doc of duz(d[`${baseKey}_documents`])) {
+    if (!/tahakkuk/i.test(String(doc?.category || ''))) ekle(doc?.url, doc?.name, 'bordro')
+  }
+  for (const b of duz(d[`${baseKey}_bordrolar`])) {
+    ekle(b?.url, b?.name, 'bordro')
+  }
+  return belgeler
+}
+
+// 2.8.457: GİB'den belge indirme adımlarının yüzde karşılığı (ilerleme çubuğu için)
+function gibAdimBilgisi(durum) {
+  switch (durum) {
+    case 'baslatiliyor': return { yuzde: 5, metin: 'Başlatılıyor' }
+    case 'yardimci-kontrol': return { yuzde: 15, metin: 'Yardımcı program kontrol ediliyor' }
+    case 'gib-aciliyor': return { yuzde: 35, metin: 'GİB sayfası açılıyor' }
+    case 'dosya-bekleniyor': return { yuzde: 55, metin: 'GİB girişi / belge bekleniyor' }
+    case 'yukleniyor': return { yuzde: 85, metin: 'Belge MUBİS\'e yükleniyor' }
+    default: return { yuzde: 50, metin: String(durum || 'İşlem sürüyor') }
+  }
+}
 
 // 2.7.497: Beyanname Kontrol Listesi'nde GİB'de "onaylı" görünen (Gönderildi)
 // beyannameler aylık takipte de "Onaylandı" işaretlenir. GİB kaydındaki `tur`
@@ -72,7 +151,11 @@ const edefterDurumu = durum => !durum ? 'belirlenmedi' : durum === 'yapilamadi' 
 async function kdv2TevkifatAylariniGetir(yil) {
   const harita = new Map()
   try {
-    for (let i = 0; i < 100; i++) {
+    // PostgREST tek istekte en fazla 999 satır döndürür; sayfa yalnızca BOŞ
+    // döndüğünde biter ve offset dönen satır sayısı kadar ilerler. Sabit
+    // 1000'lik adım ilk sayfada "bitti" sanıp kayıtları kaçırıyordu.
+    let atlanan = 0
+    for (let i = 0; i < 200; i++) {
       const { data, error } = await supabase
         .from('efatura_faturalar')
         .select('id, client_id, yon, fatura_turu, tarih')
@@ -82,9 +165,11 @@ async function kdv2TevkifatAylariniGetir(yil) {
         // icin iki kalip; kesin ayrimi tevkifatMi yapar).
         .or('fatura_turu.ilike.%TEVKIFAT%,fatura_turu.ilike.%TEVKİFAT%')
         .order('id', { ascending: true })
-        .range(i * 1000, i * 1000 + 999)
+        .range(atlanan, atlanan + 999)
       if (error) throw error
       const parti = data || []
+      if (!parti.length) break
+      atlanan += parti.length
       for (const f of parti) {
         const yon = String(f.yon || '').toLocaleLowerCase('tr')
         const alis = yon === 'gelen' || yon === 'alis' || yon === 'alinan' || yon === ''
@@ -95,7 +180,6 @@ async function kdv2TevkifatAylariniGetir(yil) {
         if (!harita.has(cid)) harita.set(cid, new Set())
         harita.get(cid).add(ay)
       }
-      if (parti.length < 1000) break
     }
   } catch (e) {
     console.warn('[kdv2] tevkifatli alis faturalari okunamadi:', e?.message || e)
@@ -115,6 +199,18 @@ const gibOnayliVar = (beyan, kayitlar, kimlikler) => {
     aylar1.some(a => donemKapsiyor(k.donem, beyan.belongYear, a)))
 }
 
+// Seçili beyan filtresi ile beyan kaydı eşleşiyor mu?
+// "Muhtasar (Tümü)" hem aylık hem 3 aylık muhtasar beyanlarını kapsar.
+function beyanTipiUyuyor(secili, beyan) {
+  if (!beyan) return false
+  // Muhtasar tek listedir: aylık ve 3 aylık muhtasar beyanlarını birlikte kapsar.
+  if (secili === 'muhtasar' || secili === 'muhtasar_tum' || secili === 'muhtasar_3aylik') {
+    return beyan.type === 'muhtasar' || beyan.type === 'muhtasar_3aylik'
+  }
+  if (secili === 'sgk') return beyan.type === 'sgk' || String(beyan.type || '').startsWith('sgk_')
+  return beyan.type === secili
+}
+
 export default function AylikBeyanTakip() {
   const { clients: allClients } = useClients()
   const { user, profile } = useAuth()
@@ -123,10 +219,57 @@ export default function AylikBeyanTakip() {
   const [filteredData, setFilteredData] = useState([])
   const [selectedClient, setSelectedClient] = useState(null)
   const [showDetailModal, setShowDetailModal] = useState(false)
+  // Yüklenmesi beklenen e-Defterler penceresi varsayılan GİZLİ; kullanıcı açar.
+  const [edefterBekleyenAcik, setEdefterBekleyenAcik] = useState(false)
   // Matris hucre modal (durum + yukleme)
   const [matrisCell, setMatrisCell] = useState(null) // { clientId, clientName, month0 }
+  // Tahakkuk gönderim kuyruğu (aynı müşterinin beyanları tek mesajda gitsin)
+  const [bekleyenGonderimSayisi, setBekleyenGonderimSayisi] = useState(0)
+  // WhatsApp / e-posta gönderim anahtarı. Kapalıyken "Onaylandı" seçilse bile
+  // müşteriye WhatsApp/e-posta GİTMEZ (belgeler yalnız MUBİS'e yüklenir).
+  const GONDERIM_ANAHTAR = 'mubis_beyan_gonderim_acik_v1'
+  const [gonderimAcik, setGonderimAcik] = useState(() => {
+    try { return localStorage.getItem(GONDERIM_ANAHTAR) !== '0' } catch { return true }
+  })
+  const gonderimAcikRef = useRef(gonderimAcik)
+  gonderimAcikRef.current = gonderimAcik
+  // "Gönderildi" durum penceresi: şimdi gönder / ayın seçilen gününde gönder.
+  const GONDERIM_TAKVIMI_ANAHTAR = 'mubis_beyan_gonderim_takvimi_v1'
+  const [gonderimZamani, setGonderimZamani] = useState('simdi') // 'simdi' | 'sonra'
+  const [gonderimGunu, setGonderimGunu] = useState(20)
+  // "Gönderme" onay kutusu: işaretliyken müşteriye WhatsApp/Mail gönderimi yapılmaz
+  // (statü kaydedilir, belge indirme/kuyruk/gönderim atlanır).
+  const [gondermeYapma, setGondermeYapma] = useState(false)
+  const takvimOku = () => {
+    try {
+      const d = JSON.parse(localStorage.getItem(GONDERIM_TAKVIMI_ANAHTAR) || '[]')
+      return Array.isArray(d) ? d : []
+    } catch { return [] }
+  }
+  const takvimYaz = (liste) => {
+    try { localStorage.setItem(GONDERIM_TAKVIMI_ANAHTAR, JSON.stringify(liste)) } catch { /* yoksay */ }
+  }
+  const gonderimAcikDegistir = () => {
+    const yeni = !gonderimAcikRef.current
+    setGonderimAcik(yeni)
+    gonderimAcikRef.current = yeni
+    try { localStorage.setItem(GONDERIM_ANAHTAR, yeni ? '1' : '0') } catch { /* yoksay */ }
+    bildiriGoster(
+      yeni
+        ? 'WhatsApp / e-posta gönderimi AÇIK — onaylanan beyanların tahakkuku müşteriye gönderilecek.'
+        : 'WhatsApp / e-posta gönderimi KAPALI — onaylanan beyanların tahakkuku müşteriye GÖNDERİLMEYECEK.',
+      yeni ? 'success' : 'info', 7000
+    )
+  }
   // GIB'den otomatik indirme durumu (yardimci program uzerinden)
   const [gibIndirme, setGibIndirme] = useState(null) // { clientId, type, durum }
+  // 2.8.456: tahakkuk gönderiminin adım adım ilerlemesi (servisten onDurum ile gelir)
+  const [gonderimDurumu, setGonderimDurumu] = useState(null) // { musteri, adim, yuzde, belge, i, toplam, bitti }
+  useEffect(() => {
+    if (!gonderimDurumu?.bitti) return undefined
+    const t = setTimeout(() => setGonderimDurumu(null), 9000)
+    return () => clearTimeout(t)
+  }, [gonderimDurumu?.bitti])
   const [showSgkModal, setShowSgkModal] = useState(false)
   const [sgkBeyan, setSgkBeyan] = useState(null)
   const [sgkDocs, setSgkDocs] = useState([])
@@ -136,18 +279,29 @@ export default function AylikBeyanTakip() {
   // Varsayilan donem: icinde bulunulan ayin BIR ONCEKI ayi (Agustos'ta Temmuz)
   const varsayilanAy = today.getMonth() === 0 ? 11 : today.getMonth() - 1
   const varsayilanYil = today.getMonth() === 0 ? today.getFullYear() - 1 : today.getFullYear()
+  // Bildirimden gelindiginde (?beyan=edefter) dogrudan e-Defter listesi acilir.
+  const [searchParams] = useSearchParams()
+  // Ana ekrandaki "Yaklaşan Son Tarihler" satırından ?beyan=kdv2 gibi gelir;
+  // o beyan türünün listesi açılır. Eski muhtasar adları tek "muhtasar"a düşer.
+  const normalizeBeyanParam = (v) => {
+    if (!v) return ''
+    return (v === 'muhtasar_tum' || v === 'muhtasar_3aylik') ? 'muhtasar' : v
+  }
+  const baslangicBeyan = normalizeBeyanParam(searchParams.get('beyan'))
+  const baslangicEdefter = baslangicBeyan === 'edefter'
   const [selectedYear, setSelectedYear] = useState(varsayilanYil)
   const [selectedMonth, setSelectedMonth] = useState(varsayilanAy)
   
-  const [selectedBeyan, setSelectedBeyan] = useState('kdv')
+  const [selectedBeyan, setSelectedBeyan] = useState(baslangicBeyan || 'kdv')
   const [selectedStatus, setSelectedStatus] = useState('all')
   // e-Defter listesi icin ayri durum filtresi (Yapılmadı/Eksik/Hazır/Yüklendi).
   const [edefterDurum, setEdefterDurum] = useState('all')
   const [searchTerm, setSearchTerm] = useState('')
-  const [viewMode, setViewMode] = useState('matris')
+  const [viewMode, setViewMode] = useState(baslangicEdefter ? 'edefter' : 'matris')
   
   const [currentPage, setCurrentPage] = useState(1)
-  const [itemsPerPage, setItemsPerPage] = useState(50)
+  // Varsayılan 500: müşteri listesi kırpılmadan görünsün (en yüksek seçenek).
+  const [itemsPerPage, setItemsPerPage] = useState(500)
   
   const [sortField, setSortField] = useState('name')
   const [sortDirection, setSortDirection] = useState('asc')
@@ -166,6 +320,13 @@ export default function AylikBeyanTakip() {
   const [kdv2FaturaAylar, setKdv2FaturaAylar] = useState(() => new Map())
   const kdv2FaturaRef = useRef(new Map())
   const kdv2FaturaYilRef = useRef(null)
+
+  // Yedekler penceresi (silinen/değişen beyan verilerini geri yükleme)
+  const [yedekModal, setYedekModal] = useState(false)
+  const [yedekler, setYedekler] = useState([])
+  const [yedeklerYukleniyor, setYedeklerYukleniyor] = useState(false)
+  const [yedekHata, setYedekHata] = useState('')
+  const [yedekGeriYukleniyor, setYedekGeriYukleniyor] = useState(null)
 
   // KDV2 beyani: ay profilinde seciliyse VEYA o ay tevkifatli alis faturasi
   // varsa aktiftir. Profil kaydinda o ay yoksa (kismi/eski kayit) secili
@@ -205,17 +366,20 @@ export default function AylikBeyanTakip() {
     // listeler artik belirli beyan turu secilince gosterilir.
     { id: 'kdv', label: 'KDV', icon: '📄' },
     { id: 'kdv2', label: 'KDV2', icon: '📄' },
-    { id: 'muhtasar', label: 'Muhtasar (Aylık)', icon: '📄' },
+    // Muhtasar tek listedir; aylık / 3 aylık mükellefler bu listede
+    // (aynı müşteri ikisiyse alt alta iki satır olarak) gösterilir.
+    { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
     { id: 'sgk', label: 'SGK', icon: '🏥' },
     { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
     { id: 'poset', label: 'Poşet', icon: '🛍️' },
     { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
     { id: 'gelir_vergi', label: 'Gelir Vergisi', icon: '👤' },
     { id: 'edefter', label: 'e-Defter', icon: '📓' },
-    { id: 'muhtasar_3aylik', label: 'Muhtasar (3 Aylık)', icon: '📄' },
   ]
   const sgkFiltreTipleri = [...new Map(clients.flatMap(c => sgkBeyanTipleri(c)).map(tip => [tip.id, tip])).values()]
-  const beyanSecenekleri = [...beyanTipleri.filter(tip => tip.id !== 'sgk'), ...sgkFiltreTipleri]
+  // Genel "sgk" seçeneği yalnızca bir kez; varsa işyeri bazlı ek SGK tipleri
+  // listede kendi adlarıyla yer alır.
+  const beyanSecenekleri = [...beyanTipleri, ...sgkFiltreTipleri.filter(t => t.id !== 'sgk')]
 
   const statusOptions = [
     { id: 'all', label: 'Tüm Durumlar', color: 'gray' },
@@ -291,9 +455,9 @@ export default function AylikBeyanTakip() {
       const kimlikler = [client.vkn, client.tc].filter(v => /^\d{10,11}$/.test(String(v || ''))).map(String)
       const beyanlar = generateMonthlyBeyanlar(client)
       // Yalnizca asagi durumdan yukari: yapilamadi/hazir/yapildi -> onaylandi
-      // ('tahakkuk_gonderildi' ve mevcut 'onaylandi' dokunulmaz).
+      // ('tahakkuk_gonderildi', 'dilekce' ve mevcut 'onaylandi' dokunulmaz).
       const yukseltilecek = beyanlar.filter(b =>
-        !['yapildi', 'onaylandi', 'tahakkuk_gonderildi', 'kapandi'].includes(b.status) &&
+        !['yapildi', 'onaylandi', 'tahakkuk_gonderildi', 'dilekce', 'kapandi'].includes(b.status) &&
         gibOnayliVar(b, gibKayitlar, kimlikler))
       if (yukseltilecek.length) {
         const map = { ...(client.beyan_durumlari || client.beyanDurumlari || {}) }
@@ -320,6 +484,45 @@ export default function AylikBeyanTakip() {
     setLoading(false)
     donemDisiKayitlariTemizle(data)
   }, [selectedYear, selectedMonth, selectedBeyan, selectedStatus, searchTerm])
+
+  // ============ YEDEKLER (silinen/değişen beyan verilerini geri yükleme) ============
+  const yedekleriYukle = async () => {
+    setYedeklerYukleniyor(true)
+    setYedekHata('')
+    try {
+      setYedekler(await getVeriYedekleri('aylik-beyan-takip', 150))
+    } catch (err) {
+      const mesaj = String(err?.message || err || '')
+      if (/does not exist|schema cache|PGRST205|veri_yedekleri/i.test(mesaj)) {
+        setYedekHata("Yedek tablosu henüz kurulmamış. Lütfen supabase/migrations/20261217090000_veri_yedekleri.sql dosyasını Supabase SQL Editor'de çalıştırın.")
+      } else {
+        setYedekHata('Yedekler yüklenemedi: ' + (mesaj || 'Bilinmeyen hata'))
+      }
+    } finally {
+      setYedeklerYukleniyor(false)
+    }
+  }
+  const yedekleriAc = () => {
+    setYedekModal(true)
+    yedekleriYukle()
+  }
+  const yedegiGeriYukle = async (yedek) => {
+    const map = new Map(clients.map(c => [String(c.id), c]))
+    const ozet = yedekOzeti(yedek, map)
+    if (!window.confirm(`Bu yedek geri yüklensin mi?\n\n${ozet}\n\nYedekteki beyan verileri güncel kaydın üzerine yazılacak; yedekte olmayan alanlar korunacak.`)) return
+    setYedekGeriYukleniyor(yedek.id)
+    setYedekHata('')
+    try {
+      await geriYukleVeriYedegi(yedek.id)
+      await loadData()
+      await yedekleriYukle()
+      alert('Yedek geri yüklendi.')
+    } catch (err) {
+      setYedekHata('Geri yüklenemedi: ' + (err?.message || 'Bilinmeyen hata'))
+    } finally {
+      setYedekGeriYukleniyor(null)
+    }
+  }
 
   // Donem-disi tahakkuk kayitlarini temizle: eski bir deplo (Storage kesifi
   // donem kontrolu yapmadan) ayni tahakkuk PDF'ini birden fazla ayin
@@ -402,7 +605,7 @@ export default function AylikBeyanTakip() {
       if (!beyanDonemiKapandi(client, type, belongYear, belongMonths) && !beyanDonemiAcilmadi(client, belongYear, belongMonths)) return false
       const entries = profile[profileType]
       if (!entries || Object.keys(entries).length === 0) return type !== 'poset' && type !== 'muhtasar_3aylik'
-      return Object.values(entries).some(md => md && md.active !== false && md.period !== 'yok' && (!period || (md.period || 'aylik') === period))
+      return Object.values(entries).some(md => md && md.period !== 'yok' && (!period || muhtasarDonemiKapsar(md, period)))
     }
 
     const addResult = (id, label, icon, belongMonths, belongYear, deadline, verilmeAyLabel, paymentDeadline) => {
@@ -446,7 +649,9 @@ export default function AylikBeyanTakip() {
     if (checkProfile('kdv', M).active || kapanmisBeyanGoster('kdv', [M], Y)) {
       addResult('kdv', 'KDV', '📄', [M], Y,
         getFormattedBeyanDeadline(filingY, filingM, 28),
-        `${getMonthName(filingM)} ${filingY}`)
+        `${getMonthName(filingM)} ${filingY}`,
+        // 2.8.456: KDV'nin ödeme günü de beyan günüyle aynı (28'i; hafta sonuna denk gelirse ileri)
+        getFormattedBeyanDeadline(filingY, filingM, 28))
     }
 
     // KDV2 - sonraki ayin 25'i
@@ -458,7 +663,8 @@ export default function AylikBeyanTakip() {
     if (kdv2ProfilAktif || kdv2FaturaAktif || kapanmisBeyanGoster('kdv2', [M], Y)) {
       addResult('kdv2', 'KDV2', '📄', [M], Y,
         getFormattedBeyanDeadline(filingY, filingM, 25),
-        `${getMonthName(filingM)} ${filingY}`)
+        `${getMonthName(filingM)} ${filingY}`,
+        getFormattedBeyanDeadline(filingY, filingM, 25))
     }
 
     // Poset beyani — yalniz profilde O AY icin acilmis musterilerde gorunur
@@ -483,55 +689,88 @@ export default function AylikBeyanTakip() {
       }
     }
 
-    // Muhtasar (Aylik) - sonraki ayin 26'si; hafta sonu/tatilde ertelenir
-    const muhtCheck = checkProfile('muhtasar', M)
-    if ((muhtCheck.active && muhtCheck.period === 'aylik') || kapanmisBeyanGoster('muhtasar', [M], Y, 'muhtasar', 'aylik')) {
+    // ===== MUHTASAR DÖNEM TÜRÜ (aylık / 3 aylık) =====
+    // KURAL: çeyreğin HERHANGİ bir ayında profil '3aylik' ise o çeyrek
+    // 3 aylıktır (matris ve tablo görünümüyle aynı kural). Profilde o ay için
+    // kayıt yoksa eski davranış "aylık" varsayıyordu; bu yüzden 3 aylık
+    // mükellefler "Muhtasar (Aylık)" listesinde de görünüyordu.
+    const muhtasarDonemi = (belongMonth) => {
+      // 'ikisi' hem o ayin aylik beyanini hem ceyregin 3 aylik beyanini kapsar.
+      const md = profile.muhtasar?.[belongMonth]
+      if (!md) return 'aylik' // profil kaydi yoksa eski davranis
+      if (md.active === false || md.period === 'yok') return 'yok'
+      if (md.period === 'ikisi') return 'ikisi'
+      if (md.period === '3aylik') return '3aylik'
+      return 'aylik'
+    }
+    const buAyMuhtasar = muhtasarDonemi(M)
+    const buAyAylikMuhtasar = muhtasarAylikMi(profile.muhtasar, M)
+    const buAyUcAylikMuhtasar = muhtasarUcAylikMi(profile.muhtasar, M)
+
+    // Muhtasar satır kuralı (seçili ayın beyanı):
+    //  - Her ay AYLIK muhtasar satırı: profilde o ay aylık/ikisi ise veya
+    //    (dönem geçişi yapan mükellefte) o ay için geçmiş aylık kaydı varsa.
+    //  - 3 AYLIK muhtasar satırı, seçili ay çeyreğin HERHANGİ bir ayı olduğunda
+    //    üretilir (yalnız çeyrek sonu değil). Böylece "Muhtasar" listesinde
+    //    aylık ve 3 aylık mükellefler birlikte görünür; hem aylık hem 3 aylık
+    //    olan mükellef ALT ALTA İKİ AYRI SATIR olarak listelenir.
+    //  - 3 aylık satırın anahtarı çeyreğin İLK ayıdır (örn. Ekim=9 ->
+    //    `${Y}_9_muhtasar_3aylik`); verdilme/son ödeme ayı çeyreği izleyen aydır
+    //    (Q4 -> Ocak Y+1, 26'sı).
+    const muhtasarGecmisDurumlari = client.beyanDurumlari || {}
+    const gecmisDurumVar = (key) => typeof muhtasarGecmisDurumlari[key] === 'string' && muhtasarGecmisDurumlari[key].trim()
+    const qStart = Math.floor(M / 3) * 3
+    const qMonths = [qStart, qStart + 1, qStart + 2]
+    const qFilingM = (qStart + 3) % 12
+    const qFilingY = qStart >= 9 ? Y + 1 : Y
+
+    // 1) AYLIK MUHTASAR satırı — yalnız profilde o ay aylık/ikisi ise.
+    // (Eski hatalı kayıtlardan kalan `_muhtasar` verisi 3 aylık mükellefte
+    // yanlış "Aylık" satırı açmaz; dönem geçişi profille belirlenir.)
+    let aylikMuhtasarEklendi = false
+    if (buAyAylikMuhtasar || kapanmisBeyanGoster('muhtasar', [M], Y, 'muhtasar', 'aylik')) {
       addResult('muhtasar', 'Muhtasar (Aylık)', '📄', [M], Y,
         getFormattedBeyanDeadline(filingY, filingM, 26),
         `${getMonthName(filingM)} ${filingY}`,
         // Muhtasar odeme gunu de beyan gunuyle ayni (26); tatil/hafta sonuna
         // denk gelirse ILERI ertelenir (26 Cumartesi -> 28 Pazartesi)
         getFormattedBeyanDeadline(filingY, filingM, 26))
+      aylikMuhtasarEklendi = true
     }
 
-    // ========== 3 AYLIK MUHTASAR (ceyrek son aylarinda gosterilir) ==========
-    // Ceyrek son aylari: Mart(2), Haziran(5), Eylul(8), Aralik(11)
-    const quarterEndMonths = [2, 5, 8, 11]
-    if (quarterEndMonths.includes(M)) {
-      const qStart = M - 2
-      const qMonths = [qStart, qStart + 1, qStart + 2]
-
-      const has3Aylik = qMonths.some(m => {
-        const mc = checkProfile('muhtasar', m)
-        return mc.active && mc.period === '3aylik'
-      })
+    // 2) 3 AYLIK MUHTASAR satırı — seçili ay çeyreğin içinde olduğu her ayda
+    let ucAylikMuhtasarEklendi = false
+    {
+      // Çeyreğin herhangi bir ayı 3 aylık ise o çeyrek 3 aylıktır. Dönem
+      // değiştiren mükellefte o çeyreğin geçmiş 3 aylık kaydı da satırı açar.
+      const gecmisUcAylikBuCeyrek = gecmisDurumVar(`${Y}_${qStart}_muhtasar_3aylik`)
+      const has3Aylik = buAyUcAylikMuhtasar || gecmisUcAylikBuCeyrek
       if (has3Aylik || kapanmisBeyanGoster('muhtasar_3aylik', qMonths, Y, 'muhtasar', '3aylik')) {
         addResult('muhtasar_3aylik', 'Muhtasar (3 Aylık)', '📄', qMonths, Y,
-          getFormattedBeyanDeadline(filingY, filingM, 26),
-          `${getMonthName(filingM)} ${filingY}`,
+          getFormattedBeyanDeadline(qFilingY, qFilingM, 26),
+          `${getMonthName(qFilingM)} ${qFilingY}`,
           // 3 aylik muhtasar odeme gunu da 26; ILERI ertelenmis is gunu
-          getFormattedBeyanDeadline(filingY, filingM, 26))
+          getFormattedBeyanDeadline(qFilingY, qFilingM, 26))
+        ucAylikMuhtasarEklendi = true
       }
     }
 
     // ========== GECİCİ VERGİ ==========
-    // Diger beyanlar gibi verilme (filing) ayina gore gosterilir.
-    // Ornek: Temmuz(6) seciliyse filingM=Agustos(7) -> 2. Donem Gecici Vergi gorunur.
-    const geciciVerilmeAylari = {
-      1:  { donem: 4, qMonths: [9, 10, 11], yAdj: -1 },   // Subat: 4. donem (Eki-Ara, onceki yil)
-      4:  { donem: 1, qMonths: [0, 1, 2],  yAdj: 0 },     // Mayis: 1. donem (Oca-Mar)
-      7:  { donem: 2, qMonths: [3, 4, 5],  yAdj: 0 },     // Agustos: 2. donem (Nis-Haz)
-      10: { donem: 3, qMonths: [6, 7, 8],  yAdj: 0 },     // Kasim: 3. donem (Tem-Eyl)
-    }
-    if (geciciVerilmeAylari[filingM]) {
-      const gd = geciciVerilmeAylari[filingM]
-      const gdYear = filingY + gd.yAdj
+    // Liste görünümü de MATRİS ile aynı kuralı izler: geçici vergi, beyanın
+    // VERİLDİĞİ ayda listelenir (Şubat, Mayıs, Ağustos, Kasım).
+    //   1 (Şubat)  -> 4. dönem (Ekim-Aralık, ÖNCEKİ yıl)
+    //   4 (Mayıs)  -> 1. dönem (Ocak-Mart)
+    //   7 (Ağustos)-> 2. dönem (Nisan-Haziran)
+    //   10 (Kasım) -> 3. dönem (Temmuz-Eylül)
+    if (GECICI_VERGI_DONEMLERI[M]) {
+      const gd = GECICI_VERGI_DONEMLERI[M]
+      const gdYear = Y + gd.yilFarki
       // Profilde gecici vergi donemin SON ayinda aktif tutuluyor ([2,5,8,11]);
       // qMonths[2] ile kontrol edilmeli (qMonths[0] donemin ilk ayi -> profilde 'yok' doner)
-      if (checkProfile('gecici_vergi', gd.qMonths[2]).active || kapanmisBeyanGoster('gecici_vergi', gd.qMonths, gdYear)) {
-        addResult('gecici_vergi', `Geçici Vergi ${gd.donem}. Dönem`, '📊', gd.qMonths, gdYear,
-          getFormattedBeyanDeadline(filingY, filingM, 17),
-          `${getMonthName(filingM)} ${filingY}`)
+      if (checkProfile('gecici_vergi', gd.months[gd.months.length - 1]).active || kapanmisBeyanGoster('gecici_vergi', gd.months, gdYear)) {
+        addResult('gecici_vergi', `Geçici Vergi ${gd.donem}. Dönem`, '📊', gd.months, gdYear,
+          getFormattedBeyanDeadline(Y, M, 17),
+          `${getMonthName(M)} ${Y}`)
       }
     }
 
@@ -582,24 +821,31 @@ export default function AylikBeyanTakip() {
       }
     }
 
-    // ========== YILLIK BEYANLAR (yalnizca MART ayinda gosterilir) ==========
+    // ========== YILLIK BEYANLAR ==========
     // 1789: Gelir/Kurumlar Vergisi listesi "Ocak-Aralik" boyunca gorunuyordu.
-    // Yillik beyanlar beyanname verilme ayina aittir: Gelir Vergisi Mart,
-    // Kurumlar Vergisi Nisan sonuna kadar verilir; matriste tek hucre (Mart)
-    // kullanilir, boylece baska ay secildiginde liste bos kalir.
+    // Yillik beyanlar VERILME ayina aittir:
+    //   Gelir Vergisi    -> Mart  (tek ay indeksi 2)
+    //   Kurumlar Vergisi -> Nisan (tek ay indeksi 3)
+    // Matriste de tek hucre olarak, ayni verilme ayinda gosterilir.
     // Mukellef turu: tax_type (Vergi Turu) esas alinir; boylece Kurumlar
     // listesinde yalnizca kurumlar, Gelir listesinde yalnizca gelir
     // mukellefleri gorunur (sinif yili yedek kaynak).
-    if (M === yillikBeyanTekAyi('gelir_vergi')) {
+    if (M === yillikBeyanTekAyi('kurumlar_vergi')) {
       const donemYili = Y - 1
       const donemAylari = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      if (vergiMukellefTuru(client, donemYili) === 'kurumlar' && checkProfile('kurumlar_vergi', 0).active) {
+      // Profil anahtarı = beyanın verilme ayı (Nisan = 3)
+      if (vergiMukellefTuru(client, donemYili) === 'kurumlar' && checkProfile('kurumlar_vergi', M).active) {
         addResult('kurumlar_vergi', 'Kurumlar Vergisi', '🏢',
           donemAylari, donemYili,
           getFormattedBeyanDeadline(Y, 3, 30),
           `Nisan ${Y}`)
       }
-      if (vergiMukellefTuru(client, donemYili) === 'gelir' && checkProfile('gelir_vergi', 0).active) {
+    }
+    if (M === yillikBeyanTekAyi('gelir_vergi')) {
+      const donemYili = Y - 1
+      const donemAylari = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      // Profil anahtarı = beyanın verilme ayı (Mart = 2)
+      if (vergiMukellefTuru(client, donemYili) === 'gelir' && checkProfile('gelir_vergi', M).active) {
         addResult('gelir_vergi', 'Gelir Vergisi', '👤',
           donemAylari, donemYili,
           getFormattedBeyanDeadline(Y, 2, 31),
@@ -613,8 +859,10 @@ export default function AylikBeyanTakip() {
   const getBeyanSummary = (beyanlar) => {
     const aktifBeyanlar = beyanlar.filter(b => b.status !== 'kapandi' && b.status !== 'acilmadi')
     const total = aktifBeyanlar.length
-    const yapildi = aktifBeyanlar.filter(b => b.status === 'yapildi' || b.status === 'onaylandi' || b.status === 'tahakkuk_gonderildi' || b.status === 'yuklendi').length
-    const onaylandi = aktifBeyanlar.filter(b => b.status === 'onaylandi').length
+    // 2.8.481: "Dilekçe" durumu da Onaylandı gibi tamamlanmış sayılır
+    // (vergi dairesine dilekçeyle bildirim yapıldı → kalan beyan hesabına girmez).
+    const yapildi = aktifBeyanlar.filter(b => b.status === 'yapildi' || b.status === 'onaylandi' || b.status === 'dilekce' || b.status === 'tahakkuk_gonderildi' || b.status === 'yuklendi').length
+    const onaylandi = aktifBeyanlar.filter(b => b.status === 'onaylandi' || b.status === 'dilekce').length
     const hazir = aktifBeyanlar.filter(b => b.status === 'hazir').length
     const tahakkukGonderildi = aktifBeyanlar.filter(b => b.status === 'tahakkuk_gonderildi').length
 
@@ -643,18 +891,65 @@ export default function AylikBeyanTakip() {
     }
     
     if (selectedBeyan !== 'all') {
-      filtered = filtered.map(c => ({
-        ...c,
-        beyanlar: c.beyanlar?.filter(b => b.type === selectedBeyan) || []
-      })).filter(c => c.beyanlar.length > 0)
-      // Summary'yi filtrelenmis beyanlarla yeniden hesapla
-      filtered = filtered.map(c => ({
-        ...c,
-        summary: getBeyanSummary(c.beyanlar)
-      }))
+      // Muhtasar tek listedir: aylık VE 3 aylık muhtasar beyanları birlikte
+      // gösterilir. Aynı müşterinin hem aylık hem 3 aylık mükellefiyeti varsa
+      // (profilindeki period'a göre) iki ayrı satır olarak alt alta listelenir.
+      const tipUyum = (b) => {
+        if (selectedBeyan === 'muhtasar' || selectedBeyan === 'muhtasar_tum' || selectedBeyan === 'muhtasar_3aylik') {
+          return b.type === 'muhtasar' || b.type === 'muhtasar_3aylik'
+        }
+        if (selectedBeyan === 'sgk') return b.type === 'sgk' || String(b.type || '').startsWith('sgk_')
+        return b.type === selectedBeyan
+      }
+      if (selectedBeyan === 'muhtasar' || selectedBeyan === 'muhtasar_tum' || selectedBeyan === 'muhtasar_3aylik') {
+        const muhtasarSatirlari = []
+        filtered.forEach(c => {
+          const aylik = (c.beyanlar || []).filter(b => b.type === 'muhtasar')
+          const ucAylik = (c.beyanlar || []).filter(b => b.type === 'muhtasar_3aylik')
+          if (aylik.length) {
+            muhtasarSatirlari.push({
+              ...c,
+              rowKey: `${c.id}_muhtasar`,
+              beyanTuru: 'muhtasar',
+              beyanlar: aylik,
+              summary: getBeyanSummary(aylik)
+            })
+          }
+          if (ucAylik.length) {
+            muhtasarSatirlari.push({
+              ...c,
+              rowKey: `${c.id}_muhtasar_3aylik`,
+              beyanTuru: 'muhtasar_3aylik',
+              beyanlar: ucAylik,
+              summary: getBeyanSummary(ucAylik)
+            })
+          }
+        })
+        filtered = muhtasarSatirlari
+      } else {
+        filtered = filtered.map(c => ({
+          ...c,
+          beyanlar: c.beyanlar?.filter(tipUyum) || []
+        })).filter(c => c.beyanlar.length > 0)
+        // Summary'yi filtrelenmis beyanlarla yeniden hesapla
+        filtered = filtered.map(c => ({
+          ...c,
+          summary: getBeyanSummary(c.beyanlar)
+        }))
+      }
     }
     
-    if (selectedStatus !== 'all') {
+    // Muhtasar'da Durum kutusundaki 'Aylık' / '3 Aylık' seçenekleri satır türü
+    // filtresidir (durum filtresi değil).
+    const muhtasarPeriyotFiltresi = selectedBeyan === 'muhtasar' && (selectedStatus === 'muhtasar_aylik' || selectedStatus === 'muhtasar_3aylik')
+      ? (selectedStatus === 'muhtasar_aylik' ? 'muhtasar' : 'muhtasar_3aylik') : null
+    if (muhtasarPeriyotFiltresi) {
+      filtered = filtered.filter(c => c.beyanTuru
+        ? c.beyanTuru === muhtasarPeriyotFiltresi
+        : (muhtasarPeriyotFiltresi === 'muhtasar'
+          ? (c.beyanlar || []).some(b => b.type === 'muhtasar')
+          : (c.beyanlar || []).some(b => b.type === 'muhtasar_3aylik')))
+    } else if (selectedStatus !== 'all') {
       // 'gonderildi' secenegi verideki 'tahakkuk_gonderildi' (ve eski
       // 'gonderildi') kayitlariyla eslesir
       const uyum = (st) => selectedStatus === 'gonderildi'
@@ -748,8 +1043,183 @@ export default function AylikBeyanTakip() {
     return beyanDonemiAcilmadi(client, beyan.belongYear, months) || beyanDonemiKapandi(client, beyan.type, beyan.belongYear, months)
   }
 
+  // ===== Toplu tahakkuk gönderimi (kuyruk) ==================================
+  // Onaylanan her beyan kuyruğa yazılır; aynı müşterinin beyanları
+  // BİRLEŞTİRME_MS içinde gelirse TEK üst yazı + tek gönderim olur.
+  const clientsRef = useRef([])
+  const gonderRef = useRef(null)
+  const zamanlayicilarRef = useRef({})
+
+  // Zamanlayıcı eski closure'ı çağırmasın: en güncel müşteri listesi ve
+  // gönderim fonksiyonu ref üzerinden okunur.
+  clientsRef.current = clients
+
+  const bekleyenleriYenile = () => {
+    try { setBekleyenGonderimSayisi(bekleyenMusteriSayisi()) } catch { /* yoksay */ }
+  }
+
+  const kalemAnahtari = (clientId, beyan) =>
+    `${clientId}|${beyan?.type}|${beyan?.belongYear}|${beyan?.belongMonths?.[0]}`
+
+  // Kuyruktaki tüm kalemleri TEK SEFERDE gönderir.
+  const bekleyenleriGonder = async (clientId) => {
+    const kayitlar = musteriKalemleri(clientId)
+    if (!kayitlar.length) return null
+    // Gönderim kapalıysa kuyruğu BOŞALTMA; kullanıcı açınca gönderilebilsin.
+    if (!gonderimAcikRef.current) {
+      bildiriGoster('WhatsApp/e-posta gönderimi KAPALI. Tahakkuk kuyruğu bekliyor; üstteki gönderim anahtarını açıp tekrar deneyin.', 'error', 12000)
+      return null
+    }
+    const musteri = clientsRef.current.find(c => String(c.id) === String(clientId))
+    if (!musteri) {
+      bildiriGoster('Tahakkuk gönderimi: müşteri bulunamadı, kuyruk korundu.', 'error', 10000)
+      return null
+    }
+    // Kalemleri kuyruktan SILMEDEN once oku (topluGonderimGirdisi localStorage'dan
+    // okur; silindikten sonra okununca bos liste -> eksik-parametre -> "bilinmeyen hata").
+    const kalemler = topluGonderimGirdisi(clientId)
+    if (!kalemler.length) { bekleyenleriYenile(); return null }
+    // Kuyruktan düşür (tekrar gönderim olmasın); hata olursa geri konur.
+    kuyruktanSil(kayitlar.map(k => k.id))
+    bekleyenleriYenile()
+    // 2.8.456: adım adım gönderim ilerlemesi (servis onDurum ile bildirir)
+    setGonderimDurumu({ musteri: musteri.name, adim: 'Gönderim başlatılıyor…', yuzde: 0, bitti: false })
+    const durumBildir = (d) => {
+      setGonderimDurumu(prev => ({ ...(prev || {}), musteri: musteri.name, ...d }))
+    }
+    try {
+      const g = await tahakkuklariTopluGonder({ client: musteri, kalemler, onDurum: durumBildir })
+      if (g?.atlandi) durumBildir({ adim: 'Gönderim atlandı', yuzde: 100, bitti: true })
+      else if (g?.ok) durumBildir({ adim: 'Tamamlandı', yuzde: 100, bitti: true })
+      else durumBildir({ adim: 'Gönderim tamamlandı (bazı adımlar başarısız)', yuzde: 100, bitti: true })
+      if (g?.ok && !g?.atlandi) {
+        for (const k of kayitlar) {
+          try { await persistStatus(Number(clientId), k.beyan, 'tahakkuk_gonderildi') } catch { /* tek tek */ }
+        }
+        // 2.8.473: Hangi kanala gittiği ve e-postanın gönderildiği açıkça yazılır.
+        const kanallar = []
+        if (g.tercih === 'whatsapp' || g.tercih === 'ikisi') {
+          kanallar.push(g.grup ? `WhatsApp (grup: ${g.grup})` : 'WhatsApp')
+        }
+        if (g.tercih === 'mail' || g.tercih === 'ikisi') {
+          const adresler = Array.isArray(g.mailAdresleri) && g.mailAdresleri.length
+            ? ` (${g.mailAdresleri.join(', ')})`
+            : ''
+          kanallar.push(`E-posta${adresler} — Mail yollandı`)
+        }
+        const kanalMetni = kanallar.length ? ` Gönderim: ${kanallar.join(' + ')}.` : ''
+        durumBildir({ adim: `Tamamlandı — ${kanallar.join(' + ') || 'gönderildi'}`, yuzde: 100, bitti: true })
+        bildiriGoster(
+          `${musteri.name}: ${g.kalemSayisi} beyan tek seferde gönderildi (${g.belgeSayisi} PDF).${kanalMetni}`,
+          'success', 12000
+        )
+      } else if (g?.atlandi) {
+        bildiriGoster(`${musteri.name}: Tahakkuk gönderilmedi — ${g.reason === 'gonderim-yok' ? 'müşteri gönderim tercihi "yok"' : 'gönderilecek tahakkuk fişi yok'}.`, 'info', 9000)
+      } else {
+        // HATA: kuyruğa geri koy — kullanıcı "Şimdi Gönder" ile tekrar deneyebilir
+        for (const k of kayitlar) kuyrugaEkle(k)
+        bekleyenleriYenile()
+        bildiriGoster(`${musteri.name}: Tahakkuk gönderilemedi — ${(g?.hatalar || []).join(' | ') || g?.reason || g?.error || 'bilinmeyen hata'}`, 'error', 15000)
+      }
+      return g
+    } catch (e) {
+      for (const k of kayitlar) kuyrugaEkle(k)
+      bekleyenleriYenile()
+      durumBildir({ adim: 'Gönderim hatası: ' + (e?.message || 'bilinmeyen hata'), yuzde: 100, bitti: true })
+      bildiriGoster(`${musteri.name}: Tahakkuk gönderim hatası — ${e?.message || 'bilinmeyen hata'}`, 'error', 15000)
+      return null
+    }
+  }
+  gonderRef.current = bekleyenleriGonder
+
+  // İlk kalemin eklenmesinden BİRLEŞTİRME_MS sonra gönderir. Araya yeni beyan
+  // girerse süre ilk kaleme göre hesaplandığı için pencere kaymaz.
+  const gonderimiZamanla = (clientId, { hemen = false } = {}) => {
+    const anahtar = String(clientId)
+    if (zamanlayicilarRef.current[anahtar]) {
+      clearTimeout(zamanlayicilarRef.current[anahtar])
+      delete zamanlayicilarRef.current[anahtar]
+    }
+    if (hemen) { gonderRef.current?.(clientId); return }
+    const kalemler = musteriKalemleri(clientId)
+    if (!kalemler.length) return
+    const ilk = Math.min(...kalemler.map(k => Number(k.eklenme) || Date.now()))
+    const kalan = Math.max(0, BIRLESTIRME_MS - (Date.now() - ilk)) + 800
+    zamanlayicilarRef.current[anahtar] = setTimeout(() => {
+      delete zamanlayicilarRef.current[anahtar]
+      gonderRef.current?.(clientId)
+    }, kalan)
+  }
+
+  // Onaydan sonra kalem(ler)i kuyruğa ekler ve gönderimi zamanlar.
+  // hemen=true: birleştirme süresini beklemeden derhal gönderir.
+  const tahakkukuKuyrukla = (clientId, musteri, eklemeler, { hemen = false } = {}) => {
+    // GÖNDERİM ANAHTARI KAPALI: müşteriye hiçbir kanaldan gönderim yapılmaz.
+    if (!gonderimAcikRef.current) {
+      bildiriGoster(
+        `${musteri?.name || 'Müşteri'}: Belgeler MUBİS'e yüklendi. WhatsApp / e-posta gönderimi KAPALI olduğu için müşteriye gönderilmedi (durum "Onaylandı" kaldı).`,
+        'info', 9000
+      )
+      return
+    }
+    for (const e of eklemeler) {
+      if (!e?.beyan) continue
+      kuyrugaEkle({
+        id: kalemAnahtari(clientId, e.beyan),
+        clientId,
+        clientName: musteri?.name || '',
+        beyan: e.beyan,
+        tahakkukBelgeleri: Array.isArray(e.tahakkukBelgeleri) ? e.tahakkukBelgeleri : []
+      })
+    }
+    bekleyenleriYenile()
+    gonderimiZamanla(clientId, hemen ? { hemen: true } : undefined)
+  }
+
+  // "Tümünü Şimdi Gönder" — bekleyen tüm müşterileri sırayla gönderir.
+  const tumBekleyenleriGonder = async () => {
+    const idler = [...new Set(kuyrukListesi().map(k => String(k.clientId)))]
+    if (!gonderimAcikRef.current) {
+      bildiriGoster('WhatsApp / e-posta gönderimi KAPALI. Bekleyen tahakkuklar gönderilmedi; üstteki anahtarı açın.', 'error', 9000)
+      return
+    }
+    for (const id of idler) {
+      try { await gonderRef.current?.(id) } catch { /* sonraki */ }
+    }
+    bekleyenleriYenile()
+  }
+
+  // "Bekleyenleri Sil" — gönderilemeyen/kuyrukta kalan tahakkukları temizler.
+  const tumBekleyenleriSil = () => {
+    const kalemler = kuyrukListesi()
+    if (!kalemler.length) return
+    const musteriSayisi = new Set(kalemler.map(k => String(k.clientId))).size
+    if (!window.confirm(`${musteriSayisi} müşteriye ait ${kalemler.length} bekleyen tahakkuk kaydı silinecek. Bu işlem geri alınamaz. Emin misiniz?`)) return
+    kuyruktanSil(kalemler.map(k => k.id))
+    for (const [anahtar, zamanlayici] of Object.entries(zamanlayicilarRef.current || {})) {
+      try { clearTimeout(zamanlayici) } catch { /* yoksay */ }
+      delete zamanlayicilarRef.current[anahtar]
+    }
+    bekleyenleriYenile()
+    bildiriGoster('Bekleyen tahakkuk kuyruğu temizlendi.', 'info', 6000)
+  }
+
+  // Sayfa açılışında bekleyen kuyruğu göster VE gönderimi zamanla.
+  // Önceki oturumda onaylanan beyanların kuyruğu tarayıcıda kalır; sayfa
+  // yenilendiğinde zamanlayıcı kaybolduğu için gönderim hiç tetiklenmiyordu.
+  useEffect(() => {
+    bekleyenleriYenile()
+    if (!gonderimAcikRef.current) return
+    const idler = [...new Set(kuyrukListesi().map(k => String(k.clientId)))]
+    for (const id of idler) gonderimiZamanla(id)
+  }, [])
+
   const persistStatus = async (clientId, beyan, newStatus) => {
-    const client = clients.find(c => c.id === clientId)
+    // Güncel liste: kapanış kontrolü ve yerel state güncellemesi bayat closure'a
+    // takılmasın (SGK onayından sonra muhtasar işaretlenirken eski kopya
+    // kullanılıyordu ve muhtasar satırı ekranda "Onaylandı" görünmüyordu).
+    const guncelListe = clientsRef.current || clients
+    const client = guncelListe.find(c => c.id === clientId)
     if (beyanKaydiKapandi(client, beyan)) return false
     const key = `${beyan.belongYear}_${beyan.belongMonths[0]}_${beyan.type}`
     const personelAdi = profile?.name || user?.email || 'Admin'
@@ -776,23 +1246,184 @@ export default function AylikBeyanTakip() {
       console.error('Beyan durumu guncelleme hatasi:', err)
       return false
     }
-    const updatedClients = clients.map(c => {
+    const satirGuncelle = (b) => {
+      const bKey = `${b.belongYear}_${b.belongMonths?.[0]}_${b.type}`
+      return (bKey === key || b.id === beyan.id)
+        ? { ...b, status: newStatus, updatedAt: formatDateTimeTR(new Date()) }
+        : b
+    }
+    const updatedClients = guncelListe.map(c => {
       if (c.id !== clientId) return c
-      const updatedBeyanlar = c.beyanlar.map(b =>
-        b.id === beyan.id ? { ...b, status: newStatus, updatedAt: formatDateTimeTR(new Date()) } : b
-      )
+      const updatedBeyanlar = (c.beyanlar || []).map(satirGuncelle)
       return { ...c, beyanDurumlari: yeniMap, beyanlar: updatedBeyanlar, summary: getBeyanSummary(updatedBeyanlar) }
     })
+    clientsRef.current = updatedClients
     setClients(updatedClients)
-    if (selectedClient && selectedClient.id === clientId) {
-      const updatedBeyanlar = selectedClient.beyanlar.map(b =>
-        b.id === beyan.id ? { ...b, status: newStatus, updatedAt: formatDateTimeTR(new Date()) } : b
-      )
-      setSelectedClient({ ...selectedClient, beyanDurumlari: yeniMap, beyanlar: updatedBeyanlar, summary: getBeyanSummary(updatedBeyanlar) })
-    }
+    setSelectedClient(prev => {
+      if (!prev || prev.id !== clientId) return prev
+      const updatedBeyanlar = (prev.beyanlar || []).map(satirGuncelle)
+      return { ...prev, beyanDurumlari: yeniMap, beyanlar: updatedBeyanlar, summary: getBeyanSummary(updatedBeyanlar) }
+    })
     applyFilters(updatedClients)
     return true
   }
+
+  // Otomatik gönderim başarısız olunca kullanıcıya "elle gönderildi olarak
+  // işaretlemek ister misiniz?" diye sorar. Onaylarsa kuyruktaki kalemi temizler
+  // ve durumu "Gönderildi" yazar (ör. belge WhatsApp'tan elle gönderilmişse).
+  const elleGonderildiSor = async (clientId, beyan, musteri, neden) => {
+    const etiket = beyan?.label || beyan?.type || 'Beyan'
+    const onay = window.confirm(
+      `${musteri?.name || 'Müşteri'}: ${etiket} tahakkuku otomatik gönderilemedi.\n` +
+      `Sebep: ${neden || 'bilinmeyen hata'}\n\n` +
+      `Yine de bu beyanı "Gönderildi" olarak işaretlemek istiyor musunuz?\n` +
+      `(Örn. belgeyi müşteriye WhatsApp/e-posta ile elle gönderdiyseniz.)`
+    )
+    if (!onay) return false
+    try { kuyruktanSil([kalemAnahtari(clientId, beyan)]) } catch { /* yoksay */ }
+    bekleyenleriYenile()
+    const ok = await persistStatus(clientId, beyan, 'tahakkuk_gonderildi')
+    if (ok) {
+      bildiriGoster(`${musteri?.name || 'Müşteri'}: ${etiket} elle gönderildi olarak işaretlendi.`, 'success', 7000)
+    } else {
+      bildiriGoster(`${musteri?.name || 'Müşteri'}: Durum kaydedilemedi.`, 'error')
+    }
+    return ok
+  }
+
+  // "Gönderildi" (tahakkuk_gonderildi) seçildiğinde: yalnız durum yazmak
+  // yerine tahakkuk belgelerini bul (önce Google Drive → MUBiS kayıtları →
+  // gerekirse otomatik indir) ve müşteriye WhatsApp/e-posta ile HEMEN gönder.
+  // Otomatik gönderim başarısız olursa kullanıcıya elle işaretleme sorulur.
+  const tahakkuklariHemenGonder = async (clientId, beyan) => {
+    const musteri = clientsRef.current.find(c => String(c.id) === String(clientId)) || clients.find(c => c.id === clientId)
+    if (!musteri) { alert('Müşteri bulunamadı.'); return }
+    if (!gonderimAcikRef.current) {
+      bildiriGoster(`${musteri.name}: WhatsApp / e-posta gönderimi KAPALI. Göndermek için üstteki gönderim anahtarını açın.`, 'error', 10000)
+      await elleGonderildiSor(clientId, beyan, musteri, 'Otomatik gönderim anahtarı kapalı')
+      return
+    }
+    const yil = beyan.belongYear
+    const ay = beyan.belongMonths?.[0]
+    const tur = beyan.type
+    const sgkMi = sgkTuruMu(tur)
+    const yukKey = `${clientId}_${yil}_${ay}_${tur}_gonderim`
+    if (yuklemeDurumlari[yukKey] === 'gonderiliyor') return
+    setYuklemeDurumlari(prev => ({ ...prev, [yukKey]: 'gonderiliyor' }))
+    setGonderimDurumu({ musteri: musteri.name, adim: 'Belgeler hazırlanıyor (önce Google Drive kontrol ediliyor)…', yuzde: 2, bitti: false })
+    bildiriGoster(`${musteri.name}: Tahakkuk belgeleri hazırlanıyor (önce Google Drive kontrol ediliyor)…`, 'info', 6000)
+    try {
+      // 1) Önce yerel kaynaklar: G: BEYANNAME arşivi + erişilebilir Drive
+      //    kayıtları. Drive URL'si kopmuşsa (Google bağlantısı kesilmişse)
+      //    arşivden Supabase Storage'a yeniden yüklenir; GİB'e gidilmez.
+      const driveOku = async (beyanTur) => {
+        try {
+          const d = await driveTahakkukBelgeleriGetir(clientId, yil, ay, beyanTur)
+          return (d?.belgeler || []).filter(b => sgkTuruMu(beyanTur) ? b.documentType !== 'beyanname' : b.documentType === 'tahakkuk')
+        } catch (e) { console.warn('Drive kontrol hatasi:', e?.message || e); return [] }
+      }
+      let belgeler = []
+      try {
+        const yerel = await beyanOnayYerelBelgeleriGetir({ client: musteri, beyan })
+        belgeler = (Array.isArray(yerel?.tahakkukBelgeleri) ? yerel.tahakkukBelgeleri : [])
+          .filter(b => sgkMi ? b.documentType !== 'beyanname' : b.documentType === 'tahakkuk')
+      } catch (e) { console.warn('Yerel belge kontrolu hatasi:', e?.message || e) }
+      if (!belgeler.length) { try { belgeler = (await mevcutTahakkukBelgeleriniOku(clientId, beyan)).filter(b => sgkMi ? b.documentType !== 'beyanname' : b.documentType === 'tahakkuk') } catch { belgeler = [] } }
+      if (!belgeler.length) {
+        // Hiçbir yerde yok: GİB/Luca/arşiv akışından indirmeyi dene
+        bildiriGoster(`${musteri.name}: Tahakkuk bulunamadı; GİB'den indiriliyor/arşiv kontrol ediliyor…`, 'info', 8000)
+        try {
+          const r = await beyanOnayOtomatikIndir({ client: musteri, beyan })
+          belgeler = (Array.isArray(r?.tahakkukBelgeleri) ? r.tahakkukBelgeleri : []).filter(b => sgkMi ? b.documentType !== 'beyanname' : b.documentType === 'tahakkuk')
+        } catch (e) { console.warn('Tahakkuk indirilemedi:', e?.message || e) }
+        if (!belgeler.length) { try { belgeler = (await mevcutTahakkukBelgeleriniOku(clientId, beyan)).filter(b => sgkMi ? b.documentType !== 'beyanname' : b.documentType === 'tahakkuk') } catch { belgeler = [] } }
+      }
+      if (!belgeler.length) {
+        bildiriGoster(`${musteri.name}: Gönderilecek tahakkuk belgesi bulunamadı (Drive, MUBiS ve GİB'de yok).`, 'error', 12000)
+        await elleGonderildiSor(clientId, beyan, musteri, 'Gönderilecek tahakkuk belgesi bulunamadı')
+        return
+      }
+
+      // 2) Kuyruğa ekle (mevcut bekleyenler korunur)
+      const eklemeler = [{ beyan, tahakkukBelgeleri: belgeler }]
+      if (sgkMi) {
+        // SGK ile birlikte Muhtasar tahakkuku da varsa ve henüz gönderilmediyse ekle
+        const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: 'Muhtasar' }
+        const dmNow = (clientsRef.current.find(c => String(c.id) === String(clientId))?.beyanDurumlari) || {}
+        const mKey = `${yil}_${ay}_muhtasar`
+        const mDurum = dmNow[mKey]
+        if (mDurum !== 'tahakkuk_gonderildi') {
+          let mb = await driveOku('muhtasar')
+          if (!mb.length) { try { mb = (await mevcutTahakkukBelgeleriniOku(clientId, muhtasarBeyan)).filter(b => b.documentType === 'tahakkuk') } catch { mb = [] } }
+          if (mb.length) eklemeler.push({ beyan: muhtasarBeyan, tahakkukBelgeleri: mb })
+        }
+      }
+      for (const e of eklemeler) {
+        kuyrugaEkle({
+          id: kalemAnahtari(clientId, e.beyan),
+          clientId,
+          clientName: musteri?.name || '',
+          beyan: e.beyan,
+          tahakkukBelgeleri: Array.isArray(e.tahakkukBelgeleri) ? e.tahakkukBelgeleri : []
+        })
+      }
+      bekleyenleriYenile()
+      // 3) Birleştirme süresini beklemeden hemen gönder
+      const g = await gonderRef.current?.(clientId)
+      if (g?.ok && !g?.atlandi) {
+        // Durum bildirimini de düş (persistStatus gönderim sonrası zaten yazıldı)
+        try {
+          await createNotification({
+            clientId,
+            title: `${beyan.label || beyan.type} tahakkuku gönderildi`,
+            message: `${yil} ${months[ay]} dönemine ait ${beyan.label || beyan.type} tahakkuk belgeleriniz müşteriye gönderilmiştir.`,
+            type: 'success'
+          })
+        } catch { /* yoksay */ }
+      } else if (g?.atlandi) {
+        await elleGonderildiSor(clientId, beyan, musteri, g?.reason === 'gonderim-yok' ? 'Müşteri gönderim tercihi "yok"' : 'Gönderilecek tahakkuk fişi yok')
+      } else {
+        const neden = (g?.hatalar || []).join(' | ') || g?.reason || g?.error || 'gönderim doğrulanamadı'
+        await elleGonderildiSor(clientId, beyan, musteri, neden)
+      }
+    } catch (e) {
+      bildiriGoster(`${musteri.name}: Tahakkuk gönderilemedi — ${e?.message || 'bilinmeyen hata'}`, 'error', 12000)
+      await elleGonderildiSor(clientId, beyan, musteri, e?.message || 'bilinmeyen hata')
+    } finally {
+      setYuklemeDurumlari(prev => { const n = { ...prev }; delete n[yukKey]; return n })
+    }
+  }
+
+  // Sonra gönder seçilen tahakkuklar: sayfa açıkken her dakika ve açılışta
+  // kontrol edilir; gün gelince belgeler gönderilir ve durum "Gönderildi" olur.
+  const takvimIsliyorRef = useRef(false)
+  useEffect(() => {
+    const calistir = async () => {
+      if (takvimIsliyorRef.current) return
+      const kuyruk = takvimOku()
+      if (!kuyruk.length) return
+      const bugun = new Date().getDate()
+      const due = kuyruk.filter(k => Number(k.gun) <= bugun)
+      if (!due.length) return
+      takvimIsliyorRef.current = true
+      try {
+        for (const k of due) {
+          try {
+            await tahakkuklariHemenGonder(k.clientId, k.beyan)
+            bildiriGoster(`${k.clientName || 'Müşteri'}: ${k.beyan?.label || 'Beyan'} tahakkuku seçilen günde gönderildi.`, 'success', 8000)
+          } catch (e) {
+            bildiriGoster(`${k.clientName || 'Müşteri'}: zamanlı gönderim başarısız — ${e?.message || e}`, 'error', 10000)
+          }
+        }
+        takvimYaz(takvimOku().filter(k => !due.some(d => d.id === k.id)))
+      } finally {
+        takvimIsliyorRef.current = false
+      }
+    }
+    calistir()
+    const timer = setInterval(calistir, 60 * 1000)
+    return () => clearInterval(timer)
+  }, [])
 
   const updateBeyanStatus = async (clientId, beyan, newStatus) => {
     // Dogru key: generateMonthlyBeyanlar ile ayni format
@@ -801,6 +1432,36 @@ export default function AylikBeyanTakip() {
     // Mevcut durumlari koru
     const client = clients.find(c => c.id === clientId)
     if (beyanKaydiKapandi(client, beyan)) return
+    // "Gönderildi": şimdi gönder veya ayın seçilen gününe zamanla.
+    if (newStatus === 'tahakkuk_gonderildi') {
+      if (gondermeYapma) {
+        // Gönderme onay kutusu işaretli: müşteriye gönderim yapılmaz, yalnız statü yazılır.
+        const ok = await persistStatus(clientId, beyan, 'tahakkuk_gonderildi')
+        if (ok) {
+          bildiriGoster(`${beyan.label || beyan.type} "Gönderildi" olarak işaretlendi. Gönderme seçili olduğu için müşteriye WhatsApp/Mail gönderimi yapılmadı.`, 'info', 9000)
+        }
+        setMatrisCell(null)
+        return
+      }
+      if (gonderimZamani === 'sonra') {
+        const gun = Math.min(31, Math.max(1, Number(gonderimGunu) || 20))
+        const musteri = clients.find(c => String(c.id) === String(clientId))
+        const kayit = {
+          id: `${clientId}_${beyan.belongYear}_${beyan.belongMonths?.[0]}_${beyan.type}_${Date.now()}`,
+          clientId,
+          clientName: musteri?.name || '',
+          beyan,
+          gun
+        }
+        const kuyruk = takvimOku().filter(k => k.id !== kayit.id)
+        kuyruk.push(kayit)
+        takvimYaz(kuyruk)
+        bildiriGoster(`${musteri?.name || 'Müşteri'}: ${beyan.label || beyan.type} tahakkuku ayın ${gun}. gününde gönderilecek. Gönderildikten sonra durum "Gönderildi" olacak.`, 'info', 9000)
+        setMatrisCell(null)
+        return
+      }
+      return await tahakkuklariHemenGonder(clientId, beyan)
+    }
     const personelAdi = profile?.name || user?.email || 'Admin'
     // 2.7.171: TAZE DB OKUMASI — bellekteki eski map'i komple geri yazmak,
     // arka plandaki otomatik indirme/yukleme akisinin yeni yazdigi belge
@@ -846,6 +1507,7 @@ export default function AylikBeyanTakip() {
       }
       return c
     })
+    clientsRef.current = updatedClients
     setClients(updatedClients)
 
     if (selectedClient && selectedClient.id === clientId) {
@@ -895,8 +1557,128 @@ export default function AylikBeyanTakip() {
       const onaylananMusteri = updatedClients.find(c => c.id === clientId)
       if (onaylananMusteri) {
         const yukKey = `${clientId}_${key}`
+        const sgkMi = sgkTuruMu(beyan.type)
+        const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: beyan.label && /muhtasar/i.test(beyan.label) ? beyan.label : 'Muhtasar' }
+        const yuklemeTemizle = () => setYuklemeDurumlari(prev => { const n = { ...prev }; delete n[yukKey]; return n })
+        let muhtasarIsaretlendi = false
+        let gonderimBaslatildi = false
+
+        // 2.8.468: WhatsApp/e-posta gönderimi KAPALI iken "Onaylandı" seçilirse
+        // vergi dairesine bağlanıp tahakkuk İNDİRİLMEZ ve kuyruğa ALINMAZ.
+        // "Gönderim kapalı" = müşteriye gönderilmeyecek demektir; yalnız durum yazılır.
+        // (SGK onayında aylık muhtasar da "Onaylandı" işaretlenir.)
+        if (newStatus === 'onaylandi' && (!gonderimAcikRef.current || gondermeYapma)) {
+          if (sgkMi) {
+            try { await persistStatus(clientId, muhtasarBeyan, 'onaylandi') } catch { /* yoksay */ }
+          }
+          bildiriGoster(
+            gondermeYapma
+              ? `${onaylananMusteri.name}: "${beyan.label || beyan.type}" Onaylandı olarak işaretlendi. Gönderme seçili olduğu için tahakkuk indirilmedi, kuyruğa alınmadı ve müşteriye gönderilmeyecek.`
+              : `${onaylananMusteri.name}: "${beyan.label || beyan.type}" Onaylandı olarak işaretlendi. WhatsApp/e-posta gönderimi KAPALI olduğu için tahakkuk indirilmedi ve kuyruğa alınmadı; müşteriye gönderilmeyecek.`,
+            'info', 10000
+          )
+          return
+        }
+
         setYuklemeDurumlari(prev => ({ ...prev, [yukKey]: 'yukleniyor' }))
         bildiriGoster(`${onaylananMusteri.name}: Belgeler kontrol ediliyor (önce müşteri klasörü, boşsa GİB)...`, 'info', 5000)
+
+        // SGK onayı aylık muhtasarı da "Onaylandı" yapar. Bu işaretleme belge
+        // indirmeyi/GİB'i BEKLEMEZ; hemen yazılır.
+        const muhtasarIsaretle = async () => {
+          if (!sgkMi || muhtasarIsaretlendi) return
+          muhtasarIsaretlendi = true
+          const okM = await persistStatus(clientId, muhtasarBeyan, 'onaylandi')
+          if (okM) bildiriGoster(`${onaylananMusteri.name}: Aylık Muhtasar beyanı "Onaylandı" olarak işaretlendi.`, 'success')
+        }
+
+        // Muhtasarın KENDİ tahakkuk fişi (SGK tahakkuku muhtasar tahakkuku değildir).
+        const muhtasarBelgeleriniBul = async () => {
+          if (!sgkMi) return []
+          try {
+            const my = await beyanOnayYerelBelgeleriGetir({ client: onaylananMusteri, beyan: muhtasarBeyan })
+            const liste = (my?.tahakkukBelgeleri || []).filter(b => b.documentType === 'tahakkuk')
+            if (liste.length) return liste
+          } catch (e) { console.warn('[beyan-onay] muhtasar yerel kontrol hatasi:', e?.message || e) }
+          try {
+            return (await mevcutTahakkukBelgeleriniOku(clientId, muhtasarBeyan)).filter(b => b.documentType === 'tahakkuk')
+          } catch { return [] }
+        }
+
+        const belgeleriGonder = async (belgeler) => {
+          if (gonderimBaslatildi || newStatus !== 'onaylandi') return false
+          let sgkBelgeleri = Array.isArray(belgeler) ? belgeler.filter(Boolean) : []
+          if (!sgkBelgeleri.length) {
+            try { sgkBelgeleri = await mevcutTahakkukBelgeleriniOku(clientId, beyan) } catch { sgkBelgeleri = [] }
+          }
+          if (!sgkBelgeleri.length) {
+            bildiriGoster(
+              `${onaylananMusteri.name}: ${beyan.label || beyan.type} tahakkuk belgesi bulunamadığı için müşteriye gönderim YAPILMADI. Beyan "Onaylandı" kaldı; belge yükleyip tekrar gönderin.`,
+              'error', 12000
+            )
+            return false
+          }
+          gonderimBaslatildi = true
+          const eklemeler = [{ beyan, tahakkukBelgeleri: sgkBelgeleri }]
+          if (sgkMi) {
+            const mBelgeler = await muhtasarBelgeleriniBul()
+            if (mBelgeler.length) eklemeler.push({ beyan: muhtasarBeyan, tahakkukBelgeleri: mBelgeler })
+          }
+          // SGK onayında muhtasar da otomatik işaretlendiği için birleştirme
+          // süresi beklenmeden HEMEN gönderilir.
+          if (!gonderimAcikRef.current) {
+            for (const e of eklemeler) { kuyrugaEkle({ id: kalemAnahtari(clientId, e.beyan), clientId, clientName: onaylananMusteri?.name || '', beyan: e.beyan, tahakkukBelgeleri: Array.isArray(e.tahakkukBelgeleri) ? e.tahakkukBelgeleri : [] }) }
+            bekleyenleriYenile()
+            bildiriGoster(`${onaylananMusteri.name}: Tahakkuk belgeleri hazır ama WhatsApp/e-posta gönderimi KAPALI. Gönderim anahtarını açıp \"Bekleyenleri Şimdi Gönder\"e basın.`, 'error', 14000)
+            return true
+          }
+          tahakkukuKuyrukla(clientId, onaylananMusteri, eklemeler, { hemen: true })
+          bildiriGoster(
+            `${onaylananMusteri.name}: Tahakkuk gönderimi başlatıldı (${eklemeler.length} beyan).`,
+            'info', 6000
+          )
+          return true
+        }
+
+        // 1) Aylık muhtasar işareti (SGK ise) — anında.
+        await muhtasarIsaretle()
+
+        // 2) ÖNCE YEREL: G: BEYANNAME arşivi + Google Drive kayıtları.
+        //    Bulunursa GİB/Luca tarayıcısı HİÇ açılmaz.
+        let yerel = null
+        try { yerel = await beyanOnayYerelBelgeleriGetir({ client: onaylananMusteri, beyan }) } catch (e) {
+          console.warn('[beyan-onay] yerel kontrol hatasi:', e?.message || e)
+        }
+        if (yerel?.bulundu) {
+          if (yerel.sayi > 0) {
+            const nereden = yerel.kaynak === 'arsiv' ? 'müşteri klasöründen (G: arşivi) MUBiS\'e yüklendi' : 'Google Drive\'dan MUBiS\'e yüklendi'
+            bildiriGoster(`${onaylananMusteri.name}: ${yerel.sayi} belge ${nereden}.`, 'success')
+          } else if (yerel.zatenYuklu) {
+            bildiriGoster(
+              yerel.kaynak === 'drive'
+                ? `${onaylananMusteri.name}: Belgeler Google Drive'da yüklü — GİB'e bağlanılmadı, mevcut belgeler kullanılacak.`
+                : `${onaylananMusteri.name}: Belgeler zaten MUBiS'te yüklü — tekrar yüklenmedi.`,
+              'info'
+            )
+          }
+          await belgeleriGonder(yerel.tahakkukBelgeleri)
+          yuklemeTemizle()
+          return
+        }
+
+        // 3) Yerelde yok: MUBiS'te zaten yüklü belge varsa GİB'e gidilmez.
+        let mevcut = []
+        try { mevcut = await mevcutTahakkukBelgeleriniOku(clientId, beyan) } catch { mevcut = [] }
+        if (mevcut.length) {
+          const gonderildi = await belgeleriGonder(mevcut)
+          if (gonderildi) {
+            bildiriGoster(`${onaylananMusteri.name}: Belgeler MUBiS'te yüklü — GİB'e bağlanılmadı.`, 'info')
+            yuklemeTemizle()
+            return
+          }
+        }
+
+        // 4) Hiçbir yerde yok: GİB/Luca üzerinden indir (arka plan), sonra gönder.
         beyanOnayOtomatikIndir({ client: onaylananMusteri, beyan })
           .then(async r => {
             if (r?.sayi > 0) {
@@ -904,73 +1686,36 @@ export default function AylikBeyanTakip() {
               const nereden = r.kaynak === 'arsiv' ? 'müşteri klasöründen (G: arşivi) MUBiS\'e yüklendi' : r.kaynak === 'luca' ? 'Luca’dan indirildi ve MUBiS’e yüklendi' : 'GİB\'den indirildi ve MUBiS\'e yüklendi'
               bildiriGoster(`${onaylananMusteri.name}: ${r.sayi} belge ${nereden}.`, 'success')
             } else if (r?.zatenYuklu) {
-              // 2.7.178: Belgeler daha once yuklenmis — tekrar yuklenmedi
-              bildiriGoster(`${onaylananMusteri.name}: Belgeler zaten MUBiS'te yüklü — tekrar yüklenmedi.`, 'info')
+              bildiriGoster(
+                r.kaynak === 'drive'
+                  ? `${onaylananMusteri.name}: Belgeler Google Drive'da yüklü — GİB'e bağlanılmadı, mevcut belgeler kullanılacak.`
+                  : `${onaylananMusteri.name}: Belgeler zaten MUBiS'te yüklü — tekrar yüklenmedi.`,
+                'info'
+              )
             } else {
               bildiriGoster(`${onaylananMusteri.name}: GİB'de bu dönem için indirilecek belge bulunamadı.`, 'info')
             }
-            // 2.7.159c: Durum "Gönderildi" SADECE gerçek gönderim teyidinden
-            // sonra yazılır. Belge inmediyse/yüklenmeden asla gönderildi
-            // işaretlenmez; durum "Onaylandı"da kalır.
-            if (newStatus === 'onaylandi' && r?.sayi > 0) {
-              if (sgkTuruMu(beyan.type)) {
-                const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: beyan.label && /muhtasar/i.test(beyan.label) ? beyan.label : 'Muhtasar' }
-                const okM = await persistStatus(clientId, muhtasarBeyan, 'onaylandi')
-                if (okM) bildiriGoster(`${onaylananMusteri.name}: SGK belgeleri yüklendi — Aylık Muhtasar beyanı "Onaylandı" olarak işaretlendi.`, 'success')
-              } else {
-                bildiriGoster(`${onaylananMusteri.name}: Belgeler MUBiS'e yüklendi — tahakkuk gönderimi yapılıyor...`, 'info')
-              }
-            }
-            // Tahakkuk gonderimi (onaylandi akisinda) arka planda surer;
-            // GONDERIM TEYIDINDEN SONRA durum "Gonderildi" olur
-            if (newStatus === 'onaylandi' && Array.isArray(r?.tahakkukBelgeleri) && r.tahakkukBelgeleri.length) {
-              tahakkuklariGonder({ client: onaylananMusteri, beyan, tahakkukBelgeleri: r.tahakkukBelgeleri })
-                .then(async g => {
-                  if (g?.ok && !g?.atlandi) {
-                    console.log('[tahakkuk-gonderim] gonderildi (teyit):', onaylananMusteri.name)
-                    // 2.7.157: SGK gonderiminde SGK + Aylık Muhtasar birlikte "Gönderildi"
-                    if (sgkTuruMu(beyan.type)) {
-                      const muhtasarBeyan = { ...beyan, type: 'muhtasar', label: beyan.label && /muhtasar/i.test(beyan.label) ? beyan.label : 'Muhtasar' }
-                      await persistStatus(clientId, beyan, 'tahakkuk_gonderildi')
-                      await persistStatus(clientId, muhtasarBeyan, 'tahakkuk_gonderildi')
-                    } else {
-                      await persistStatus(clientId, beyan, 'tahakkuk_gonderildi')
-                    }
-                    bildiriGoster(`${onaylananMusteri.name}: Tahakkuk müşteriye gönderildi (${g.tercih === 'ikisi' ? 'WhatsApp + E-Posta' : g.tercih === 'mail' ? 'E-Posta' : 'WhatsApp'}) — durum "Gönderildi".`, 'success')
-                  } else if (g?.atlandi) {
-                    // Müşteri gönderim tercihi yok — gönderim yapılmadı, durum değişmez
-                    bildiriGoster(`${onaylananMusteri.name}: Müşteri gönderim tercihi olmadığı için tahakkuk gönderilmedi — durum "Onaylandı" olarak kaldı.`, 'info')
-                  }
-                  else {
-                    // 2.7.171: Sessiz basarisizlik olmasin — hata ekranda gorunsun
-                    console.warn('[tahakkuk-gonderim] tamamlanamadi:', g?.hatalar?.join('; ') || g?.reason || '')
-                    bildiriGoster(`${onaylananMusteri.name}: Tahakkuk gönderilemedi — ${g?.hatalar?.join(' | ') || g?.reason || 'bilinmeyen hata'}`, 'error', 12000)
-                  }
-                })
-                .catch(err => {
-                  console.warn('[tahakkuk-gonderim] hata:', err.message)
-                  bildiriGoster(`${onaylananMusteri.name}: Tahakkuk gönderim hatası — ${err.message}`, 'error', 12000)
-                })
-            }
-            setYuklemeDurumlari(prev => { const n = { ...prev }; delete n[yukKey]; return n })
+            await belgeleriGonder(r?.tahakkukBelgeleri || [])
+            yuklemeTemizle()
           })
-          .catch(err => {
-            // 2.7.194: Yükleme başarısız — yıldız kaybolmasın, KIRMIZI kalsın
-            // (yeniden Onaylandı seçilince tekrar sarı yanıp söner).
+          .catch(async err => {
+            // 2.7.194: Yükleme başarısız — yıldız kaybolmasın, KIRMIZI kalsın.
             setYuklemeDurumlari(prev => ({ ...prev, [yukKey]: 'hata' }))
             console.warn('[beyan-onay] otomatik indirme atlandi:', err.message)
             const sebep = err?.message || ''
             let mesaj
             if (/kurulu-degil|servis-hatasi|erisim-engelli|yanlis-yanit|bilinmeyen-servis/.test(sebep)) {
-              mesaj = 'Yardımcı program (mubis-gib-yardimci) çalışmıyor veya ulaşılamıyor. Programı başlatıp tray simgesinden sürümü kontrol edin, sonra durumu tekrar Onaylandı seçin.'
+              mesaj = 'Yardımcı program (mubis-gib-yardimci) çalışmıyor veya ulaşılamıyor. MUBiS\'teki mevcut belgeler gönderilmeye çalışılacak.'
             } else if (sebep === 'admin-gib-bilgi-yok') {
-              mesaj = 'Admin GİB (vergi dairesi) kullanıcı adı/şifresi kayıtlı değil. Ayarlar → GİB Bağlantı bölümünden girin (beyanlar admin hesabıyla iner).'
+              mesaj = 'Admin GİB (vergi dairesi) kullanıcı adı/şifresi kayıtlı değil. MUBiS\'teki mevcut belgeler gönderilmeye çalışılacak.'
             } else if (sebep === 'musteri-sgk-bilgi-yok') {
-              mesaj = `${onaylananMusteri?.name || 'Müşteri'} için SGK kullanıcı bilgileri kayıtlı değil. Müşteri detay → Giriş Bilgileri bölümünden ekleyin.`
+              mesaj = `${onaylananMusteri?.name || 'Müşteri'} için SGK kullanıcı bilgileri kayıtlı değil. MUBiS\'teki mevcut belgeler gönderilmeye çalışılacak.`
             } else {
-              mesaj = `Otomatik indirme başarısız: ${sebep || 'bilinmeyen hata'}`
+              mesaj = `Otomatik indirme başarısız: ${sebep || 'bilinmeyen hata'} — MUBiS\'teki mevcut belgeler gönderilmeye çalışılacak.`
             }
             bildiriGoster(`${onaylananMusteri.name}: ${mesaj}`, 'error', 12000)
+            // İndirme hatası gönderimi / muhtasar işaretlemesini ENGELLEMESİN.
+            await belgeleriGonder([])
           })
       }
     }
@@ -1069,7 +1814,12 @@ export default function AylikBeyanTakip() {
         patch[`${statusKey}_vergi_turu`] = result.tax_type || ''
         // Son odeme olarak hesaplanan resmi tarihi kullan (PDF'teki ilk tarih duzenleme tarihi olabiliyor)
         // 2.7.163: SGK/SGK'de odeME tarihi beyan tarihi degil, ayin son is gunudur.
-        patch[`${statusKey}_son_odeme`] = beyan.paymentDeadline || beyan.deadline || result.due_date || ''
+        // 2.8.456: Matris penceresinden gelen beyanObj'de deadline alani yoktu;
+        // AI'nin okudugu result.due_date (kabul/düzenleme tarihi: 18/12/2026) vade
+        // sanilip yaziliyordu. Once resmi takvim kurali (KDV 28'i, SGK ay sonu...).
+        const resmiSonOdeme = resmiOdemeSonGunu(beyan?.type, beyan?.belongYear, beyan?.belongMonths?.[0])
+          || beyan.paymentDeadline || beyan.deadline || result.due_date || ''
+        patch[`${statusKey}_son_odeme`] = resmiSonOdeme
         // Hangi dosyanin analiz edildigini kaydet (dosya degisirse tekrar analiz tetiklenir)
         patch[`${statusKey}_analiz_url`] = url
         patch[`${statusKey}_vkn`] = result.vkn || ''
@@ -1081,7 +1831,7 @@ export default function AylikBeyanTakip() {
         // Coklu tahakkuk: bu dosyanin kendi tutarini listeye yaz, toplami hesapla
         const list = getTahakkukList(currentMap, statusKey).map(t =>
           t.url === url
-            ? { ...t, tutar: Number(result.amount), analiz_durumu: 'tamamlandi', son_odeme: beyan.paymentDeadline || beyan.deadline || result.due_date || '', vergi_turu: result.tax_type || '', tahakkuk_no: result.accrual_no || t.tahakkuk_no || '' }
+            ? { ...t, tutar: Number(result.amount), analiz_durumu: 'tamamlandi', son_odeme: resmiSonOdeme, vergi_turu: result.tax_type || '', tahakkuk_no: result.accrual_no || t.tahakkuk_no || '' }
             : t
         )
         patch[listKey] = list
@@ -1221,9 +1971,10 @@ export default function AylikBeyanTakip() {
     const client = clients.find(c => c.id === clientId)
     if (!client) return
     const typeEtiket = sistem === 'etebligat' ? `${documentType}-eb` : documentType
-    setGibIndirme({ clientId, type: typeEtiket, durum: 'baslatiliyor' })
+    const musteriAdiGib = client.company || client.name || client.shortName || 'Müşteri'
+    setGibIndirme({ clientId, clientName: musteriAdiGib, type: typeEtiket, durum: 'baslatiliyor' })
     try {
-      await gibBelgeIndirVeYukle({
+      const indirilen = await gibBelgeIndirVeYukle({
         clientId,
         client: sgkTuruMu(beyan.type) ? { ...client, sgkHesap: sgkBeyanHesabiGetir(client, beyan.type) } : client,
         statusKey: `${beyan.belongYear}_${beyan.belongMonths[0]}_${beyan.type}`,
@@ -1232,9 +1983,13 @@ export default function AylikBeyanTakip() {
         beyanType: beyan.type,
         documentType,
         sistem,
-        onDurum: (d) => setGibIndirme({ clientId, type: typeEtiket, durum: d })
+        onDurum: (d) => setGibIndirme({ clientId, clientName: musteriAdiGib, type: typeEtiket, durum: d })
       })
-      alert(`Belge ${sistem === 'etebligat' ? 'e-Bildirge\'den' : 'GIB\'den'} indirildi ve musteri klasorune yuklendi.`)
+      if (indirilen?.zatenYuklu && indirilen?.kaynak === 'drive') {
+        alert(`Belge Google Drive'da zaten yüklü (${indirilen.name || 'belge'}); GİB'e bağlanılmadı.`)
+      } else {
+        alert(`Belge ${sistem === 'etebligat' ? 'e-Bildirge\'den' : 'GIB\'den'} indirildi ve musteri klasorune yuklendi.`)
+      }
       const { data: yenilenen } = await supabase.from('clients').select('*').eq('id', clientId).single()
       if (yenilenen) {
         const guncel = { ...yenilenen, beyanDurumlari: yenilenen.beyan_durumlari || {} }
@@ -1340,8 +2095,9 @@ export default function AylikBeyanTakip() {
     if (!client) return
 
     const baseKey = `${beyan.belongYear}_${beyan.belongMonths[0]}_${beyan.type}`
-    const baseUrl = tahakkukUrl.split('?')[0]
-    const yeniUrl = `${baseUrl}?v=${Date.now()}`
+    // Drive URL'leri ?id=... tasir; split('?')[0] id'yi siler. Guvenli surum etiketi:
+    const temiz = String(tahakkukUrl || '').replace(/([?&])v=\d+(?=&|$)/g, '').replace(/\?&/, '?').replace(/[?&]$/, '')
+    const yeniUrl = temiz ? (temiz + (temiz.includes('?') ? '&' : '?') + 'v=' + Date.now()) : tahakkukUrl
 
     // URL'i hem listede hem tek url alaninda guncelle, sonra analizi tetikle
     // (ham liste — getTahakkukList birlestirmesi geri yazilirsa kirlilik)
@@ -1487,8 +2243,15 @@ export default function AylikBeyanTakip() {
       const updatedMap = { ...currentMap, [docKey]: updatedList }
 
       if (category === 'sigorta_tahakkuk') {
-        // Coklu tahakkuk: listeye ekle (versionedUrl ile cache sorununu onle)
-        const versionedUrl = `${uploaded.url}?v=${Date.now()}`
+        // Coklu tahakkuk: listeye ekle (surum etiketiyle cache sorununu onle).
+        // ONEMLI: Drive URL'leri /api/drive-dosya?id=... seklindedir; "?v=" eklemek
+        // id'yi bozar (?id=ABC?v=1 -> Gecersiz dosya kimligi). Bu yuzden &/ ? dogru secilir.
+        const surumluUrl = (u) => {
+          if (!u) return u
+          const temiz = String(u).replace(/([?&])v=\d+(?=&|$)/g, '').replace(/\?&/, '?').replace(/[?&]$/, '')
+          return temiz + (temiz.includes('?') ? '&' : '?') + 'v=' + Date.now()
+        }
+        const versionedUrl = surumluUrl(uploaded.url)
         updatedMap[`${baseKey}_tahakkuk_url`] = versionedUrl
         const listKey = `${baseKey}_tahakkuklar`
         // _tahakkuklar array'i sadece gercek tahakkuk kayitlarini tutsun
@@ -1699,8 +2462,8 @@ export default function AylikBeyanTakip() {
       : 'Tum Beyanlar'
     filteredData.forEach(client => {
       client.beyanlar?.forEach(b => {
-        // Secili beyan tipi filtresi
-        if (selectedBeyan !== 'all' && b.type !== selectedBeyan) return
+        // Secili beyan tipi filtresi (Muhtasar (Tümü) hem aylık hem 3 aylığı kapsar)
+        if (selectedBeyan !== 'all' && !beyanTipiUyuyor(selectedBeyan, b)) return
         rows.push({
           'Musteri': client.name,
           'Beyan Turu': b.label,
@@ -1740,9 +2503,9 @@ export default function AylikBeyanTakip() {
     <table><thead><tr><th>Musteri</th><th>Beyan Turu</th><th>Ait Ay</th><th>Son Tarih</th><th>Durum</th></tr></thead><tbody>`
     filteredData.forEach(client => {
       client.beyanlar?.forEach(b => {
-        // Secili beyan tipi filtresi
-        if (selectedBeyan !== 'all' && b.type !== selectedBeyan) return
-        const isDone = ['yapildi','onaylandi','tahakkuk_gonderildi'].includes(b.status)
+        // Secili beyan tipi filtresi (Muhtasar (Tümü) hem aylık hem 3 aylığı kapsar)
+        if (selectedBeyan !== 'all' && !beyanTipiUyuyor(selectedBeyan, b)) return
+        const isDone = ['yapildi','onaylandi','dilekce','tahakkuk_gonderildi'].includes(b.status)
         html += `<tr><td>${client.name}</td><td>${b.label}</td><td>${b.aitAy}</td><td>${b.deadline}</td><td class="${isDone?'done':'notdone'}">${getStatusLabel(b.status)}</td></tr>`
       })
     })
@@ -1763,6 +2526,39 @@ export default function AylikBeyanTakip() {
   }
   // 2.7.502: kalan = toplam - tamamlanan (yapildi, onaylandi, gonderildi)
   totalStats.kalan = totalStats.totalBeyan - totalStats.yapildi
+
+  // Muhtasar tek listesinde aylık ve 3 aylık istatistikleri ayrı ayrı ve
+  // YALNIZ seçili ayın kayıtları üzerinden hesaplanır (satır = o ayın beyanı).
+  const muhtasarTipIstatistik = (tip) => {
+    const satirlar = filteredData.filter(c => c.beyanTuru === tip)
+    const durum = (c) => c.beyanlar?.[0]?.status || 'yapilmadi'
+    const onaylandi = satirlar.filter(c => durum(c) === 'onaylandi' || durum(c) === 'dilekce').length
+    const gonderildi = satirlar.filter(c => durum(c) === 'tahakkuk_gonderildi' || durum(c) === 'gonderildi').length
+    const yapilan = satirlar.filter(c => ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi', 'yuklendi'].includes(durum(c))).length
+    return { toplam: satirlar.length, kalan: satirlar.length - yapilan, yapilan, onaylandi, gonderildi }
+  }
+  const muhtasarAylikStats = selectedBeyan === 'muhtasar' ? muhtasarTipIstatistik('muhtasar') : null
+  const muhtasarUcAylikStats = selectedBeyan === 'muhtasar' ? muhtasarTipIstatistik('muhtasar_3aylik') : null
+  // SGK: kartlar seçili ayın SGK beyan kayıtlarından (işyeri bazlı tüm sgk tipleri)
+  // doğrudan hesaplanır; liste satırlarıyla birebir tutarlıdır.
+  const sgkStats = selectedBeyan === 'sgk' ? (() => {
+    const liste = filteredData.flatMap(c => (c.beyanlar || []).filter(b => b.type === 'sgk' || String(b.type || '').startsWith('sgk_')))
+    const done = (s) => ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi', 'yuklendi'].includes(s)
+    return {
+      toplam: liste.length,
+      kalan: liste.filter(b => !done(b.status)).length,
+      hazir: liste.filter(b => b.status === 'hazir').length,
+      onaylandi: liste.filter(b => b.status === 'onaylandi' || b.status === 'dilekce').length,
+      gonderildi: liste.filter(b => b.status === 'tahakkuk_gonderildi' || b.status === 'gonderildi').length
+    }
+  })() : null
+  const ucAylikDonemMi = [2, 5, 8, 11].includes(selectedMonth)
+  const muhtasarGruplari = selectedBeyan !== 'muhtasar' ? [] : [
+    { ad: 'Aylık Muhtasar', s: muhtasarAylikStats, cls: 'bg-sky-500/10 border-sky-500/40', baslik: 'text-sky-300' },
+    ...(ucAylikDonemMi || muhtasarUcAylikStats.toplam > 0
+      ? [{ ad: '3 Aylık Muhtasar', s: muhtasarUcAylikStats, cls: 'bg-amber-500/10 border-amber-500/40', baslik: 'text-amber-300' }]
+      : [])
+  ]
 
   const edefterGruplari = ['aylik', '3aylik'].map(periyot => {
     const kayitlar = filteredData.flatMap(c => (c.beyanlar || []).filter(b =>
@@ -1802,6 +2598,23 @@ export default function AylikBeyanTakip() {
     return Array.from(tarihler, ([tarih, sayi]) => ({ periyot: grup.label, tarih, sayi }))
   }).sort((a, b) => a.tarih.localeCompare(b.tarih))
 
+  // Yapilmayan e-Defter beratlarinin musteri bazli listesi — son tarihe gore
+  // sirali. Mali musavirin "kimin neyi kaldi" listesi (musteriye gitmez).
+  const edefterBekleyenler = filteredData.flatMap(c => (c.beyanlar || [])
+    .filter(b => b.type === 'edefter' && !['yuklendi', 'kapandi', 'acilmadi'].includes(b.status)
+      && (edefterDurum === 'all' || b.status === edefterDurum))
+    .map(b => ({
+      id: b.id,
+      musteri: c.name || c.unvan || '',
+      donem: b.aitAy || '',
+      durum: b.status,
+      sonGun: b.deadline || '',
+      gecikme: b.deadline && /^\d{4}-\d{2}-\d{2}$/.test(b.deadline)
+        ? Math.round((new Date(b.deadline + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000)
+        : null
+    }))
+  ).sort((a, b) => String(a.sonGun).localeCompare(String(b.sonGun)) || a.musteri.localeCompare(b.musteri, 'tr'))
+
   return (
     <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Header */}
@@ -1835,30 +2648,53 @@ export default function AylikBeyanTakip() {
               </div>
             ))}
           </div>
-        ) : <div className="flex flex-wrap items-stretch gap-3 flex-1 min-w-[320px]">
+        ) : selectedBeyan === 'muhtasar' ? (
+          <div className="flex flex-wrap items-stretch gap-3 flex-1 min-w-[320px]">
+            {muhtasarGruplari.map(grup => (
+              <div key={grup.ad} className={`rounded-lg px-4 py-2 border flex-1 min-w-[260px] ${grup.cls}`}>
+                <div className={`text-xs font-bold mb-1.5 ${grup.baslik}`}>{grup.ad}</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-300">
+                  <span>Toplam Beyan: <b className="text-white">{grup.s.toplam}</b></span>
+                  <span>Kalan: <b className={grup.s.kalan > 0 ? 'text-yellow-300' : 'text-green-400'}>{grup.s.kalan}</b></span>
+                  <span>Onaylandı: <b className="text-green-400">{grup.s.onaylandi}</b></span>
+                  <span>Gönderildi: <b className="text-purple-400">{grup.s.gonderildi}</b></span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (() => {
+          const st = selectedBeyan === 'sgk' && sgkStats ? {
+            toplam: sgkStats.toplam, kalan: sgkStats.kalan, hazir: sgkStats.hazir,
+            onaylandi: sgkStats.onaylandi, gonderildi: sgkStats.gonderildi
+          } : {
+            toplam: totalStats.totalBeyan, kalan: totalStats.kalan, hazir: totalStats.hazir,
+            onaylandi: totalStats.onaylandi, gonderildi: totalStats.tahakkuk
+          }
+          return <div className="flex flex-wrap items-stretch gap-3 flex-1 min-w-[320px]">
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
-            <div className="text-lg font-bold text-blue-400">{totalStats.totalBeyan}</div>
+            <div className="text-lg font-bold text-blue-400">{st.toplam}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Toplam Beyan</div>
           </div>
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
-            <div className={`text-lg font-bold ${totalStats.kalan > 0 ? 'text-yellow-400' : 'text-green-400'}`}>{totalStats.kalan}</div>
+            <div className={`text-lg font-bold ${st.kalan > 0 ? 'text-yellow-400' : 'text-green-400'}`}>{st.kalan}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Kalan</div>
           </div>
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
-            <div className="text-lg font-bold text-cyan-400">{totalStats.hazir}</div>
+            <div className="text-lg font-bold text-cyan-400">{st.hazir}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Hazır</div>
           </div>
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
-            <div className="text-lg font-bold text-green-400">{totalStats.onaylandi}</div>
+            <div className="text-lg font-bold text-green-400">{st.onaylandi}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Onaylandı</div>
           </div>
           <div className="bg-blue-900/40 rounded-lg px-4 py-2 border border-blue-700/40 text-center flex-1 min-w-[90px]">
-            <div className="text-lg font-bold text-purple-400">{totalStats.tahakkuk}</div>
+            <div className="text-lg font-bold text-purple-400">{st.gonderildi}</div>
             <div className="text-gray-400 text-xs whitespace-nowrap">Gönderildi</div>
           </div>
-        </div>}
+        </div>
+        })()}
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={exportToExcel} className="bg-gradient-to-r from-green-500 to-green-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:shadow-lg hover:shadow-green-500/30 transition-all duration-300 flex items-center space-x-2">
+                    <button onClick={exportToExcel} className="bg-gradient-to-r from-green-500 to-green-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:shadow-lg hover:shadow-green-500/30 transition-all duration-300 flex items-center space-x-2">
             <FileSpreadsheet className="w-4 h-4" />
             <span>Excel</span>
           </button>
@@ -1870,15 +2706,211 @@ export default function AylikBeyanTakip() {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             <span>Yenile</span>
           </button>
+          <button onClick={yedekleriAc} title="Silinen veya değişen beyan verilerini yedekten geri yükleyin"
+            className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-blue-700 border border-blue-600/50 transition-all duration-300 flex items-center space-x-2">
+            <Clock className="w-4 h-4" />
+            <span>Yedekler</span>
+          </button>
         </div>
       </div>
-      {selectedBeyan === 'edefter' && edefterUyarilari.length > 0 && (
-        <div role="status" className="mb-6 rounded-xl border border-amber-500/40 bg-amber-900/20 px-4 py-3 text-sm text-amber-200">
-          <div className="font-semibold">Yüklenmesi beklenen e-Defterler</div>
-          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-            {edefterUyarilari.map(uyari => <span key={`${uyari.periyot}-${uyari.tarih}`}>{uyari.periyot}: {uyari.sayi} ay kaydı · Son gün {uyari.tarih}</span>)}
+
+      {yedekModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setYedekModal(false)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-[96vw] max-w-[1100px] max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="beyan-yedek-baslik">
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
+              <div>
+                <h3 id="beyan-yedek-baslik" className="text-lg font-bold text-white">Yedekler — Aylık Beyan Takip</h3>
+                <p className="text-sm text-gray-400">Silinen veya değişen beyan/tahakkuk verileri otomatik yedeklenir; buradan geri yükleyebilirsiniz.</p>
+              </div>
+              <button type="button" onClick={() => setYedekModal(false)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              {yedekHata && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">{yedekHata}</div>}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-gray-400">Son {yedekler.length} yedek kaydı gösteriliyor.</span>
+                <button type="button" onClick={yedekleriYukle} disabled={yedeklerYukleniyor}
+                  className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs hover:bg-blue-600 disabled:opacity-40">Yenile</button>
+              </div>
+              {yedeklerYukleniyor ? (
+                <p className="text-sm text-gray-400">Yükleniyor…</p>
+              ) : yedekler.length === 0 ? (
+                <p className="text-sm text-gray-400">Henüz yedek kaydı yok. Beyan verileri silindiğinde/değiştiğinde burada görünür.</p>
+              ) : (
+                <YatayKaydirma className="overflow-x-auto rounded-lg border border-blue-700/40">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-blue-950/50 text-gray-300 text-xs uppercase">
+                      <tr>
+                        <th className="px-3 py-2 whitespace-nowrap">Tarih</th>
+                        <th className="px-3 py-2 whitespace-nowrap">İşlem</th>
+                        <th className="px-3 py-2">Kayıt</th>
+                        <th className="px-3 py-2 text-right whitespace-nowrap">Geri Yükle</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-blue-700/30">
+                      {yedekler.map(y => (
+                        <tr key={y.id} className="hover:bg-blue-800/20">
+                          <td className="px-3 py-2 whitespace-nowrap text-gray-300">{yedekTarihi(y.olusturma)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span className={`rounded px-2 py-0.5 text-xs border ${y.islem === 'silme' ? 'bg-red-500/15 border-red-500/40 text-red-300' : 'bg-yellow-500/15 border-yellow-500/40 text-yellow-300'}`}>
+                              {y.islem === 'silme' ? 'Silme' : 'Değişiklik'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-gray-200">{yedekOzeti(y, new Map(clients.map(c => [String(c.id), c])))}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <button type="button" onClick={() => yedegiGeriYukle(y)} disabled={yedekGeriYukleniyor !== null}
+                              className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-medium hover:bg-green-500 disabled:opacity-40">
+                              {yedekGeriYukleniyor === y.id ? 'Yükleniyor…' : 'Geri Yükle'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </YatayKaydirma>
+              )}
+            </div>
+            <div className="p-5 border-t border-blue-700/30 flex justify-end shrink-0">
+              <button type="button" onClick={() => setYedekModal(false)} className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-medium border border-blue-600/50 hover:bg-blue-700 transition-colors">Kapat</button>
+            </div>
           </div>
-          <div className="mt-1 text-xs text-amber-200/80">Tarihler uygulama takvimine göredir; süre uzatımlarını resmî kaynaklardan doğrulayın.</div>
+        </div>
+      )}
+      {/* 2.8.457: GİB'den belge indirme / sorgulama ilerleme bandı */}
+      {gibIndirme && (() => {
+        const g = gibAdimBilgisi(gibIndirme.durum)
+        return (
+          <div role="status" aria-live="polite" className="mb-4 rounded-xl border border-teal-500/50 bg-teal-500/10 px-4 py-3 text-sm text-teal-100">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2">
+                <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+                <span>
+                  <strong className="text-white">{gibIndirme.clientName || 'Müşteri'}</strong>
+                  {' — '}{gibIndirme.type || 'Belge'} GİB'den indiriliyor: {g.metin}
+                </span>
+              </span>
+              <span className="font-mono text-xs opacity-80">%{g.yuzde}</span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-700/60">
+              <div className="h-full rounded-full bg-teal-400 transition-all duration-500" style={{ width: `${g.yuzde}%` }} />
+            </div>
+          </div>
+        )
+      })()}
+      {/* 2.8.456: Tahakkuk gönderimi adım adım ilerleme bandı */}
+      {gonderimDurumu && (
+        <div role="status" aria-live="polite" className={`mb-4 rounded-xl border px-4 py-3 text-sm ${gonderimDurumu.bitti ? 'border-green-500/40 bg-green-500/10 text-green-100' : 'border-cyan-500/50 bg-cyan-500/10 text-cyan-100'}`}>
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              {gonderimDurumu.bitti
+                ? <CheckCircle className="h-4 w-4 shrink-0" />
+                : <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />}
+              <span>
+                <strong className="text-white">{gonderimDurumu.musteri}</strong>
+                {' — '}{gonderimDurumu.adim || 'Gönderiliyor…'}
+              </span>
+            </span>
+            <span className="font-mono text-xs opacity-80">{typeof gonderimDurumu.yuzde === 'number' ? `${gonderimDurumu.yuzde}%` : ''}</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-700/60">
+            <div
+              className={`h-full rounded-full transition-all duration-500 ${gonderimDurumu.bitti ? 'bg-green-400' : 'bg-cyan-400'}`}
+              style={{ width: `${Math.max(0, Math.min(100, Number(gonderimDurumu.yuzde) || 0))}%` }}
+            />
+          </div>
+        </div>
+      )}
+      {bekleyenGonderimSayisi > 0 && (
+        <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
+          <span>
+            <strong className="text-white">{bekleyenGonderimSayisi}</strong> müşteride gönderim bekleyen tahakkuk var.
+            Aynı müşterinin beyanları 90 saniye içinde birleştirilip TEK mesajda (tek üst yazı) gönderilir.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={tumBekleyenleriGonder}
+              className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-cyan-500"
+            >
+              <Send className="h-4 w-4" /> Tümünü Şimdi Gönder
+            </button>
+            <button
+              type="button"
+              onClick={tumBekleyenleriSil}
+              title="Gönderim bekleyen tahakkuk kayıtlarını kuyruktan siler"
+              className="inline-flex items-center gap-2 rounded-lg bg-red-600/80 px-3.5 py-2 text-sm font-semibold text-white hover:bg-red-500"
+            >
+              <Trash2 className="h-4 w-4" /> Bekleyenleri Sil
+            </button>
+          </div>
+        </div>
+      )}
+      {selectedBeyan === 'edefter' && (edefterUyarilari.length > 0 || edefterBekleyenler.length > 0) && (
+        <div role="status" className="mb-6 rounded-xl border border-amber-500/40 bg-amber-900/20 px-4 py-3 text-sm text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEdefterBekleyenAcik(v => !v)}
+                aria-expanded={edefterBekleyenAcik}
+                className="inline-flex items-center gap-2 font-semibold text-amber-100 hover:text-white"
+                title={edefterBekleyenAcik ? 'Pencereyi gizle' : 'Pencereyi göster'}
+              >
+                {edefterBekleyenAcik ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                Yüklenmesi beklenen e-Defterler
+              </button>
+              {edefterBekleyenler.length > 0 && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-100">
+                  {edefterBekleyenler.length} kayıt
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-amber-200/70">Bu uyarı mali müşavire yöneliktir; müşteriye gönderilmez.</div>
+          </div>
+          {edefterBekleyenAcik && (
+            <>
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                {edefterUyarilari.map(uyari => <span key={`${uyari.periyot}-${uyari.tarih}`}>{uyari.periyot}: {uyari.sayi} ay kaydı · Son gün {uyari.tarih}</span>)}
+              </div>
+              {edefterBekleyenler.length > 0 && (
+                <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-amber-500/25 bg-amber-950/30">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 bg-amber-950/80 text-[10px] uppercase tracking-wide text-amber-200/70">
+                      <tr>
+                        <th className="px-3 py-1.5 text-left font-medium">Son gün</th>
+                        <th className="px-3 py-1.5 text-left font-medium">Müşteri</th>
+                        <th className="px-3 py-1.5 text-left font-medium">Dönem</th>
+                        <th className="px-3 py-1.5 text-left font-medium">Durum</th>
+                        <th className="px-3 py-1.5 text-right font-medium">Kalan</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {edefterBekleyenler.slice(0, 200).map((k, sira) => (
+                        <tr key={`${k.id}-${sira}`} className="border-t border-amber-500/10 text-amber-100/90">
+                          <td className="px-3 py-1 tabular-nums">{k.sonGun ? k.sonGun.split('-').reverse().join('.') : '—'}</td>
+                          <td className="px-3 py-1">{k.musteri}</td>
+                          <td className="px-3 py-1 text-amber-200/80">{k.donem || '—'}</td>
+                          <td className="px-3 py-1">
+                            {k.durum === 'hazir' ? <span className="text-cyan-300">Hazır</span>
+                              : k.durum === 'eksik' ? <span className="text-amber-300">Eksik</span>
+                                : k.durum === 'belirlenmedi' ? <span className="text-gray-400">Belirlenmedi</span>
+                                  : <span className="text-red-300">Yapılmadı</span>}
+                          </td>
+                          <td className={`px-3 py-1 text-right tabular-nums ${k.gecikme != null && k.gecikme < 0 ? 'text-red-300' : 'text-amber-200'}`}>
+                            {k.gecikme == null ? '—' : k.gecikme === 0 ? 'BUGÜN' : k.gecikme > 0 ? `${k.gecikme} gün` : `${-k.gecikme} gün geçti`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {edefterBekleyenler.length > 200 && (
+                    <div className="px-3 py-1.5 text-[11px] text-amber-200/70">İlk 200 kayıt gösteriliyor — tamamı için aşağıdaki listeyi kullanın.</div>
+                  )}
+                </div>
+              )}
+              <div className="mt-1 text-xs text-amber-200/80">Tarihler uygulama takvimine göredir; süre uzatımlarını resmî kaynaklardan doğrulayın.</div>
+            </>
+          )}
         </div>
       )}
 
@@ -1906,6 +2938,22 @@ export default function AylikBeyanTakip() {
             </button>
           </div>
           <div className="flex items-center space-x-4">
+            <button
+              type="button"
+              onClick={gonderimAcikDegistir}
+              title={gonderimAcik
+                ? 'Açık: Onaylanan beyanların tahakkuku müşteriye WhatsApp/e-posta ile gönderilir. Kapatmak için tıklayın.'
+                : 'Kapalı: Onaylandı seçilse bile müşteriye WhatsApp/e-posta gönderilmez. Açmak için tıklayın.'}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${gonderimAcik
+                ? 'border-emerald-500/60 bg-emerald-600/20 text-emerald-200 hover:bg-emerald-600/30'
+                : 'border-amber-500/60 bg-amber-600/20 text-amber-200 hover:bg-amber-600/30'}`}
+            >
+              <span className={`relative inline-flex h-4 w-8 flex-shrink-0 items-center rounded-full transition-colors ${gonderimAcik ? 'bg-emerald-500' : 'bg-amber-700'}`}>
+                <span className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${gonderimAcik ? 'translate-x-4' : 'translate-x-0.5'}`} />
+              </span>
+              <Send className="w-4 h-4" />
+              <span>WhatsApp/Mail: {gonderimAcik ? 'Açık' : 'Kapalı'}</span>
+            </button>
             <button onClick={goToToday} className="bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 transition-colors px-4 py-2 rounded-lg text-sm font-medium">
               📅 Bugün
             </button>
@@ -1947,7 +2995,10 @@ export default function AylikBeyanTakip() {
               <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
                 {(selectedBeyan === 'edefter'
                   ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'kapandi', label: 'KAPANDI' }, { id: 'belirlenmedi', label: 'Durum belirlenmedi' }, ...EDEFTER_DURUM_SECENEKLERI.map(d => ({ id: d.v, label: d.label }))]
-                  : statusOptions).map(s => (
+                  : selectedBeyan === 'muhtasar'
+                    // Muhtasar: Aylık / 3 Aylık dönem filtresi de Durum kutusunda
+                    ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'muhtasar_aylik', label: 'Aylık' }, { id: 'muhtasar_3aylik', label: '3 Aylık' }, ...statusOptions.filter(s => s.id !== 'all')]
+                    : statusOptions).map(s => (
                   <option key={s.id} value={s.id}>{s.label}</option>
                 ))}
               </select>
@@ -1964,11 +3015,11 @@ export default function AylikBeyanTakip() {
             <div className="flex-1">
               <label className="text-gray-400 text-xs block mb-1">Göster</label>
               <select value={itemsPerPage} onChange={(e) => setItemsPerPage(parseInt(e.target.value))} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-                <option value={250}>250</option>
                 <option value={500}>500</option>
+                <option value={250}>250</option>
+                <option value={100}>100</option>
+                <option value={50}>50</option>
+                <option value={25}>25</option>
               </select>
             </div>
             <div className="flex space-x-1">
@@ -1988,24 +3039,57 @@ export default function AylikBeyanTakip() {
 
       {/* MATRIS GORUNUMU (Odeme Takip formati) */}
       {viewMode === 'matris' && (() => {
-        // Muhtasar: "Muhtasar (3 Aylık)" filtresi seciliyse sadece 3aylik profil olanlar, ceyrek son ayinda
+        // Muhtasar: tek liste; aylık + 3 aylık mükellefler aynı matriste gösterilir
         const ucAylikSecili = selectedBeyan === 'muhtasar_3aylik'
+        const tumMuhtasarSecili = selectedBeyan === 'muhtasar' || selectedBeyan === 'muhtasar_tum'
         const tumModu = selectedBeyan === 'all'
-        const mType = selectedBeyan !== 'all' ? (ucAylikSecili ? 'muhtasar' : selectedBeyan) : 'kdv'
-        const mLabel = tumModu ? 'Tüm Beyanlar' : ucAylikSecili ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === mType)?.label || mType
+        const mType = selectedBeyan !== 'all' ? (ucAylikSecili || tumMuhtasarSecili ? 'muhtasar' : selectedBeyan) : 'kdv'
+        const mLabel = tumModu ? 'Tüm Beyanlar'
+          : ucAylikSecili ? 'Muhtasar (3 Aylık)'
+            : tumMuhtasarSecili ? 'Muhtasar'
+              : beyanSecenekleri.find(b => b.id === mType)?.label || mType
         // Liste gorunumuyle ayni anahtar: 3aylik -> ceyrek basi ay + muhtasar_3aylik; aylik -> ay + muhtasar
         const matrisTuru = ucAylikSecili ? 'muhtasar_3aylik' : mType
         const edefterUcAylik = c => edefterPeriyotYil(c, selectedYear) === '3aylik'
-        const mKey = m => yillikBeyanTekAyi(matrisTuru) !== null
-          ? `${selectedYear - 1}_0_${matrisTuru}`
-          : ucAylikSecili ? `${selectedYear}_${m - 2}_muhtasar_3aylik` : `${selectedYear}_${m}_${mType}`
+        const mKey = (m, c) => {
+          if (yillikBeyanTekAyi(matrisTuru) !== null) return `${selectedYear - 1}_0_${matrisTuru}`
+          if (ucAylikSecili) return `${selectedYear}_${m - 2}_muhtasar_3aylik`
+          if (tumMuhtasarSecili) {
+            // Hücre anahtarı: çeyrek son ayı (Mart/Haziran/Eylül/Aralık) ve o
+            // çeyrekte 3 aylık/ikisi varsa -> muhtasar_3aylik; diğer aylar ve
+            // aylık/ikisi olan diğer aylar -> muhtasar (aylık).
+            // 'ikisi' seçili çeyrek son ayında 3 aylık kaydı gösterilir; aylık
+            // durum "Muhtasar (Aylık)" filtresinde ve modalda ayrıca görülür.
+            const muhtasarProf = c?.beyanProfile?.muhtasar
+            const ceyrekSon = [2, 5, 8, 11].includes(m)
+            if (ceyrekSon && muhtasarUcAylikMi(muhtasarProf, m)) {
+              return `${selectedYear}_${m - 2}_muhtasar_3aylik`
+            }
+            return `${selectedYear}_${m}_muhtasar`
+          }
+          return `${selectedYear}_${m}_${mType}`
+        }
         const hucreDurumu = (c, m) => {
           // 2.7.582: yillik beyanlar (Kurumlar/Gelir) matriste yalniz kendi beyan
           // ayinda hucre olur; diger aylar pasif (acilmadi) gorunur, yapilan sayilmaz
           const tekAyHucre = yillikBeyanTekAyi(matrisTuru)
           if (tekAyHucre !== null && tekAyHucre !== m) return 'acilmadi'
+          // e-DEFTER: hücre YÜKLENME (filing) ayıdır; muhasebe dönemi 3 ay
+          // öncesidir (dönem + 4. ay). Örn. Aralık 2026 -> Mart 2027.
+          if (matrisTuru === 'edefter') {
+            const belM = (m + 9) % 12
+            const belY = m <= 2 ? selectedYear - 1 : selectedYear
+            if (beyanDonemiAcilmadi(c, belY, [belM])) return 'acilmadi'
+            return beyanDonemiKapandi(c, 'edefter', belY, [belM]) ? 'kapandi' : null
+          }
           const months = tekAyHucre !== null ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : matrisBeyanAylari(matrisTuru, m)
-          const donemYili = tekAyHucre !== null ? selectedYear - 1 : selectedYear
+          // Geçici vergide 4. dönem (Şubat) ÖNCEKİ yılın Ekim-Aralık dönemidir;
+          // diğer yıllık beyanlarda dönem yılı her zaman bir önceki yıldır.
+          const donemYili = tekAyHucre !== null
+            ? selectedYear - 1
+            : matrisTuru === 'gecici_vergi'
+              ? geciciVergiDonemYili(m, selectedYear)
+              : selectedYear
           if (beyanDonemiAcilmadi(c, donemYili, months)) return 'acilmadi'
           return beyanDonemiKapandi(c, matrisTuru, donemYili, months) ? 'kapandi' : null
         }
@@ -2017,18 +3101,21 @@ export default function AylikBeyanTakip() {
         const tumAktifTurlar = (c, m) => {
           const liste = []
           for (const tur of tumTurListesi(c)) {
-            if ((tur === 'gecici_vergi' || tur === 'muhtasar_3aylik') && ![2, 5, 8, 11].includes(m)) continue
+            // Geçici vergi/3 aylık muhtasar verildiği ayda gösterilir
+            // (Şubat, Mayıs, Ağustos, Kasım). 4. dönem önceki yılın
+            // Ekim-Aralık dönemidir.
+            if (tur === 'gecici_vergi' && matrisBeyanAylari(tur, m).length === 0) continue
+            if (tur === 'muhtasar_3aylik' && ![2, 5, 8, 11].includes(m)) continue
             // 2.7.582: yillik beyanlar (Kurumlar/Gelir) "Tum Beyanlar" matrisinde
             // yalniz kendi beyan ayinda gorunur — Ocak-Aralik boyunca tekrarlanmaz
             if (!yillikBeyanBuAyGosterilirMi(tur, m)) continue
-            if (beyanDonemiAcilmadi(c, selectedYear, matrisBeyanAylari(tur, m)) || beyanDonemiKapandi(c, tur, selectedYear, matrisBeyanAylari(tur, m))) continue
+            const donemYili = tur === 'gecici_vergi'
+              ? geciciVergiDonemYili(m, selectedYear)
+              : yillikBeyanTekAyi(tur) !== null ? selectedYear - 1 : selectedYear
+            if (beyanDonemiAcilmadi(c, donemYili, matrisBeyanAylari(tur, m)) || beyanDonemiKapandi(c, tur, donemYili, matrisBeyanAylari(tur, m))) continue
             if (tur === 'muhtasar_3aylik') {
-              // 2.7.579: ceyregin herhangi bir ayi '3aylik' ise o ceyrek 3aylikdir
-              const ceyrekAktif = [m - 2, m - 1, m].some(mm => {
-                const md3 = c.beyanProfile?.muhtasar?.[mm]
-                return md3 && md3.active !== false && md3.period === '3aylik'
-              })
-              if (!ceyrekAktif) continue
+              // Çeyreğin herhangi bir ayı '3aylik' veya 'ikisi' ise o çeyrek 3 aylıktır.
+              if (!muhtasarUcAylikMi(c.beyanProfile?.muhtasar, m)) continue
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
@@ -2047,16 +3134,23 @@ export default function AylikBeyanTakip() {
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
-            const md = c.beyanProfile?.[tur]?.[m]
+            const dnmAylar = tur === 'gecici_vergi' ? matrisBeyanAylari(tur, m) : null
+            const profilAyi = dnmAylar && dnmAylar.length ? dnmAylar[dnmAylar.length - 1] : m
+            if (tur === 'muhtasar') {
+              // Aylık muhtasar: o ay 'aylik' veya 'ikisi' ise (profil yoksa eski davranış aylık)
+              if (!muhtasarAylikMi(c.beyanProfile?.muhtasar, m)) continue
+              liste.push({ tur, key: tumKey(tur, m) })
+              continue
+            }
+            const md = c.beyanProfile?.[tur]?.[profilAyi]
             if (md && (md.active === false || md.period === 'yok')) continue
-            if (tur === 'muhtasar' && md?.period === '3aylik') continue
             liste.push({ tur, key: tumKey(tur, m) })
           }
           return liste
         }
         const tumHucre = (c, m) => {
           const liste = tumAktifTurlar(c, m)
-          const yapilan = liste.filter(t => ['yapildi', 'onaylandi', 'tahakkuk_gonderildi'].includes(c.beyanDurumlari?.[t.key] || 'yapilamadi')).length
+          const yapilan = liste.filter(t => ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi'].includes(c.beyanDurumlari?.[t.key] || 'yapilamadi')).length
           return { liste, toplam: liste.length, yapilan }
         }
         const turLabel = (tur) => tur === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : beyanSecenekleri.find(b => b.id === tur)?.label || tur
@@ -2082,18 +3176,33 @@ export default function AylikBeyanTakip() {
           // ceyreklerde 3aylik olabilir. 3aylik hucre, ceyregin HERHANGI bir ayi
           // profilde '3aylik' ise aktiftir (tablo görünümüyle ayni kural).
           if (mType === 'muhtasar') {
-            if (ucAylikSecili) {
-              if (![2, 5, 8, 11].includes(m)) return false
-              return [m - 2, m - 1, m].some(mm => {
-                const md3 = c.beyanProfile?.muhtasar?.[mm]
-                return md3 && md3.active !== false && md3.period === '3aylik'
-              })
+            const muhtasarProf = c.beyanProfile?.muhtasar
+            const ceyrekSon = [2, 5, 8, 11].includes(m)
+            const ceyrek3 = muhtasarUcAylikMi(muhtasarProf, m)
+            // Muhtasar (Tümü): çeyrek son ayında 3 aylık/ikisi varsa 3 aylık hücre;
+            // diğer aylar ve aylık/ikisi olan aylar aylık muhtasar hücresi.
+            if (tumMuhtasarSecili) {
+              if (ceyrekSon && ceyrek3) return true
+              return muhtasarAylikMi(muhtasarProf, m)
             }
-            const mdAy = c.beyanProfile?.muhtasar?.[m]
-            return !mdAy || (mdAy.active !== false && (mdAy.period || 'aylik') === 'aylik')
+            if (ucAylikSecili) {
+              if (!ceyrekSon) return false
+              return ceyrek3
+            }
+            // Muhtasar (Aylık): o ay 'aylik' veya 'ikisi' ise aylık hücre vardır.
+            // (Aynı çeyrekte başka bir ay 3 aylık olsa bile o ayın aylık beyanı görünür.)
+            return muhtasarAylikMi(muhtasarProf, m)
           }
-          const profilAyi = mType === 'edefter' && edefterUcAylik(c) ? Math.floor(m / 3) * 3 + 2 : m
-          const md = c.beyanProfile?.[mType]?.[yillikBeyanTekAyi(matrisTuru) !== null ? 0 : profilAyi]
+          // Profil anahtarı: geçici vergi DÖNEM SONU ayında tutulur (Mart/Haziran/
+          // Eylül/Aralık = 2/5/8/11); yıllık beyanlar ise VERİLME ayında
+          // (Gelir=Marter 2, Kurumlar=Nisan 3) — matris hücresi de o aydadır.
+          const dnmAylar = mType === 'gecici_vergi' ? matrisBeyanAylari(mType, m) : null
+          const profilAyi = mType === 'edefter' && edefterUcAylik(c)
+            ? Math.floor(m / 3) * 3 + 2
+            : dnmAylar && dnmAylar.length
+              ? dnmAylar[dnmAylar.length - 1]
+              : m
+          const md = c.beyanProfile?.[mType]?.[profilAyi]
           if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false
           // Poset: profil anahtari hic yoksa da PASIF sayilir (opt-in tur)
@@ -2103,6 +3212,22 @@ export default function AylikBeyanTakip() {
         const matrisRows = clients.filter(c => {
           if (sgkTuruMu(mType) && !sgkBeyanTipleri(c).some(tip => tip.id === mType)) return false
           if (mType === 'edefter' && !edefterMukellef(c)) return false
+          // KAPANAN / DEVİR GİDEN MÜŞTERİ: o yıl hiçbir dönemde beyanı yoksa
+          // (tüm hücreler kapalı/açılmadı) o yılın listesinde gösterilmez.
+          // Örn. 31.12.2026 devir giden müşteri 2027 KDV listesinde çıkmaz;
+          // yalnızca 2026 dönemine ait geçici vergi (Şubat 2027) ve kurumlar
+          // vergisi (Nisan 2027) listelerinde görünür.
+          if (!tumModu) {
+            const yildaBeyanVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {
+              if (mType === 'gecici_vergi' && matrisBeyanAylari(mType, m).length === 0) return false
+              if (yillikBeyanTekAyi(mType) !== null && yillikBeyanTekAyi(mType) !== m) return false
+              return hucreDurumu(c, m) === null
+            })
+            if (!yildaBeyanVar) return false
+          } else {
+            const yildaBeyanVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => tumAktifTurlar(c, m).length > 0)
+            if (!yildaBeyanVar) return false
+          }
           // Kurumlar/Gelir: mukellef turu (tax_type, yedek sinif yili) eslesmeli
           if (mType === 'kurumlar_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'kurumlar') return false
           if (mType === 'gelir_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'gelir') return false
@@ -2131,17 +3256,10 @@ export default function AylikBeyanTakip() {
             const tp = c.beyanProfile?.[mType]
             if (tp && Object.keys(tp).length > 0) {
               let aktifAyVar
-              if (mType === 'muhtasar' && ucAylikSecili) {
-                aktifAyVar = [2, 5, 8, 11].some(qe => [qe - 2, qe - 1, qe].some(m => {
-                  const md = tp[m]
-                  return md && md.active !== false && md.period === '3aylik'
-                }))
-              } else if (mType === 'muhtasar') {
-                aktifAyVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {
-                  const md = tp[m]
-                  if (!md) return true
-                  return md.active !== false && (md.period || 'aylik') === 'aylik'
-                })
+              if (mType === 'muhtasar') {
+                // Tek Muhtasar listesi: aylık VEYA 3 aylık mükellefiyeti olan
+                // her müşteri (profilindeki period'a göre) listeye girer.
+                aktifAyVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => muhtasarAylikMi(tp, m) || muhtasarUcAylikMi(tp, m))
               } else {
                 aktifAyVar = Object.values(tp).some(md => md && md.active !== false && md.period !== 'yok')
               }
@@ -2149,8 +3267,22 @@ export default function AylikBeyanTakip() {
             }
           }
           // Durum filtresi: secili ayda secilen beyan tipinin durumu secilen
-          // durumla ayni olmali ('gonderildi' -> 'tahakkuk_gonderildi')
-          if (selectedStatus !== 'all') {
+          // durumla ayni olmali ('gonderildi' -> 'tahakkuk_gonderildi').
+          // Muhtasar'da 'Aylık' / '3 Aylık' seçenekleri dönem (satır tipi) filtresidir.
+          const muhtasarPeriyotF = (mType === 'muhtasar' && (selectedStatus === 'muhtasar_aylik' || selectedStatus === 'muhtasar_3aylik'))
+            ? (selectedStatus === 'muhtasar_aylik' ? 'muhtasar' : 'muhtasar_3aylik') : null
+          if (muhtasarPeriyotF) {
+            // YIL GENELİ: hem aylık hem 3 aylık dönemi olan mükellefler iki
+            // satırda birlikte görünür; filtre yalnızca ilgili satır tipini seçer.
+            const tpF = c.beyanProfile?.muhtasar || {}
+            const dmF = c.beyanDurumlari || {}
+            const gvF = (k) => typeof dmF[k] === 'string' && dmF[k].trim() !== ''
+            const tumAylarF = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            const ceyrekSonlariF = [2, 5, 8, 11]
+            const aF = tumAylarF.some(m => muhtasarAylikMi(tpF, m))
+            const uF = ceyrekSonlariF.some(m => muhtasarUcAylikMi(tpF, m) || gvF(`${selectedYear}_${m - 2}_muhtasar_3aylik`))
+            if (muhtasarPeriyotF === 'muhtasar' ? !aF : !uF) return false
+          } else if (selectedStatus !== 'all') {
             const uyum = (st) => selectedStatus === 'gonderildi'
               ? (st === 'tahakkuk_gonderildi' || st === 'gonderildi')
               : st === selectedStatus
@@ -2160,11 +3292,27 @@ export default function AylikBeyanTakip() {
             // 0-based ay indeksi kullanir (Ocak=0), bu yuzden matris sutun
             // indeksi (m) dogrudan anahtar ayidir.
             const mSecili = selectedMonth
-            const eslesti = tumModu
-              ? tumAktifTurlar(c, mSecili).some(t => uyum(c.beyanDurumlari?.[t.key] || 'yapilamadi'))
-              : hucreKapandi(c, mSecili)
-                ? uyum(hucreDurumu(c, mSecili))
-                : hucreAktif(c, mSecili) && uyum(mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(mSecili)]) : (c.beyanDurumlari?.[mKey(mSecili)] || 'yapilamadi'))
+            let eslesti
+            if (mType === 'muhtasar') {
+              // Yıl genelinde aylık veya 3 aylık satırlardan herhangi birinin
+              // herhangi bir aktif ayı durumla eşleşiyorsa müşteri kalsın
+              // (satır bazlı eleme entries'te yapılır).
+              const profS = c.beyanProfile?.muhtasar
+              const dmS = c.beyanDurumlari || {}
+              const gvS = (k) => typeof dmS[k] === 'string' && dmS[k].trim() !== ''
+              eslesti = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m =>
+                muhtasarAylikMi(profS, m) &&
+                uyum(dmS[`${selectedYear}_${m}_muhtasar`] || 'yapilamadi')) ||
+                [2, 5, 8, 11].some(m =>
+                  (muhtasarUcAylikMi(profS, m) || gvS(`${selectedYear}_${m - 2}_muhtasar_3aylik`)) &&
+                  uyum(dmS[`${selectedYear}_${m - 2}_muhtasar_3aylik`] || 'yapilamadi'))
+            } else {
+              eslesti = tumModu
+                ? tumAktifTurlar(c, mSecili).some(t => uyum(c.beyanDurumlari?.[t.key] || 'yapilamadi'))
+                : hucreKapandi(c, mSecili)
+                  ? uyum(hucreDurumu(c, mSecili))
+                  : hucreAktif(c, mSecili) && uyum(mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(mSecili, c)]) : (c.beyanDurumlari?.[mKey(mSecili, c)] || 'yapilamadi'))
+            }
             if (!eslesti) return false
           }
           if (!searchTerm) return true
@@ -2174,6 +3322,66 @@ export default function AylikBeyanTakip() {
             (c.vkn || '').includes(searchTerm) ||
             (c.tc || '').includes(searchTerm)
         }).sort((a, b) => (a.name || a.company || '').localeCompare(b.name || b.company || '', 'tr'))
+        // MUHTASAR SATIR AYRIMI (matris): satırlar SEÇİLİ YIL GENELİNE göre
+        // belirlenir. Dönem değiştiren mükellef (ör. ŞERİFE GÜNGÖR VE ORT,
+        // AZİZ KORAY ÇİLEKCİ: Ocak-Ekim aylık, Kasım-Aralık 3 aylık) HEM AYLIK
+        // HEM 3 AYLIK satırında BİRLİKTE görünür; onay tuşu yalnızca o satırda
+        // beyanı bulunan aylarda (aylık: aylık aylar, 3 aylık: çeyrek sonu) açılır.
+        const muhtasarMatris = mType === 'muhtasar'
+        const muhtasarSatirlari = (c) => {
+          const prof = c.beyanProfile?.muhtasar || {}
+          const dm = c.beyanDurumlari || {}
+          const gv = (k) => typeof dm[k] === 'string' && dm[k].trim() !== ''
+          const aylik = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => muhtasarAylikMi(prof, m))
+          const uc = [2, 5, 8, 11].some(m => muhtasarUcAylikMi(prof, m) || gv(`${selectedYear}_${m - 2}_muhtasar_3aylik`))
+          return { aylik, uc }
+        }
+        // Muhtasar satır tipine göre hücre anahtarı / aktiflik / dönem durumu
+        // (matrisEntries bunları kullandığı için FİLTREDEN ÖNCE tanımlanır)
+        const entryKey = (e, m) => {
+          if (e.tip === 'muhtasar') return `${selectedYear}_${m}_muhtasar`
+          if (e.tip === 'muhtasar_3aylik') return `${selectedYear}_${Math.floor(m / 3) * 3}_muhtasar_3aylik`
+          return mKey(m, e.c)
+        }
+        const entryAktif = (e, m) => {
+          const dm = e.c.beyanDurumlari || {}
+          const gv = (k) => typeof dm[k] === 'string' && dm[k].trim() !== ''
+          if (e.tip === 'muhtasar') return muhtasarAylikMi(e.c.beyanProfile?.muhtasar, m)
+          if (e.tip === 'muhtasar_3aylik') return [2, 5, 8, 11].includes(m) &&
+            (muhtasarUcAylikMi(e.c.beyanProfile?.muhtasar, m) || gv(`${selectedYear}_${m - 2}_muhtasar_3aylik`))
+          return hucreAktif(e.c, m)
+        }
+        const entryDurumu = (e, m) => {
+          if (e.tip === 'muhtasar') {
+            if (beyanDonemiAcilmadi(e.c, selectedYear, [m])) return 'acilmadi'
+            return beyanDonemiKapandi(e.c, 'muhtasar', selectedYear, [m]) ? 'kapandi' : null
+          }
+          if (e.tip === 'muhtasar_3aylik') {
+            if (![2, 5, 8, 11].includes(m)) return null
+            const q = [m - 2, m - 1, m]
+            if (beyanDonemiAcilmadi(e.c, selectedYear, q)) return 'acilmadi'
+            return beyanDonemiKapandi(e.c, 'muhtasar_3aylik', selectedYear, q) ? 'kapandi' : null
+          }
+          return hucreDurumu(e.c, m)
+        }
+        const matrisEntries = muhtasarMatris
+          ? matrisRows.flatMap(c => {
+            const { aylik, uc } = muhtasarSatirlari(c)
+            const periyotF = selectedStatus === 'muhtasar_aylik' ? 'muhtasar'
+              : selectedStatus === 'muhtasar_3aylik' ? 'muhtasar_3aylik' : null
+            const durumF = !periyotF && selectedStatus !== 'all' ? selectedStatus : null
+            const uyumSt = (st) => durumF === 'gonderildi' ? (st === 'tahakkuk_gonderildi' || st === 'gonderildi') : st === durumF
+            const dm = c.beyanDurumlari || {}
+            const liste = []
+            const aylikDurumUyar = () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m =>
+              entryAktif({ c, tip: 'muhtasar' }, m) && (!durumF || uyumSt(dm[`${selectedYear}_${m}_muhtasar`] || 'yapilamadi')))
+            const ucDurumUyar = () => [2, 5, 8, 11].some(m =>
+              entryAktif({ c, tip: 'muhtasar_3aylik' }, m) && (!durumF || uyumSt(dm[`${selectedYear}_${m - 2}_muhtasar_3aylik`] || 'yapilamadi')))
+            if (aylik && (!periyotF || periyotF === 'muhtasar') && aylikDurumUyar()) liste.push({ c, tip: 'muhtasar' })
+            if (uc && (!periyotF || periyotF === 'muhtasar_3aylik') && ucDurumUyar()) liste.push({ c, tip: 'muhtasar_3aylik' })
+            return liste
+          })
+          : matrisRows.map(c => ({ c, tip: null }))
         // Beyan bazinda yillik ozet: her tur icin Yapilan/Hazir/Gonderilen/Kalan (Tum Beyanlar modu)
         const turOzetleri = tumModu ? [...new Set(clients.flatMap(tumTurListesi))].map(tur => {
           let yapilan = 0, hazir = 0, gonderilen = 0, kalan = 0
@@ -2181,7 +3389,7 @@ export default function AylikBeyanTakip() {
             for (let m = 0; m < 12; m++) {
               tumAktifTurlar(c, m).filter(t => t.tur === tur).forEach(t => {
                 const stt = c.beyanDurumlari?.[t.key] || 'yapilamadi'
-                if (stt === 'yapildi' || stt === 'onaylandi') yapilan++
+                if (stt === 'yapildi' || stt === 'onaylandi' || stt === 'dilekce' || stt === 'yuklendi') yapilan++
                 else if (stt === 'hazir') hazir++
                 else if (stt === 'tahakkuk_gonderildi') gonderilen++
                 else kalan++
@@ -2209,24 +3417,30 @@ export default function AylikBeyanTakip() {
         // Her ay icin: Yapilan (Verildi/Yollandi), Gonderilen (Tahakkuk), Kalan
         const aySayilari = months.map((_, m) => {
           let yapilan = 0, hazir = 0, gonderilen = 0, kalan = 0
-          matrisRows.forEach(c => {
-            if (tumModu) {
-              // Tum Beyanlar: ay icindeki her tur-kaydi ayri sayilir
-              tumHucre(c, m).liste.forEach(t => {
-                const stt = c.beyanDurumlari?.[t.key] || 'yapilamadi'
-                if (stt === 'yapildi' || stt === 'onaylandi') yapilan++
-                else if (stt === 'hazir') hazir++
-                else if (stt === 'tahakkuk_gonderildi') gonderilen++
-                else kalan++
-              })
-              return
-            }
-            if (!hucreAktif(c, m) || hucreKapandi(c, m)) return
-            const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(m)]) : (c.beyanDurumlari?.[mKey(m)] || 'yapilamadi')
-            if (st === 'yapildi' || st === 'onaylandi' || st === 'yuklendi') yapilan++
+          const say = (st) => {
+            if (st === 'yapildi' || st === 'onaylandi' || st === 'dilekce' || st === 'yuklendi') yapilan++
             else if (st === 'hazir') hazir++
             else if (st === 'tahakkuk_gonderildi') gonderilen++
             else kalan++
+          }
+          matrisEntries.forEach(e => {
+            const c = e.c
+            if (tumModu) {
+              // Tum Beyanlar: ay icindeki her tur-kaydi ayri sayilir
+              tumHucre(c, m).liste.forEach(t => say(c.beyanDurumlari?.[t.key] || 'yapilamadi'))
+              return
+            }
+            if (muhtasarMatris) {
+              // Her satır (Aylık / 3 Aylık) yalnız kendi kaydını sayar.
+              if (!entryAktif(e, m)) return
+              const pd = entryDurumu(e, m)
+              if (pd) return
+              say(c.beyanDurumlari?.[entryKey(e, m)] || 'yapilamadi')
+              return
+            }
+            if (!hucreAktif(c, m) || hucreKapandi(c, m)) return
+            const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(m, c)]) : (c.beyanDurumlari?.[mKey(m, c)] || 'yapilamadi')
+            say(st)
           })
           return { yapilan, hazir, gonderilen, kalan }
         })
@@ -2247,13 +3461,14 @@ export default function AylikBeyanTakip() {
                     <span className="text-gray-400">Belirlenmedi</span>
                   </> : <>
                     <span className="text-sky-400">Evrak Alındı</span>
+                    <span className="text-teal-400">Dilekçe (Onaylandı sayılır)</span>
                     <span className="text-yellow-400">Hazır</span>
                     <span className="text-green-400">Onaylandı</span>
                     <span className="text-purple-400">Gönderildi</span>
                   </>}
                 </div>
               </div>
-              <div className="overflow-auto max-h-[65vh]">
+              <YatayKaydirma className="overflow-auto max-h-[65vh]">
                 <table className="w-full text-sm">
                   <thead className="bg-blue-900 sticky top-0 z-10 shadow-[0_2px_6px_rgba(0,0,0,0.35)]">
                     <tr className="text-gray-300 text-xs whitespace-nowrap">
@@ -2262,11 +3477,23 @@ export default function AylikBeyanTakip() {
                     </tr>
                   </thead>
                   <tbody>
-                    {matrisRows.length === 0 ? (
+                    {matrisEntries.length === 0 ? (
                       <tr><td colSpan="13" className="text-center py-8 text-gray-500">{loading ? 'Yükleniyor...' : 'Kayıt bulunamadı'}</td></tr>
-                    ) : matrisRows.map(c => (
-                      <tr key={c.id} className="border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors">
-                        <td className={`px-3 py-1.5 whitespace-nowrap font-medium text-xs ${mType === 'edefter' && edefterUcAylik(c) ? 'text-amber-300' : 'text-white'}`} title={mType === 'edefter' && edefterUcAylik(c) ? `${c.name} · 3 aylık gönderim` : c.name}>{kisaAd(c.name)}{mType === 'edefter' && edefterUcAylik(c) && <span className="ml-1 text-[10px] text-amber-300">(3 aylık)</span>}<EimzaMusavirYildizi client={c} /></td>
+                    ) : matrisEntries.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage).map(e => {
+                      const c = e.c
+                      const satirZemin = e.tip === 'muhtasar'
+                        ? 'bg-sky-500/15 border-l-4 border-l-sky-400/70'
+                        : e.tip === 'muhtasar_3aylik'
+                          ? 'bg-amber-500/10 border-l-4 border-l-amber-400/60'
+                          : ''
+                      return (
+                      <tr key={`${c.id}_${e.tip || 'x'}`} className={`border-t border-blue-700/20 hover:bg-blue-800/10 transition-colors ${satirZemin}`}>
+                        <td className={`px-3 py-1.5 whitespace-nowrap font-medium text-xs ${mType === 'edefter' && edefterUcAylik(c) ? 'text-amber-300' : 'text-white'}`} title={mType === 'edefter' && edefterUcAylik(c) ? `${c.name} · 3 aylık gönderim` : c.name}>
+                          {kisaAd(c.name)}
+                          {e.tip === 'muhtasar' && <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">Aylık</span>}
+                          {e.tip === 'muhtasar_3aylik' && <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">3 Aylık</span>}
+                          {mType === 'edefter' && edefterUcAylik(c) && <span className="ml-1 text-[10px] text-amber-300">(3 aylık)</span>}{mType === 'edefter' && <EimzaMusavirYildizi client={c} />}
+                        </td>
                         {months.map((ay, m) => {
                           if (tumModu) {
                             const h = tumHucre(c, m)
@@ -2276,7 +3503,7 @@ export default function AylikBeyanTakip() {
                             const renk = h.yapilan === h.toplam ? durumRenk.onaylandi : h.yapilan > 0 ? durumRenk.hazir : durumRenk.yapilamadi
                             return (
                               <td key={m} className="px-1 py-1 text-center">
-                                <button onClick={() => setMatrisCell({ clientId: c.id, clientName: c.name, month0: m })}
+                                <button onClick={() => setMatrisCell({ clientId: c.id, clientName: c.name, client: c, month0: m })}
                                   title={`${ay} ${selectedYear} - ${h.yapilan}/${h.toplam} beyan tamam (tıkla: tür bazlı durum)`}
                                   className={`relative w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:scale-105 hover:brightness-110 active:translate-y-[2px] ${renk}`}>
                                   {h.yapilan}/{h.toplam}
@@ -2287,26 +3514,27 @@ export default function AylikBeyanTakip() {
                               </td>
                             )
                           }
-                          const aktif = hucreAktif(c, m)
-                          const pasifDurum = hucreDurumu(c, m)
-                          const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[mKey(m)]) : (c.beyanDurumlari?.[mKey(m)] || 'yapilamadi')
+                          const cellKey = entryKey(e, m)
+                          const aktif = muhtasarMatris ? entryAktif(e, m) : hucreAktif(c, m)
+                          const pasifDurum = muhtasarMatris ? entryDurumu(e, m) : hucreDurumu(c, m)
+                          const st = mType === 'edefter' ? edefterDurumu(c.beyanDurumlari?.[cellKey]) : (c.beyanDurumlari?.[cellKey] || 'yapilamadi')
                           const buAyUyari = mType === 'edefter' && ['yapilmadi', 'hazir'].includes(st) && buAyEdefterKayitlari.has(`${c.id}_edefter_${selectedYear}_${m}`)
                           return (
                             <td key={m} className="px-1 py-1 text-center">
                               {pasifDurum ? (
-                                <span className="block w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border border-gray-500/40 bg-gray-700/50 text-gray-300 text-[10px] font-bold" title={pasifDurum === 'acilmadi' ? `İşyeri açılışından önceki dönem: ${c.openDate || c.open_date}` : `İşyeri kapanışından sonraki dönem: ${c.closeDate || c.close_date}`}>{getStatusLabel(pasifDurum)}</span>
+                                <span className="block w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border border-gray-500/40 bg-gray-700/50 text-gray-300 text-[10px] font-bold" title={pasifDurum === 'acilmadi' ? `Devir gelen / açılış tarihinden önceki dönem: ${c.transferDate || c.transfer_date || c.openDate || c.open_date || ''}` : `Devir giden / kapanış tarihinden sonraki dönem: ${c.transferOutDate || c.transfer_out_date || c.beyanDurumlari?._devir_giden || c.closeDate || c.close_date || ''}`}>{getStatusLabel(pasifDurum)}</span>
                               ) : aktif ? (
-                                <button onClick={() => setMatrisCell({ clientId: c.id, clientName: c.name, month0: m })}
+                                <button onClick={() => setMatrisCell({ clientId: c.id, clientName: c.name, client: c, month0: m, tip: e.tip })}
                                   title={`${ay} ${selectedYear} - ${durumKisa[st] || st}${buAyUyari ? ' · Son günü bu ay' : ''} (tıkla: durum seç)`}
                                   className={`relative w-full max-w-[64px] mx-auto px-1 py-1 rounded-md border text-[10px] font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.45)] transition-all hover:scale-105 hover:brightness-110 active:translate-y-[2px] ${buAyUyari ? 'motion-safe:animate-pulse ring-2 ring-yellow-300' : ''} ${durumRenk[st] || 'bg-gray-500/20 text-gray-400 border-gray-500/30'}`}>
                                   {durumKisa[st] || '-'}{buAyUyari && <span className="sr-only">, son günü bu ay</span>}
-                                  {yuklemeDurumlari[`${c.id}_${mKey(m)}`] === 'yukleniyor' && (
+                                  {yuklemeDurumlari[`${c.id}_${cellKey}`] === 'yukleniyor' && (
                                     <span className="absolute -top-1.5 -right-1.5 text-yellow-300 text-[12px] leading-none drop-shadow animate-pulse" title="Beyanname/tahakkuk GİB'den indirilip yükleniyor...">★</span>
                                   )}
-                                  {yuklemeDurumlari[`${c.id}_${mKey(m)}`] === 'hata' && (
+                                  {yuklemeDurumlari[`${c.id}_${cellKey}`] === 'hata' && (
                                     <span className="absolute -top-1.5 -right-1.5 text-red-500 text-[12px] leading-none drop-shadow animate-pulse" title="Yükleme başarısız — tekrar denemek için durumu Onaylandı olarak yeniden seçin">★</span>
                                   )}
-                                  {st === 'onaylandi' && yuklemeDurumlari[`${c.id}_${mKey(m)}`] !== 'yukleniyor' && yuklemeDurumlari[`${c.id}_${mKey(m)}`] !== 'hata' && (
+                                  {st === 'onaylandi' && yuklemeDurumlari[`${c.id}_${cellKey}`] !== 'yukleniyor' && yuklemeDurumlari[`${c.id}_${cellKey}`] !== 'hata' && (
                                     <span className="absolute -top-1.5 -right-1.5 text-yellow-400 text-[11px] leading-none drop-shadow" title="Onaylandı — belgeler otomatik indirildi/indiriliyor">★</span>
                                   )}
                                 </button>
@@ -2315,7 +3543,8 @@ export default function AylikBeyanTakip() {
                           )
                         })}
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                   <tfoot>
                     <tr className="bg-blue-900/50 border-t-2 border-blue-700/40 text-[10px]">
@@ -2331,8 +3560,23 @@ export default function AylikBeyanTakip() {
                     </tr>
                   </tfoot>
                 </table>
-              </div>
-              <p className="text-gray-500 text-xs px-4 py-2">{mType === 'edefter' ? 'Y: Yüklendi · H: Hazır · K: Kalan. Hücreye tıklayarak durumu seçebilirsiniz.' : 'Y: Yapılan (Onaylandı) · H: Hazır · G: Gönderilen (tahakkuk) · K: Kalan. Hücreye tıklayınca durum seçme ve beyanname/tahakkuk yükleme penceresi açılır.'}</p>
+              </YatayKaydirma>
+              <p className="text-gray-500 text-xs px-4 py-2">{mType === 'edefter' ? 'Y: Yüklendi · H: Hazır · K: Kalan. Hücreye tıklayarak durumu seçebilirsiniz.' : 'Y: Yapılan (Onaylandı / Dilekçe) · H: Hazır · G: Gönderilen (tahakkuk) · K: Kalan. Dilekçe olarak işaretlenenler Onaylandı gibi kalan hesabına girmez. Hücreye tıklayınca durum seçme ve beyanname/tahakkuk yükleme penceresi açılır.'} Tabloyu fareyle tutup sağa/sola sürükleyerek veya Shift + fare tekeriyle kaydırabilirsiniz.</p>
+              {/* Matris sayfalama: "Göster" seçimi matris görünümünde de geçerli */}
+              {matrisEntries.length > itemsPerPage && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-blue-700/30 px-4 py-3">
+                  <div className="text-gray-400 text-xs">
+                    Toplam {matrisEntries.length} {muhtasarMatris ? 'satır' : 'müşteri'}, {((currentPage - 1) * itemsPerPage) + 1}-{Math.min(currentPage * itemsPerPage, matrisEntries.length)} gösteriliyor
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button onClick={() => setCurrentPage(1)} disabled={currentPage === 1} className="px-3 py-1 rounded-lg bg-blue-800/30 text-gray-300 text-xs disabled:opacity-40">«</button>
+                    <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="px-3 py-1 rounded-lg bg-blue-800/30 text-gray-300 text-xs disabled:opacity-40">Önceki</button>
+                    <span className="text-gray-300 text-xs">{currentPage} / {Math.max(1, Math.ceil(matrisEntries.length / itemsPerPage))}</span>
+                    <button onClick={() => setCurrentPage(p => Math.min(Math.ceil(matrisEntries.length / itemsPerPage), p + 1))} disabled={currentPage >= Math.ceil(matrisEntries.length / itemsPerPage)} className="px-3 py-1 rounded-lg bg-blue-800/30 text-gray-300 text-xs disabled:opacity-40">Sonraki</button>
+                    <button onClick={() => setCurrentPage(Math.max(1, Math.ceil(matrisEntries.length / itemsPerPage)))} disabled={currentPage >= Math.ceil(matrisEntries.length / itemsPerPage)} className="px-3 py-1 rounded-lg bg-blue-800/30 text-gray-300 text-xs disabled:opacity-40">»</button>
+                  </div>
+                </div>
+              )}
               {tumModu && turOzetleri.length > 0 && (
                 <div className="px-4 py-3 border-t border-blue-700/30">
                   <p className="text-gray-400 text-xs mb-2">Beyan bazında özet ({selectedYear})</p>
@@ -2369,6 +3613,38 @@ export default function AylikBeyanTakip() {
                       <button onClick={() => setMatrisCell(null)} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
                     </div>
                     <div className="p-5 space-y-4">
+                      {/* WhatsApp / Mail gönderim zamanı — bu penceredeki tüm "Gönderildi" seçimlerine uygulanır */}
+                      <div className="bg-blue-800/30 rounded-xl p-3 border border-blue-700/30">
+                        <p className="text-xs text-gray-300 font-semibold mb-2">WhatsApp / Mail gönderimi</p>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-1.5 text-xs text-white cursor-pointer">
+                            <input type="checkbox" checked={gonderimZamani === 'simdi'}
+                              onChange={() => setGonderimZamani('simdi')} className="accent-green-500" />
+                            Şimdi Gönder
+                          </label>
+                          <label className="flex items-center gap-1.5 text-xs text-white cursor-pointer">
+                            <input type="checkbox" checked={gonderimZamani === 'sonra'}
+                              onChange={() => setGonderimZamani('sonra')} className="accent-purple-500" />
+                            Sonra Gönder
+                          </label>
+                          <span className="w-px h-4 bg-blue-700/60" />
+                          <label className={`flex items-center gap-1.5 text-xs cursor-pointer px-2 py-1 rounded-lg border ${gondermeYapma ? 'bg-red-500/20 border-red-500/50 text-red-300 font-semibold' : 'border-blue-700/40 text-gray-200'}`}
+                            title="İşaretliyken seçilen durum kaydedilir ama müşteriye WhatsApp/Mail gönderimi yapılmaz, belge indirilmez ve kuyruğa alınmaz.">
+                            <input type="checkbox" checked={gondermeYapma}
+                              onChange={e => setGondermeYapma(e.target.checked)} className="accent-red-500" />
+                            Gönderme
+                          </label>
+                          {gonderimZamani === 'sonra' && (
+                            <select value={gonderimGunu} onChange={e => setGonderimGunu(Number(e.target.value))}
+                              className="bg-blue-900 text-white text-xs rounded-lg px-2 py-1.5 border border-blue-700/50 outline-none">
+                              {Array.from({ length: 31 }, (_, i) => i + 1).map(g => (
+                                <option key={g} value={g}>Ayın {g}. günü</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-gray-400 mt-2">Sonra seçilirse tahakkuklar seçilen günde gönderilir; durum ancak gönderimden sonra “Gönderildi” olur.</p>
+                      </div>
                       {liste.length === 0 ? (
                         <p className="text-gray-400 text-sm text-center py-4">Bu dönemde bu müşteriye ait aktif beyan türü bulunamadı.</p>
                       ) : liste.map(({ tur, key }) => {
@@ -2415,16 +3691,33 @@ export default function AylikBeyanTakip() {
             })()}
             {matrisCell && !tumModu && (() => {
               const cellClient = clients.find(c => c.id === matrisCell.clientId)
-              const key = mKey(matrisCell.month0)
+              // Muhtasar ayrık satırlarda satır tipi (Aylık / 3 Aylık) hücreden gelir.
+              const key = matrisCell.tip === 'muhtasar'
+                ? `${selectedYear}_${matrisCell.month0}_muhtasar`
+                : matrisCell.tip === 'muhtasar_3aylik'
+                  ? `${selectedYear}_${Math.floor(matrisCell.month0 / 3) * 3}_muhtasar_3aylik`
+                  : matrisCell.tip
+                    ? entryKey({ c: matrisCell.client, tip: matrisCell.tip }, matrisCell.month0)
+                    : mKey(matrisCell.month0, matrisCell.client)
               const dm = cellClient?.beyanDurumlari || {}
+              // Muhtasar satırı tipi key'den/tipten gelir: 3 aylık çeyrek ->
+              // muhtasar_3aylik, aksi halde aylık muhtasar.
+              const turu = matrisCell.tip
+                ? matrisCell.tip
+                : tumMuhtasarSecili
+                  ? (key.endsWith('_muhtasar_3aylik') ? 'muhtasar_3aylik' : 'muhtasar')
+                  : matrisTuru
+              const ceyrekBas = Math.floor(matrisCell.month0 / 3) * 3
               const beyanObj = {
-                id: mType === 'edefter' ? `${matrisCell.clientId}_edefter_${selectedYear}_${matrisCell.month0}` : `${matrisCell.clientId}_${matrisTuru}`,
-                type: matrisTuru,
-                label: mLabel,
-                belongYear: yillikBeyanTekAyi(matrisTuru) !== null ? selectedYear - 1 : selectedYear,
-                belongMonths: yillikBeyanTekAyi(matrisTuru) !== null ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [ucAylikSecili ? matrisCell.month0 - 2 : matrisCell.month0]
+                id: turu === 'edefter' ? `${matrisCell.clientId}_edefter_${selectedYear}_${matrisCell.month0}` : `${matrisCell.clientId}_${turu}`,
+                type: turu,
+                label: turu === 'muhtasar_3aylik' ? 'Muhtasar (3 Aylık)' : (turu === 'muhtasar' && tumMuhtasarSecili ? 'Muhtasar (Aylık)' : mLabel),
+                belongYear: yillikBeyanTekAyi(turu) !== null ? selectedYear - 1 : selectedYear,
+                belongMonths: yillikBeyanTekAyi(turu) !== null
+                  ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                  : turu === 'muhtasar_3aylik' ? [ceyrekBas] : [matrisCell.month0]
               }
-              const st = mType === 'edefter' ? edefterDurumu(dm[key]) : (dm[key] || 'yapilamadi')
+              const st = turu === 'edefter' ? edefterDurumu(dm[key]) : (dm[key] || 'yapilamadi')
               return (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setMatrisCell(null)}>
                   <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-md" onClick={e => e.stopPropagation()}>
@@ -2436,6 +3729,38 @@ export default function AylikBeyanTakip() {
                       <button onClick={() => setMatrisCell(null)} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
                     </div>
                     <div className="p-5 space-y-4">
+                      {/* WhatsApp / Mail gönderim zamanı */}
+                      <div className="bg-blue-800/30 rounded-xl p-3 border border-blue-700/30">
+                        <p className="text-xs text-gray-300 font-semibold mb-2">WhatsApp / Mail gönderimi</p>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-1.5 text-xs text-white cursor-pointer">
+                            <input type="checkbox" checked={gonderimZamani === 'simdi'}
+                              onChange={() => setGonderimZamani('simdi')} className="accent-green-500" />
+                            Şimdi Gönder
+                          </label>
+                          <label className="flex items-center gap-1.5 text-xs text-white cursor-pointer">
+                            <input type="checkbox" checked={gonderimZamani === 'sonra'}
+                              onChange={() => setGonderimZamani('sonra')} className="accent-purple-500" />
+                            Sonra Gönder
+                          </label>
+                          <span className="w-px h-4 bg-blue-700/60" />
+                          <label className={`flex items-center gap-1.5 text-xs cursor-pointer px-2 py-1 rounded-lg border ${gondermeYapma ? 'bg-red-500/20 border-red-500/50 text-red-300 font-semibold' : 'border-blue-700/40 text-gray-200'}`}
+                            title="İşaretliyken seçilen durum kaydedilir ama müşteriye WhatsApp/Mail gönderimi yapılmaz, belge indirilmez ve kuyruğa alınmaz.">
+                            <input type="checkbox" checked={gondermeYapma}
+                              onChange={e => setGondermeYapma(e.target.checked)} className="accent-red-500" />
+                            Gönderme
+                          </label>
+                          {gonderimZamani === 'sonra' && (
+                            <select value={gonderimGunu} onChange={e => setGonderimGunu(Number(e.target.value))}
+                              className="bg-blue-900 text-white text-xs rounded-lg px-2 py-1.5 border border-blue-700/50 outline-none">
+                              {Array.from({ length: 31 }, (_, i) => i + 1).map(g => (
+                                <option key={g} value={g}>Ayın {g}. günü</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-gray-400 mt-2">Sonra seçilirse tahakkuklar seçilen günde gönderilir; durum ancak gönderimden sonra “Gönderildi” olur.</p>
+                      </div>
                       <div>
                         <p className="text-xs text-gray-400 mb-2">Durum</p>
                         <div className="grid grid-cols-2 gap-3">
@@ -2490,7 +3815,7 @@ export default function AylikBeyanTakip() {
                               className="bg-teal-800/40 hover:bg-teal-800/60 border border-teal-600/40 rounded-lg px-3 py-2 text-center text-xs text-teal-200 font-medium transition-colors disabled:opacity-50"
                             >
                               {gibIndirme?.clientId === matrisCell.clientId && gibIndirme?.type === 'beyanname'
-                                ? '⏳ Bekleniyor...'
+                                ? `⏳ ${gibAdimBilgisi(gibIndirme.durum).metin} (%${gibAdimBilgisi(gibIndirme.durum).yuzde})`
                                 : '🌐 Beyanname GIB\'den İndir'}
                             </button>
                           )}
@@ -2501,7 +3826,7 @@ export default function AylikBeyanTakip() {
                               className="bg-teal-800/40 hover:bg-teal-800/60 border border-teal-600/40 rounded-lg px-3 py-2 text-center text-xs text-teal-200 font-medium transition-colors disabled:opacity-50"
                             >
                               {gibIndirme?.clientId === matrisCell.clientId && gibIndirme?.type === 'tahakkuk'
-                                ? '⏳ Bekleniyor...'
+                                ? `⏳ ${gibAdimBilgisi(gibIndirme.durum).metin} (%${gibAdimBilgisi(gibIndirme.durum).yuzde})`
                                 : '🌐 Tahakkuk GIB\'den İndir'}
                             </button>
                           )}
@@ -2513,7 +3838,7 @@ export default function AylikBeyanTakip() {
                               className="bg-indigo-800/40 hover:bg-indigo-800/60 border border-indigo-600/40 rounded-lg px-3 py-2 text-center text-xs text-indigo-200 font-medium transition-colors disabled:opacity-50"
                             >
                               {gibIndirme?.clientId === matrisCell.clientId && gibIndirme?.type === 'beyanname-eb'
-                                ? '⏳ Bekleniyor...'
+                                ? `⏳ ${gibAdimBilgisi(gibIndirme.durum).metin} (%${gibAdimBilgisi(gibIndirme.durum).yuzde})`
                                 : '📘 Beyanname e-Bildirge\'den İndir'}
                             </button>
                           )}
@@ -2524,7 +3849,7 @@ export default function AylikBeyanTakip() {
                               className="bg-indigo-800/40 hover:bg-indigo-800/60 border border-indigo-600/40 rounded-lg px-3 py-2 text-center text-xs text-indigo-200 font-medium transition-colors disabled:opacity-50"
                             >
                               {gibIndirme?.clientId === matrisCell.clientId && gibIndirme?.type === 'tahakkuk-eb'
-                                ? '⏳ Bekleniyor...'
+                                ? `⏳ ${gibAdimBilgisi(gibIndirme.durum).metin} (%${gibAdimBilgisi(gibIndirme.durum).yuzde})`
                                 : '📘 Tahakkuk e-Bildirge\'den İndir'}
                             </button>
                           )}
@@ -2606,7 +3931,7 @@ export default function AylikBeyanTakip() {
                 <span className="text-green-400">Yüklendi</span>
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <YatayKaydirma className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-blue-900/30">
                   <tr className="text-gray-400 text-xs whitespace-nowrap">
@@ -2650,7 +3975,7 @@ export default function AylikBeyanTakip() {
                   })}
                 </tbody>
               </table>
-            </div>
+            </YatayKaydirma>
             <p className="text-gray-500 text-xs px-4 py-2">Sadece e-defteri olan mükellefler listelenir. Kayıt bulunmayan dönemlerde durum belirlenmedi gösterilir.</p>
           </div>
         )
@@ -2660,7 +3985,7 @@ export default function AylikBeyanTakip() {
       <>
       {/* Tablo */}
       <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
-        <div className="overflow-x-auto">
+        <YatayKaydirma className="overflow-x-auto">
           <table className="w-full">
             <thead className="bg-blue-900/30 sticky top-0">
               <tr className="text-left text-gray-400 text-sm">
@@ -2688,14 +4013,28 @@ export default function AylikBeyanTakip() {
                   </td>
                 </tr>
               ) : (
-                paginatedData.map((client, index) => (
-                  <tr key={client.id} className={`border-t border-blue-700/30 hover:bg-blue-800/20 transition-colors ${index % 2 === 0 ? 'bg-blue-800/10' : ''}`}>
+                paginatedData.map((client, index) => {
+                  // Muhtasar tek listesinde aylık ve 3 aylık satırlar farklı zemin tonuyla ayrılır.
+                  const muhtasarSatir = client.beyanTuru === 'muhtasar' || client.beyanTuru === 'muhtasar_3aylik'
+                  const satirZemin = muhtasarSatir
+                    ? (client.beyanTuru === 'muhtasar'
+                      ? 'bg-sky-500/15 border-l-4 border-l-sky-400/70'
+                      : 'bg-amber-500/10 border-l-4 border-l-amber-400/60')
+                    : (index % 2 === 0 ? 'bg-blue-800/10' : '')
+                  return (
+                  <tr key={client.rowKey || client.id} className={`border-t border-blue-700/30 hover:bg-blue-800/20 transition-colors ${satirZemin}`}>
                     <td className="px-4 py-3">
                       <div className="flex items-center space-x-2">
                         <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${client.type === 'company' ? 'bg-yellow-500/20 text-yellow-400' : 'bg-blue-500/20 text-blue-400'}`}>
                           {client.name?.charAt(0) || '?'}
                         </div>
-                        <span className="text-white text-sm font-medium" title={client.name}>{kisaAd(client.name)}<EimzaMusavirYildizi client={client} /></span>
+                        <span className="text-white text-sm font-medium" title={client.name}>{kisaAd(client.name)}{selectedBeyan === 'edefter' && <EimzaMusavirYildizi client={client} />}</span>
+                        {client.beyanTuru === 'muhtasar' && (
+                          <span className="ml-1.5 shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300" title={client.beyanlar?.[0]?.aitAy || ''}>Aylık{client.beyanlar?.[0]?.aitAy ? ` · ${client.beyanlar[0].aitAy}` : ''}</span>
+                        )}
+                        {client.beyanTuru === 'muhtasar_3aylik' && (
+                          <span className="ml-1.5 shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300" title={client.beyanlar?.[0]?.aitAy || ''}>3 Aylık{client.beyanlar?.[0]?.aitAy ? ` · ${client.beyanlar[0].aitAy}` : ''}</span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-center text-gray-300 text-sm">{client.summary?.total || 0}</td>
@@ -2713,7 +4052,7 @@ export default function AylikBeyanTakip() {
                     <td className="px-4 py-3 text-center">
                       <div className="flex flex-wrap justify-center gap-1">
                         {client.beyanlar?.map((b, i) => {
-                          const isDone = ['yapildi','onaylandi','tahakkuk_gonderildi','yuklendi'].includes(b.status)
+                          const isDone = ['yapildi','onaylandi','dilekce','tahakkuk_gonderildi','yuklendi'].includes(b.status)
                           const dotColor = b.status === 'belirlenmedi' ? 'bg-gray-500 border-gray-400' : b.status === 'eksik' ? 'bg-amber-400 border-amber-500' : b.status === 'hazir' ? 'bg-blue-400 border-blue-500' : isDone ? 'bg-green-400 border-green-500' : 'bg-red-400 border-red-500'
                           return (
                             <div key={i} className="relative group">
@@ -2740,18 +4079,19 @@ export default function AylikBeyanTakip() {
                       </button>
                     </td>
                   </tr>
-                ))
+                  )
+                })
               )}
             </tbody>
           </table>
-        </div>
+        </YatayKaydirma>
       </div>
 
       {/* Sayfalama */}
       {filteredData.length > 0 && (
         <div className="flex flex-col sm:flex-row items-center justify-between mt-6 gap-4">
           <div className="text-gray-400 text-sm">
-            Toplam {filteredData.length} müşteri, {((currentPage - 1) * itemsPerPage) + 1}-{Math.min(currentPage * itemsPerPage, filteredData.length)} gösteriliyor
+            Toplam {filteredData.length} {selectedBeyan === 'muhtasar' ? 'kayıt' : 'müşteri'}, {((currentPage - 1) * itemsPerPage) + 1}-{Math.min(currentPage * itemsPerPage, filteredData.length)} gösteriliyor
           </div>
           <div className="flex items-center space-x-2">
             <button onClick={() => setCurrentPage(1)} disabled={currentPage === 1} className="px-3 py-1 rounded-lg bg-blue-800/30 text-gray-400 hover:text-white disabled:opacity-50 transition-colors">
@@ -2810,7 +4150,7 @@ export default function AylikBeyanTakip() {
               </div>
 
               <div className="bg-blue-800/20 rounded-xl border border-blue-700/30 overflow-hidden">
-                <div className="overflow-x-auto">
+                <YatayKaydirma className="overflow-x-auto">
                   <table className="w-full">
                     <thead className="bg-blue-900/30">
                       <tr className="text-left text-gray-400 text-xs">
@@ -3054,7 +4394,7 @@ export default function AylikBeyanTakip() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </YatayKaydirma>
               </div>
 
               <div className="flex justify-end mt-6">

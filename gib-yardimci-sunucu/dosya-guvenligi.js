@@ -90,53 +90,63 @@ function kopyalaDeneme(kaynak, gecici) {
 }
 
 function arsiveGuvenliKopyala(kaynak, hedef) {
-  const kaynakOzet = dosyaOzeti(kaynak);
-  const mevcut = hedefOzeti(hedef);
-  if (mevcut) {
-    ozetleriDogrula(kaynakOzet, mevcut);
-    return { hedef, zatenVar: true };
-  }
-  fs.mkdirSync(path.dirname(hedef), { recursive: true });
-  const gecici = path.join(path.dirname(hedef), `.${path.basename(hedef)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
-  try {
-    kopyalaDeneme(kaynak, gecici);
-    ozetleriDogrula(kaynakOzet, dosyaOzeti(gecici));
-    ozetleriDogrula(kaynakOzet, dosyaOzeti(kaynak));
-    let sonAd = null;
-    for (let deneme = 1; deneme <= 6; deneme++) {
-      try {
-        fs.renameSync(gecici, hedef);
-        sonAd = null;
-        break;
-      } catch (e) {
-        sonAd = e;
-        // Hedef bu arada oluştuysa ve aynıysa işlem zaten tamamdır.
-        const olusan = hedefOzeti(hedef);
-        if (olusan) {
-          ozetleriDogrula(kaynakOzet, olusan);
+  // 2.8.5xx: Kaynak, kopyalama sırasında değişebiliyor (bulut klasörü yerinde
+  // açılıyor, antivirüs dokunuyor, indirme geç bitiyor). Eskiden "Belge içerik
+  // doğrulaması başarısız" hatası verilip dosya atlanıyordu (örn. 26/32).
+  // Artık kaynak sabitlenene kadar birkaç kez baştan denenir.
+  let sonHata = null;
+  for (let tur = 1; tur <= 6; tur++) {
+    const gecici = hedef + ".mubis-" + process.pid + "-" + crypto.randomBytes(6).toString("hex") + ".tmp";
+    try {
+      const kaynakOzet = dosyaOzeti(kaynak);
+      const mevcut = hedefOzeti(hedef);
+      if (mevcut) {
+        ozetleriDogrula(kaynakOzet, mevcut);
+        return { hedef, zatenVar: true };
+      }
+      fs.mkdirSync(path.dirname(hedef), { recursive: true });
+      kopyalaDeneme(kaynak, gecici);
+      ozetleriDogrula(kaynakOzet, dosyaOzeti(gecici));
+      // Kaynak kopyalama boyunca değişmiş olabilir; son hâliyle eşleşmeli.
+      ozetleriDogrula(kaynakOzet, dosyaOzeti(kaynak));
+
+      let sonAd = null;
+      for (let deneme = 1; deneme <= 6; deneme++) {
+        try {
+          fs.renameSync(gecici, hedef);
           sonAd = null;
           break;
-        }
-        if (!fs.existsSync(gecici)) {
-          // Adlandırma hedefi yuttuysa belge arşivdedir.
-          if (fs.existsSync(hedef)) {
+        } catch (e) {
+          sonAd = e;
+          // Hedef bu arada oluştuysa ve aynıysa işlem zaten tamamdır.
+          const olusan = hedefOzeti(hedef);
+          if (olusan) {
+            ozetleriDogrula(kaynakOzet, olusan);
             sonAd = null;
             break;
           }
-          throw e;
+          if (!fs.existsSync(gecici)) {
+            // Adlandırma hedefi yuttuysa belge arşivdedir.
+            if (fs.existsSync(hedef)) {
+              sonAd = null;
+              break;
+            }
+            throw e;
+          }
+          sabitBekle(deneme * 250);
         }
-        sabitBekle(deneme * 250);
       }
-    }
-    if (sonAd) throw sonAd;
-    return { hedef, zatenVar: false };
-  } finally {
-    try {
-      if (fs.existsSync(gecici)) fs.unlinkSync(gecici);
+      if (sonAd) throw sonAd;
+      return { hedef, zatenVar: false };
     } catch (e) {
-      // temizlik başarısızlığı kopyalamayı geçersiz kılmaz
+      sonHata = e;
+      try { if (fs.existsSync(gecici)) fs.unlinkSync(gecici); } catch { /* yoksay */ }
+      if (tur < 6) sabitBekle(400 * tur);
+    } finally {
+      try { if (fs.existsSync(gecici)) fs.unlinkSync(gecici); } catch { /* yoksay */ }
     }
   }
+  throw sonHata || new Error("Arşive kopyalama tamamlanamadı.");
 }
 
 function belgeImzasiGecerli(buffer, ad = "") {

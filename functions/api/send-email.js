@@ -111,7 +111,7 @@ export async function onRequestPost({ request, env }) {
       ? '\n\nDokuman linkleri:\n' + docs.map((d, i) => `${i + 1}. ${d.name || 'Belge'}: ${d.url}`).join('\n')
       : ''
 
-    await transporter.sendMail({
+    const info = await transporter.sendMail({
       from: `"MUBiS ERP" <${from}>`,
       to: toEmail,
       subject,
@@ -130,6 +130,7 @@ export async function onRequestPost({ request, env }) {
         document_type: documentType || 'beyanname',
         email: toEmail,
         channel: 'email',
+        message_id: info?.messageId || '',
         status: 'sent',
         sent_at: new Date().toISOString()
       })
@@ -137,7 +138,7 @@ export async function onRequestPost({ request, env }) {
       console.error('Mail log hatasi:', logErr)
     }
 
-    return json({ ok: true })
+    return json({ ok: true, messageId: info?.messageId || '' })
   } catch (err) {
     console.error('Mail gonderim hatasi:', err)
     return json({ error: err.message }, 500)

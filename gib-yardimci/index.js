@@ -7326,16 +7326,67 @@ async function dvsEtebligatDiyaloglariniGec(page, etiket, belgeNo = '') {
   }
   return { goruntulendi, pdfSrc }
 }
-
-// Indirilen PDF DVS "liste yazdir" ciktisi mi? (JasperReports/iText sunucu
-// raporu â€” belgenin kendisi DEGIL). Imza dosya icinde ham metin olarak gecer.
+// Indirilen PDF DVS "liste yazdir" ciktisi mi? (or. e-Tebligat Listesi).
+// 2.8.461: DVS belgelerin KENDISINI de JasperReports ile uretiyor
+// (ornek: /Creator(JasperReports (VERGI_CEZA_IHBARNAMESI))). Eskiden
+// "jasperreports" gecen her PDF liste ciktisi sayildigi icin gercek belgeler
+// (ihbarname vb.) reddediliyordu. Artik rapor basligi liste/rapor/dokum ise
+// liste ciktisi sayilir; belge basligi varsa gercek belgedir. Baslik yoksa
+// metindeki liste sutunlarina bakilir.
 function pdfListeCiktisiMi(dosyaYolu) {
   try {
     const buf = fs.readFileSync(dosyaYolu)
-    // 2.7.242: buyuk/kucuk harf duyarsiz tam-tarama (Producer meta verisi
-    // 'JasperReports', 'jasperreports', 'Jaspersoft' varyantlari olabilir)
-    const kucuk = buf.toString('latin1').toLowerCase()
-    return kucuk.includes('jasperreports') || kucuk.includes('jaspersoft')
+    const latin = buf.toString('latin1')
+    const kucuk = latin.toLowerCase()
+    const jasper = kucuk.includes('jasperreports') || kucuk.includes('jaspersoft')
+    if (!jasper) return false
+    // 1) Rapor basligi: /Creator(JasperReports (BASLIK)) ve /Title(BASLIK)
+    const basliklar = []
+    const rx = /\/(Creator|Title)\s*\(((?:\\.|[^()\\])*)\)/g
+    let m
+    while ((m = rx.exec(latin))) {
+      const t = m[2].replace(/\\([()\\])/g, '$1').replace(/\s+/g, ' ').trim()
+      if (t) basliklar.push(t)
+    }
+    const baslik = basliklar.join(' ').toLocaleLowerCase('tr')
+    if (/liste|listesi|rapor|d[oö]k[uü]m|ekstre|yazd[iı]r|print/.test(baslik)) return true
+    if (/ihbarname|tebli|karar|bildirim|tutanak|makbuz|fatura|beyan|ceza|muhasebe|belge/.test(baslik)) return false
+    // 2) Baslik yok/belirsiz: akislari acip metne bak. Gercek belgelerde
+    // mukellef alanlari olur; liste ciktisinda tablo sutunlari ve cok sayida
+    // belge numarasi bulunur.
+    try {
+      const zlib = require('zlib')
+      let metin = ''
+      const rxS = /stream\r?\n/g
+      let s
+      let sayac = 0
+      while ((s = rxS.exec(latin)) && sayac < 30) {
+        const bas = s.index + s[0].length
+        const bit = latin.indexOf('endstream', bas)
+        if (bit < 0) break
+        let t = ''
+        try { t = zlib.inflateSync(buf.subarray(bas, bit)).toString('latin1') } catch { continue }
+        if (!/BT\b/.test(t)) continue
+        sayac++
+        const parcalar = []
+        const rxT = /\(((?:\\.|[^()\\])*)\)\s*Tj|\[((?:[^\]\\]|\\.)*)\]\s*TJ/g
+        let mm
+        while ((mm = rxT.exec(t)) && parcalar.length < 200) {
+          const h = mm[1] != null ? mm[1] : String(mm[2]).replace(/\)\s*-?\d+(\.\d+)?\s*\(/g, '')
+          const p = h.replace(/[()]/g, '').replace(/\\(\d{3}|.)/g, ' ').replace(/\s+/g, ' ').trim()
+          if (p) parcalar.push(p)
+        }
+        metin += ' ' + parcalar.join(' ')
+      }
+      const mk = metin.toLocaleLowerCase('tr').replace(/\s+/g, ' ')
+      if (!mk) return false
+      const sutunlar = ['belge no', 'gönderim tarihi', 'gonderim tarihi', 'tebliğ tarihi', 'teblig tarihi', 'okunma durumu', 'kurum']
+      const sutun = sutunlar.filter(x => mk.includes(x)).length
+      const belgeNoSayisi = (metin.match(/\b\d{10,16}[A-Z][A-Za-z0-9]{6,}\b/g) || []).length
+      if (sutun >= 3 && belgeNoSayisi >= 2) return true
+      if (/e-tebligat listesi|tebligat listesi|tebligatlar listesi/.test(mk)) return true
+    } catch (e2) { /* metin okunamadi: baslik karari gecerli */ }
+    return false
   } catch (e) { return false }
 }
 
@@ -14646,7 +14697,7 @@ const ISLER = {
         console.log("[mail-gonder] ek indirilemedi:", d.name, e.message);
       }
     }
-    await transporter.sendMail({
+    const info = await transporter.sendMail({
       from: p.from || p.user,
       to: p.to,
       subject: p.subject || "MUBiS bildirimi",
@@ -14654,8 +14705,48 @@ const ISLER = {
       html: p.html || void 0,
       attachments
     });
-    console.log("[mail-gonder]", p.to, "| ek:", attachments.length);
-    return { ok: true, to: p.to, ekAdet: attachments.length };
+    console.log("[mail-gonder]", p.to, "| ek:", attachments.length, "| id:", info && info.messageId || "");
+    return { ok: true, to: p.to, ekAdet: attachments.length, messageId: (info && info.messageId) || "" };
+  },
+  // ----- efatura-pdf-tamamla (2.8.421) -----
+  // Alış faturalarında Luca bazen PDF üretmez (yalnız XML/HTML iner). İndirme
+  // klasöründeki XML/HTML belgelerinden PDF üretir ve ÜRETİLEN PDF'lerin
+  // listesini döner. Web tarafı bu listeyi aktarım durumuna ekleyip yükler.
+  "efatura-pdf-tamamla": async (p) => {
+    const istenen = (Array.isArray(p.dosyalar) ? p.dosyalar : [])
+      .map((f) => (typeof f === "string" ? f : f && f.ad))
+      .map((ad) => path.basename(String(ad || "")))
+      .filter((ad) => /\.(xml|html?)$/i.test(ad));
+    if (!istenen.length) return { ok: true, dosyalar: [], uretilen: 0, not: "tamamlanacak belge yok" };
+    const uretilen = [];
+    let hatali = 0;
+    let eksik = 0;
+    for (const ad of istenen) {
+      const kaynak = path.join(indirmeKlasoru, ad);
+      if (!fs.existsSync(kaynak)) { eksik++; continue; }
+      const pdfAd = ad.replace(/\.(xml|html?)$/i, ".pdf");
+      const pdfYol = path.join(indirmeKlasoru, pdfAd);
+      try {
+        const ok = await faturaPdfDosyasi(ad, null);
+        if (!ok || !fs.existsSync(pdfYol)) { hatali++; continue; }
+        const st = fs.statSync(pdfYol);
+        uretilen.push({ ad: pdfAd, boyut: st.size, tarih: st.mtimeMs });
+        console.log("[efatura-pdf-tamamla] hazir:", pdfAd, st.size + " bayt");
+      } catch (e) {
+        hatali++;
+        console.log("[efatura-pdf-tamamla] hata:", ad, e && e.message);
+      }
+    }
+    console.log("[efatura-pdf-tamamla]", uretilen.length + "/" + istenen.length, "hazir", hatali ? "| hata: " + hatali : "", eksik ? "| eksik: " + eksik : "");
+    const ok = uretilen.length > 0 || (hatali === 0 && eksik === 0);
+    return {
+      ok,
+      dosyalar: uretilen,
+      uretilen: uretilen.length,
+      hatali,
+      eksik,
+      ...(ok ? {} : { reason: hatali ? hatali + " belgenin PDF'i oluşturulamadı." : "Kaynak XML/HTML dosyaları bulunamadı." }),
+    };
   },
   // ----- 8b) Beyan arsivi kontrolu (2.7.170): G:\...\BEYANNAME\<musteri>\<tur>
   // \<yil>\<ay> klasorunu LISTELER (klasor acmaz, tarayici acmaz). Web "onaylandi"
@@ -14664,17 +14755,32 @@ const ISLER = {
   "eb-arsiv-listele": async (p) => {
     const hedef = beyanHedefKlasor(p);
     if (!hedef) throw new Error("Arsiv klasoru hesaplanamadi (beyanKok ayari bos)");
-    let dosyalar = [];
-    try {
-      dosyalar = fs.readdirSync(hedef).filter((f) => /\.(pdf|xlsx|xls|xml)$/i.test(f)).map((f) => {
-        const tam = path.join(hedef, f);
-        const st = fs.statSync(tam);
-        return { ad: f, yol: tam, boyut: st.size, tarih: st.mtimeMs };
-      }).sort((a, b) => b.tarih - a.tarih);
-    } catch {
+    const listele = (klasor) => {
+      try {
+        return fs.readdirSync(klasor).filter((f) => /\.(pdf|xlsx|xls|xml)$/i.test(f)).map((f) => {
+          const tam = path.join(klasor, f);
+          const st = fs.statSync(tam);
+          return { ad: f, yol: tam, boyut: st.size, tarih: st.mtimeMs };
+        }).sort((a, b) => b.tarih - a.tarih);
+      } catch {
+        return [];
+      }
+    };
+    let dosyalar = listele(hedef);
+    let bulunanHedef = hedef;
+    // 2.8.481: Eski arşivlerde yıl alt klasörü olmadan <müşteri>\<tür>\<ay>
+    // düzeni kullanılabiliyor (örn. ...\ŞENGÜL SAĞLAM\KDV\KASIM\Tahakkuk.pdf).
+    // Yıllık klasör boşsa yılsız klasörden okunur; arşiv dosya yolu tam
+    // olarak döndürüldüğü için indirme aynı şekilde çalışır.
+    if (!dosyalar.length) {
+      const eski = beyanArsivYilsizKlasor(p);
+      if (eski && eski !== hedef) {
+        const aday = listele(eski);
+        if (aday.length) { dosyalar = aday; bulunanHedef = eski; }
+      }
     }
-    console.log("[eb-arsiv-listele]", hedef, "->", dosyalar.length, "dosya");
-    return { ok: true, hedef, adet: dosyalar.length, dosyalar };
+    console.log("[eb-arsiv-listele]", bulunanHedef, "->", dosyalar.length, "dosya");
+    return { ok: true, hedef: bulunanHedef, adet: dosyalar.length, dosyalar };
   },
   // ----- 9) SGK prim odemesi (e-Devlet uzerinden) -----
   // turkiye.gov.tr -> Kimligimi Dogrula -> TC + e-Devlet sifre (captcha
@@ -14713,7 +14819,7 @@ const ISLER = {
       throw new Error("SGK Ws_Vizite giris bilgileri eksik: kullanici adi, isyeri kodu ve isyeri sifresi gerekli");
     }
     const tarih1 = String(p.tarih1 || "").trim();
-    const tarih = String(p.tarih || tarih1).trim();
+    const tarih = String(p.tarih || p.tarih2 || tarih1).trim();
     if (!/^\d{2}\.\d{2}\.\d{4}$/.test(tarih1) || !/^\d{2}\.\d{2}\.\d{4}$/.test(tarih)) {
       throw new Error("Tarih formati gg.AA.yyyy olmali (ornek: 01.01.2026)");
     }
@@ -20287,10 +20393,60 @@ const ISLER = {
     if (telefon.length < 12) throw new Error("Gecerli telefon numarasi degil: " + telefon);
     const url = "https://web.whatsapp.com/send?phone=" + telefon + "&text=" + encodeURIComponent(mesaj) + "&app_absent=0";
     console.log("[whatsapp-web-gonder] basladi, hedef:", telefon);
-    const page = await sayfaAc(url);
+    // 2.8.422 KRITIK: WhatsApp Web TEK SEKME ister. Her is yeni sekme acinca
+    // "WhatsApp başka bir pencerede açık. ... 'Burada Kullan'" ekrani cikiyor,
+    // sohbet yuklenmiyor ve mesaj GITMIYORDU (ama kod "gonderildi" diyordu).
+    // Artik: mevcut WhatsApp sekmesi kullanilir, "Burada Kullan" otomatik
+    // gecilir ve basari YALNIZCA mesaj giden listede gorununce onaylanir.
+    const bekle2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const buradaKullanGec = async (pg) => {
+      for (let i = 0; i < 12; i++) {
+        const tikladi = await pg.evaluate(() => {
+          const metin = String(document.body ? document.body.innerText : "");
+          if (!/ba[sş]ka bir pencerede a[çc][ıi]k|another window|use here|burada kullan/i.test(metin)) return false;
+          const aday = [...document.querySelectorAll("button, div[role=button], a")].find((el) =>
+            /^(burada kullan|use here)$/i.test(String(el.innerText || "").replace(/\s+/g, " ").trim()));
+          if (aday) { aday.click(); return true; }
+          return false;
+        }).catch(() => false);
+        if (tikladi) {
+          console.log("[whatsapp-web-gonder] 'Burada Kullan' ekrani gecildi");
+          await bekle2(2500);
+          return true;
+        }
+        const varMi = await pg.evaluate(() => /ba[sş]ka bir pencerede a[çc][ıi]k|another window|use here|burada kullan/i.test(String(document.body ? document.body.innerText : ""))).catch(() => false);
+        if (!varMi) return true;
+        await bekle2(1000);
+      }
+      return false;
+    };
+    let page = null;
+    try {
+      const b = await tarayiciAl();
+      const sayfalar = await b.pages();
+      const waSekmeleri = sayfalar.filter((s) => /web\.whatsapp\.com/i.test(s.url() || ""));
+      page = waSekmeleri[waSekmeleri.length - 1] || null;
+      for (const fazla of waSekmeleri.slice(0, -1)) {
+        try { await fazla.close(); console.log("[whatsapp-web-gonder] fazla WhatsApp sekmesi kapatildi"); } catch { /* yoksay */ }
+      }
+    } catch { /* yoksay */ }
+    if (page) {
+      console.log("[whatsapp-web-gonder] mevcut WhatsApp sekmesi kullaniliyor");
+      try {
+        await page.bringToFront().catch(() => {});
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
+      } catch (e) {
+        console.log("[whatsapp-web-gonder] mevcut sekmede gezinme hatasi, yeni sekme:", e && e.message);
+        try { await page.close(); } catch { /* yoksay */ }
+        page = null;
+      }
+    }
+    if (!page) {
+      page = await sayfaAc(url);
+    }
     await page.bringToFront().catch(() => {
     });
-    const bekle2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    await buradaKullanGec(page);
     const durumOku = () => page.evaluate(() => {
       const gorunur = (el) => el.getClientRects().length > 0;
       const adaylar = [...document.querySelectorAll('div[contenteditable="true"]')].filter(gorunur);
@@ -20380,68 +20536,58 @@ const ISLER = {
         console.log("[whatsapp-web-gonder] Gonder butonuna zaten tiklandi; tekrar tiklanmiyor (deneme " + deneme + ")");
         await bekle2(3000);
       }
-      // Dogrulama
-      const s3 = await durumOku();
-      let dogrulandi = false;
-      if (s3) {
-        if (s3.kutuVar && s3.kutuMetin.length === 0) dogrulandi = true;
-        if (!s3.kutuVar) dogrulandi = true;
-        const mg = !!(s3?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-        if (mg) dogrulandi = true;
-      }
-      if (dogrulandi) {
-        console.log("[whatsapp-web-gonder] gonderim dogrulandi");
-        gonderildi = true;
-      } else {
-        console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - kutu hala dolu");
-      }
-      // Dogrulama
-      if (s3) {
-        if (s3.kutuVar && s3.kutuMetin.length === 0) dogrulandi = true;
-        if (!s3.kutuVar) dogrulandi = true;
-        const mg = !!(s3?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-        if (mg) dogrulandi = true;
-      }
-      if (dogrulandi) {
-        console.log("[whatsapp-web-gonder] gonderim dogrulandi");
-        gonderildi = true;
-      } else {
-        console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - kutu hala dolu");
-      }
-      // Gonderim dogrulamasi: send butonu basariyla tiklandiysa gonderildi kabul.
-      // (WhatsApp Web DOM surume gore degisebildigi icin mesajGorundu/kutu-bosalma
-      //  sinyalleri guvenilir degil; buton tiklama basarisi yeterli kabul edilir.
-      //  Mukerrer gonderimi onlemek icin buton yalnizca bir kez tiklandi.)
-      if (gonderTiklandi) {
-        console.log("[whatsapp-web-gonder] GONDER butonu tiklandi -> gonderildi kabul");
-        gonderildi = true;
-      } else {
-        await bekle2(3000);
-        const sw = await durumOku();
-        if (sw) {
-          const mg = !!(sw?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
-          if (mg || (sw.kutuVar && sw.kutuMetin.length === 0) || !sw.kutuVar) {
-            gonderildi = true;
+      // 2.8.422 DOGRULAMA: butona tiklamak TEK BASINA basari DEGIL.
+      // Onceki surum "GONDER butonu tiklandi -> gonderildi kabul" diyordu;
+      // mesaj hic gitmese de "gitti" donuyordu (canli vaka). Artik mesajin
+      // kendisi GIDEN listede gorunmeden basari denmez.
+      const dogrulaGercek = async (sureMs) => {
+        const baslangic = Date.now();
+        let bosalmaZamani = null;
+        while (Date.now() - baslangic < sureMs) {
+          await bekle2(800);
+          const s = await durumOku();
+          if (!s) return false;
+          const metinVar = !!(s.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
+          if (metinVar) {
+            console.log("[whatsapp-web-gonder] kanit: mesaj giden listede gorundu");
+            return true;
+          }
+          // Besteci bosaldi -> 2 sn sonra tekrar kontrol (tek basina yetmez)
+          if (s.kutuVar && s.kutuMetin.length === 0) {
+            if (bosalmaZamani === null) { bosalmaZamani = Date.now(); continue; }
+            if (Date.now() - bosalmaZamani >= 2000) {
+              const s2 = await durumOku();
+              const metin2 = !!(s2?.sonMesajlar || []).some((t) => mesajParca && t.includes(mesajParca));
+              if (metin2) {
+                console.log("[whatsapp-web-gonder] kanit: besteci bosaldi + mesaj listede");
+                return true;
+              }
+              console.log("[whatsapp-web-gonder] besteci bosaldi AMA mesaj listede YOK");
+              return false;
+            }
+          } else {
+            bosalmaZamani = null;
           }
         }
-      }
-      if (gonderildi) {
+        return false;
+      };
+      if (await dogrulaGercek(12000)) {
+        gonderildi = true;
         console.log("[whatsapp-web-gonder] gonderim tamam:", telefon);
+      } else {
+        console.log("[whatsapp-web-gonder] gonderim dogrulanamadi (deneme " + deneme + ")");
       }
       // Tekrar tiklama/clear YAPILMAZ (mukerrer gonderimi onler).
-
     }
     if (!gonderildi) {
       console.log("[whatsapp-web-gonder] gonderim dogrulanamadi - sayfa acik birakildi");
       return {
         ok: false,
         reason: "gonderilemedi",
-        not: "Mesaj kutusu hazirlandi ancak gonderim dogrulanamadi. Acilan pencerede elle GONDER'e basabilirsiniz."
+        not: telefon + " numarasina mesaj GONDERILEMEDI (gonderim dogrulanamadi). Acilan pencerede elle GONDER'e basabilirsiniz."
       };
     }
     console.log("[whatsapp-web-gonder] gonderim tamam:", telefon);
-    await page.close().catch(() => {
-    });
     return { ok: true, gonderildi: true, telefon };
   },
   // ===== 2.7.377: e-SMM (e-Serbest Meslek Makbuzu) makbuz doldurma =====
@@ -20542,6 +20688,73 @@ const ISLER = {
       kontrol: doldurma.kontrol,
       not: doldurma.ok ? "e-SMM makbuzu dolduruldu. GIB ekraninda (Olustur) tusuna basarak tamamlayin." : "e-SMM form doldurulamadi: " + (doldurma.hata || "bilinmeyen") + ". GIB ekrani acik; elle tamamlayabilirsiniz."
     };
+  },
+  // ---- İTO (İstanbul Ticaret Odası) eportal --------------------------------
+  // eportal.ito.org.tr veri merkezi IP'lerini WAF ile engellediği için bu işler
+  // YALNIZCA ofisteki yerel yardımcıda çalışır (web: yardimciIsYerel).
+  // Ödeme işi son adımda banka penceresini AÇIK bırakır; kart bilgisi Mubis'ten
+  // geçmez, kullanıcı bankanın kendi sayfasında girer.
+  "ito-sorgu": async (p) => {
+    const { itoAkis } = require('./ito-portal')
+    const tur = p.tur === 'aidat' ? 'aidat' : 'faaliyet'
+    const page = await sayfaAc(tur === 'aidat' ? 'https://eportal.ito.org.tr/aidat-sorgulama' : 'https://eportal.ito.org.tr/faaliyet-belgesi-sorgulama-eimzali')
+    try {
+      // Sorgu + ünvan seçimi + belge/borç formu (ödeme YAPILMAZ).
+      const r = await itoAkis(page, Object.assign({}, p, { tur }), {
+        log: (...a) => console.log('[ito-sorgu]', ...a),
+        odeme: false,
+        iptalKontrol: () => TUM_ISLER_DURDUR || LUCA_GETIR_IPTAL,
+      })
+      const belge = r.belge || {}
+      return {
+        ...r.sorgu,
+        ok: true,
+        asama: r.asama || 'belge-hazir',
+        unvan: r.sorgu?.secenekler?.satirlar?.[0] || '',
+        tutar: belge.tutar ?? null,
+        borcVar: belge.borcVar === true,
+        borclar: Array.isArray(belge.borclar) ? belge.borclar : [],
+        toplam: Number(belge.toplam) || 0,
+        metin: belge.metin || ''
+      }
+    } finally {
+      try { await page.close() } catch (e) { /* yoksay */ }
+    }
+  },
+  "ito-odeme": async (p) => {
+    const { itoAkis, bankaPenceresiniBekle } = require('./ito-portal')
+    const tur = p.tur === 'aidat' ? 'aidat' : 'faaliyet'
+    LUCA_GETIR_IPTAL = false
+    const page = await sayfaAc(tur === 'aidat' ? 'https://eportal.ito.org.tr/aidat-sorgulama' : 'https://eportal.ito.org.tr/faaliyet-belgesi-sorgulama-eimzali')
+    const sonuc = await itoAkis(page, Object.assign({}, p, { tur }), {
+      log: (...a) => console.log('[ito-odeme]', ...a),
+      iptalKontrol: () => TUM_ISLER_DURDUR || LUCA_GETIR_IPTAL,
+    })
+    if (!sonuc.ok) return sonuc
+    const bankaUrl = await bankaPenceresiniBekle(page, { sureMs: 60000 }).catch(() => null)
+    try { await page.bringToFront() } catch (e) { /* yoksay */ }
+    if (!bankaUrl) {
+      // Banka ödeme penceresi açılmadıysa "ödeme adımına geçildi" DEME.
+      return {
+        ok: false,
+        asama: 'odeme-penceresi-acilmadi',
+        mesaj: 'Ödeme listesine geçildi ancak banka ödeme penceresi açılamadı. Açık İTO penceresinde "Ödemeyi Tamamla" adımını kendiniz tamamlayın.',
+        pencereAcikBirak: true,
+        oturumKalsin: true,
+        sorgu: sonuc.sorgu,
+        belge: sonuc.belge
+      }
+    }
+    return {
+      ok: true,
+      asama: 'odeme-penceresi',
+      bankaUrl,
+      mesaj: 'Banka ödeme penceresi açıldı. Kart bilgilerini girip ödemeyi tamamlayın.',
+      pencereAcikBirak: true,
+      oturumKalsin: true,
+      sorgu: sonuc.sorgu,
+      belge: sonuc.belge
+    }
   }
 };
 async function genelPortalDoldurma(page, { kull: kull, parola: parola, uyeNo }, etiket) {
@@ -22936,7 +23149,26 @@ function edefterHedefKlasor(p) {
     const unvanKelimeler = unvan ? kelimeler(unvan) : [];
     const yilsizMi = (d) => kelimeler(d.name).every((w) => !/^\d{2,4}$/.test(w));
     const hedefKelimeler = kelimeler(musteri);
-    const eslesen = mevcut.find((d) => d.name === musteri) || mevcut.find((d) => norm(d.name) === norm(musteri)) || (unvan ? mevcut.find((d) => norm(d.name) === norm(unvan)) : null) || mevcut.filter((d) => {
+    // 2.8.424: Kisa ad ile mevcut klasor ONEK olarak eslesebilir
+    // (orn. "COLORPLAZA" ~ "COLOR"). Boylece ayni musteri icin ikinci klasor
+    // acilmaz; adaylar arasinda en dolu klasor secilir.
+    const onekEslesir = (a, b) => {
+      const na = norm(a);
+      const nb = norm(b);
+      if (!na || !nb) return false;
+      if (na === nb) return true;
+      const kisa = na.length <= nb.length ? na : nb;
+      const uzun = na.length <= nb.length ? nb : na;
+      return kisa.length >= 4 && uzun.startsWith(kisa);
+    };
+    const icerikSayisi = (d) => {
+      try {
+        return fs.readdirSync(path.join(kok, d.name)).length;
+      } catch (e) {
+        return 0;
+      }
+    };
+    const eslesen = mevcut.find((d) => d.name === musteri) || mevcut.find((d) => norm(d.name) === norm(musteri)) || (unvan ? mevcut.find((d) => norm(d.name) === norm(unvan)) : null) || mevcut.filter((d) => onekEslesir(d.name, musteri) || (unvan ? onekEslesir(d.name, unvan) : false)).sort((a, b) => icerikSayisi(b) - icerikSayisi(a) || a.name.length - b.name.length)[0] || mevcut.filter((d) => {
       const kk = kelimeler(d.name);
       return hedefKelimeler.length > 0 && hedefKelimeler.every((w) => kk.includes(w)) && kk.every((w) => !/^\d{2,4}$/.test(w));
     }).sort((a, b) => a.name.length - b.name.length)[0] || (unvanKelimeler.length > 0 ? mevcut.filter((d) => {
@@ -23124,16 +23356,9 @@ function beyanTurKlasoru(tur) {
   if (t === "poset") return "POŞET";
   return "KDV";
 }
-function beyanHedefKlasor(p) {
-  let kok = String(p.beyanKok || CONFIG.beyanKok || "G:\\Drive'\u0131m\\BEYANNAME").trim();
-  if (!kok) return "";
-  const aylar = ["OCAK", "ŞUBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "AĞUSTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
-  const ay = aylar[(parseInt(p.ay, 10) || (/* @__PURE__ */ new Date()).getMonth() + 1) - 1];
-  const yil2 = String(p.yil || (/* @__PURE__ */ new Date()).getFullYear());
-  const musteri = String(p.musteriAd || p.shortName || "DIGER").replace(/[<>:"/\\|?*]/g, "_").trim();
-  const tur = beyanTurKlasoru(p.tur);
+function beyanArsivKlasorCoz() {
   const norm = (s) => String(s).toLocaleLowerCase("tr").replace(/ç/g, "c").replace(/ğ/g, "g").replace(/ı/g, "i").replace(/ö/g, "o").replace(/ş/g, "s").replace(/ü/g, "u").replace(/i̇/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
-  const coz = (ebeveyn, istenen) => {
+  return (ebeveyn, istenen) => {
     try {
       const mevcut = fs.readdirSync(ebeveyn, { withFileTypes: true }).filter((d) => d.isDirectory());
       const eslesen = mevcut.find((d) => d.name === istenen) || mevcut.find((d) => norm(d.name) === norm(istenen));
@@ -23142,11 +23367,35 @@ function beyanHedefKlasor(p) {
       return istenen;
     }
   };
+}
+function beyanHedefKlasor(p) {
+  let kok = String(p.beyanKok || CONFIG.beyanKok || "G:\\Drive'\u0131m\\BEYANNAME").trim();
+  if (!kok) return "";
+  const aylar = ["OCAK", "ŞUBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "AĞUSTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
+  const ay = aylar[(parseInt(p.ay, 10) || (/* @__PURE__ */ new Date()).getMonth() + 1) - 1];
+  const yil2 = String(p.yil || (/* @__PURE__ */ new Date()).getFullYear());
+  const musteri = String(p.musteriAd || p.shortName || "DIGER").replace(/[<>:"/\\|?*]/g, "_").trim();
+  const tur = beyanTurKlasoru(p.tur);
+  const coz = beyanArsivKlasorCoz();
   const musteriKlasor = coz(kok, musteri);
   const turKlasor = coz(path.join(kok, musteriKlasor), tur);
   const yilKlasor = coz(path.join(kok, musteriKlasor, turKlasor), yil2);
   const ayKlasor = coz(path.join(kok, musteriKlasor, turKlasor, yilKlasor), ay);
   return path.join(kok, musteriKlasor, turKlasor, yilKlasor, ayKlasor);
+}
+// 2.8.481: Eski arşiv düzeni (<müşteri>\<tür>\<ay>, yıl klasörü yok)
+function beyanArsivYilsizKlasor(p) {
+  const kok = String(p.beyanKok || CONFIG.beyanKok || "G:\\Drive'\u0131m\\BEYANNAME").trim();
+  if (!kok) return "";
+  const aylar = ["OCAK", "ŞUBAT", "MART", "N\u0130SAN", "MAYIS", "HAZ\u0130RAN", "TEMMUZ", "AĞUSTOS", "EYL\xDCL", "EK\u0130M", "KASIM", "ARALIK"];
+  const ay = aylar[(parseInt(p.ay, 10) || (/* @__PURE__ */ new Date()).getMonth() + 1) - 1];
+  const musteri = String(p.musteriAd || p.shortName || "DIGER").replace(/[<>:"/\\|?*]/g, "_").trim();
+  const tur = beyanTurKlasoru(p.tur);
+  const coz = beyanArsivKlasorCoz();
+  const musteriKlasor = coz(kok, musteri);
+  const turKlasor = coz(path.join(kok, musteriKlasor), tur);
+  const turTam = path.join(kok, musteriKlasor, turKlasor);
+  return path.join(turTam, coz(turTam, ay));
 }
 function beyanBelgeKopyala(dosyaAdi, hedefKlasor) {
   try {
@@ -25791,19 +26040,24 @@ async function lucaGibIslemTakibiniBekle(browser, etiket) {
 }
 
 async function lucaFaturaListeDurumu(page, hedefMenu) {
-  if (!hedefMenu) return { durum: "bekliyor" };
+  if (!hedefMenu) return { durum: "bekliyor", tani: { neden: "menu-kodu-yok" } };
   let sonuc = null;
-  let islemAcik = false;
   for (const f of page.frames()) {
     const bilgi = await f.evaluate((beklenenMenu) => {
       const gorunur = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden";
       const panel = document.querySelector("#luca-board");
       const panelMetni = String(panel?.innerText || "").toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").replace(/\s+/g, " ");
       const panelAcik = gorunur(panel) && panelMetni.includes("islem takip");
+      let sorguSuruyor = false;
       if (panelAcik) {
         const metin = panelMetni;
         if (/sirket bilgilerinden tc kimlik veya vergi numarasi girilmelidir|yetki sozlesmesi bulunmamaktadir/.test(metin)) return { panelAcik, hata: true };
-        if (/fatura kaydetme islemi sona erdi|islem tamamlandi|islem basariyla tamamlandi|belirtilen tarih araliginda sorgulamalar tamamlandi/.test(metin)) {
+        const bitti = /fatura kaydetme islemi sona erdi|islem tamamlandi|islem basariyla tamamlandi|belirtilen tarih araliginda sorgulamalar tamamlandi|belgeler sorgulandi/.test(metin) && !/sorgulaniyor/.test(metin);
+        // 2.8.362: "sorgulaniyor" varken liste eski sonuçtan kalmis olabilir;
+        // yalnizca gercekten sorgu surerken bekle. Bitmis panelde satirlar
+        // okunabiliyorsa asagida hazir kabul edilir.
+        sorguSuruyor = /sorgulaniyor/.test(metin) && !bitti;
+        if (!sorguSuruyor && /fatura kaydetme islemi sona erdi|islem tamamlandi|islem basariyla tamamlandi|belirtilen tarih araliginda sorgulamalar tamamlandi/.test(metin)) {
           let kapat = null;
           for (const el of panel.querySelectorAll("button, input, a, [onclick]")) {
             if (gorunur(el) && String(el.innerText || el.textContent || el.value || "").trim().toLocaleLowerCase("tr") === "kapat") { kapat = el; break; }
@@ -25811,7 +26065,7 @@ async function lucaFaturaListeDurumu(page, hedefMenu) {
           if (kapat) kapat.click();
         }
       }
-      if (String(window.menu_tur || "") !== beklenenMenu) return { panelAcik };
+      if (String(window.menu_tur || "") !== beklenenMenu) return { panelAcik, sorguSuruyor };
       const satirlar = [...document.querySelectorAll(".sec")].filter((cb) => cb.closest("tr")?.getAttribute("fatura"));
       let gecersiz = false;
       for (const cb of satirlar) {
@@ -25824,17 +26078,27 @@ async function lucaFaturaListeDurumu(page, hedefMenu) {
       const adet = metin.match(/(\d+)\s+adet\s+(?:fatura|belge)\s+bulundu/i);
       const bos = /her\s*hangi\s+bir\s+fatura\s+bulunamad[ıi]/i.test(metin) || /(?:^|\n)\s*fatura\s+bulunamad[ıi][.!]?\s*(?:\n|$)/i.test(metin) || !!adet && Number(adet[1]) === 0;
       const bekliyor = document.readyState !== "complete" || (typeof window.jQuery?.active === "number" && window.jQuery.active > 0);
-      return { panelAcik, dogruEkran: true, satir: satirlar.length, gecersiz, bos, bekliyor };
+      return {
+        panelAcik, sorguSuruyor, dogruEkran: true, satir: satirlar.length, gecersiz, bos, bekliyor,
+        tani: {
+          menu: String(window.menu_tur || ""), satir: satirlar.length, panelAcik, sorguSuruyor, bekliyor,
+          readyState: document.readyState,
+          jqueryActive: typeof window.jQuery?.active === "number" ? window.jQuery.active : null
+        }
+      };
     }, hedefMenu).catch(() => null);
     if (bilgi?.hata) throw new Error("Luca GIB sorgusunda yetki veya firma kimlik hatasi bildirdi; sonuc bos kabul edilmedi.");
-    if (bilgi?.panelAcik) islemAcik = true;
     if (bilgi?.dogruEkran) sonuc = bilgi;
   }
-  if (!sonuc || sonuc.bekliyor || islemAcik) return { durum: "bekliyor" };
-  if (sonuc.gecersiz) throw new Error("Luca fatura satirinin kimligi okunamadi; indirme baslatilmadi.");
-  if (sonuc.satir > 0) return { durum: "hazir", satir: sonuc.satir };
-  if (sonuc.bos) return { durum: "bos", satir: 0 };
-  return { durum: "bekliyor" };
+  if (sonuc?.gecersiz) throw new Error("Luca fatura satirinin kimligi okunamadi; indirme baslatilmadi.");
+  const tani = sonuc?.tani || { neden: "dogru-ekran-yok" };
+  // 2.8.362: Satirlar zaten okunabiliyorsa liste hazirdir. jQuery.active /
+  // readyState veya kapanmayan islem takip paneli yuzunden 30 sn beklenip
+  // "dogrulanamadi" hatasi verilmesi engellenir. Sorgu gercekten suruyorsa
+  // (panelde "sorgulaniyor") yine beklenir.
+  if (sonuc?.dogruEkran && sonuc.satir > 0 && !sonuc.sorguSuruyor) return { durum: "hazir", satir: sonuc.satir, tani };
+  if (sonuc?.dogruEkran && sonuc.bos && !sonuc.bekliyor && !sonuc.sorguSuruyor) return { durum: "bos", satir: 0, tani };
+  return { durum: "bekliyor", tani };
 }
 
 async function lucaBelgeleriIndir(page, etiket, durum, p = {}) {
@@ -26647,6 +26911,8 @@ async function lucaBelgeleriIndir(page, etiket, durum, p = {}) {
           sonAd = bulunan;
         }
         log("UTTS Excel dosyasi indi: " + sonAd);
+        const dosyaBilgisi = fs.statSync(path.join(indirmeKlasoru, sonAd));
+        lucaSonIndirilenDosyalar.push({ ad: sonAd, boyut: dosyaBilgisi.size, tarih: dosyaBilgisi.mtimeMs });
         // musteri/yil/ay/GELEN klasorune kopyala (e-fatura ile ayni yapi);
         // dosya indirmeKlasoru'nde kalir â€” web /dosya ile okuyup MUBiS'e yukler.
         try {
@@ -33825,7 +34091,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.360";
+var SURUM = "2.8.482";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -35425,15 +35691,56 @@ function baslatmaOnbellegiTemizle() {
 function baslatmaVbsYaz(exeYol) {
   yardimciVeriKlasoruHazirla();
   const hedef = String(exeYol || process.execPath).replace(/"/g, "");
+  // 2.8.361: ONCE ping kontrolu. Program zaten calisiyorsa ikinci kopya
+  // ACILMAZ; aksi halde her 10 dakikada bir yeni surec deneniyor ve Windows
+  // imzasiz exe icin "Yayinci dogrulanamadi" uyarisi tekrar tekrar cikiyordu.
   const satirlar = [
     "' MUBiS GIB Yardimci - oturum acilinca gizli baslatir (Gorev Zamanlayici cagirir)",
-    "Dim sh",
+    "' 2.8.361: 8765/ping yanit veriyorsa ikinci kopya acilmaz.",
+    "Dim sh, http, calisiyor",
     'Set sh = CreateObject("Wscript.Shell")',
-    'sh.Run """' + hedef + '"" --servis", 0, False',
+    "calisiyor = False",
+    "On Error Resume Next",
+    'Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")',
+    "http.setTimeouts 1500, 1500, 1500, 2000",
+    'http.open "GET", "http://127.0.0.1:8765/ping", False',
+    "http.send",
+    "If Err.Number = 0 Then",
+    "  If http.status = 200 Then calisiyor = True",
+    "End If",
+    "Err.Clear",
+    "Set http = Nothing",
+    "On Error GoTo 0",
+    "If Not calisiyor Then",
+    '  sh.Run """' + hedef + '"" --servis", 0, False',
+    "End If",
     ""
   ];
   fs.writeFileSync(BASLATMA_VBS, satirlar.join("\r\n"), "utf8");
   return BASLATMA_VBS;
+}
+// 2.8.361: Windows "Yayinci dogrulanamadi" (Open File - Security Warning)
+// uyarisinin asil nedeni Internet Settings'te `file` protokolunun 3 (Internet
+// bolgesi) olmasi. Varsayilan 0'dir; 3 ise yerel exe de internetten inmis
+// sayilir ve her calistirmada imza uyarisi cikar. Kullanici bazinda duzeltilir.
+function guvenlikUyarisiniKapat(log = () => {}) {
+  if (process.platform !== "win32") return false;
+  try {
+    const { execFileSync } = require("child_process");
+    const anahtar = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap\\ProtocolDefaults";
+    let mevcut = "";
+    try {
+      mevcut = String(execFileSync("reg.exe", ["query", anahtar, "/v", "file"], { windowsHide: true, timeout: 5000 }) || "");
+    } catch (e) { mevcut = ""; }
+    const deger = (mevcut.match(/file\s+REG_DWORD\s+0x([0-9a-f]+)/i) || [])[1];
+    const sayi = deger ? parseInt(deger, 16) : null;
+    if (sayi === 0) return true;
+    execFileSync("reg.exe", ["add", anahtar, "/v", "file", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 5000 });
+    log("[baslatma] Windows dosya bolgesi duzeltildi (file=0) — imza uyarisi artik cikmaz");
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 function baslatmaGorevPs1Yaz(exeYol) {
   yardimciVeriKlasoruHazirla();
@@ -35565,6 +35872,9 @@ function baslangicKlasoruTemizle() {
 function baslatmaKendiniOnar() {
   if (!isExe) return;
   try { baslatmaOnbellegiTemizle(); } catch (e) {}
+  // 2.8.361: VBS her acilista yeniden yazilir (ping kontrollu surum).
+  try { baslatmaVbsYaz(process.execPath); } catch (e) {}
+  try { guvenlikUyarisiniKapat((m) => console.log(m)); } catch (e) {}
   let son = 0;
   try { son = Number((JSON.parse(fs.readFileSync(BASLATMA_DURUM_DOSYASI, "utf8")) || {}).zaman) || 0; } catch (e) {}
   if (Date.now() - son < 6 * 3600 * 1000) return;

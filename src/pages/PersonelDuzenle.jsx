@@ -4,6 +4,7 @@ import { ArrowLeft, Save } from 'lucide-react'
 import { useClients } from '../hooks/useClients'
 import { addEmployee, getEmployees, updateEmployee } from '../services/clientService'
 import { formatTurkishInput, parseTurkishNumber, hamTutarGirdisi } from '../utils/numberFormat'
+import { asgariBrutUcret, asgariBrutUcretMetni } from '../utils/asgariUcret'
 
 const currentYear = new Date().getFullYear()
 
@@ -19,9 +20,10 @@ const createEmployeeForm = () => ({
   telefon: '',
   adres: '',
   aktif: true,
-  ucret_tipi: 'brut',
+  // Varsayılan: Asgari ücret (brüt alan güncel asgari brüt ücret ile dolu)
+  ucret_tipi: 'asgari',
   net_ucret: '',
-  brut_ucret: '',
+  brut_ucret: asgariBrutUcretMetni(),
   gecmis_yil_izinleri_kullanildi: false,
   gecmis_yil_bakiyeleri: [{ yil: currentYear - 1, gun: 0 }]
 })
@@ -92,6 +94,16 @@ export default function PersonelDuzenle() {
 
   const updateField = (event) => {
     const { name, value, type, checked } = event.target
+    // Asgari ücret seçilince brüt ücret alanı otomatik doldurulur.
+    if (name === 'ucret_tipi') {
+      setForm((previous) => ({
+        ...previous,
+        ucret_tipi: value,
+        net_ucret: value === 'net' ? previous.net_ucret : '',
+        brut_ucret: value === 'asgari' ? asgariBrutUcretMetni() : (value === 'brut' ? previous.brut_ucret : '')
+      }))
+      return
+    }
     setForm((previous) => ({ ...previous, [name]: type === 'checkbox' ? checked : value }))
   }
 
@@ -158,9 +170,13 @@ export default function PersonelDuzenle() {
         gecmis_yil_bakiyeleri: balances,
         ucret_tipi: form.ucret_tipi === 'net' ? 'net' : 'brut',
         net_ucret: form.ucret_tipi === 'net' ? (form.net_ucret === '' ? null : parseTurkishNumber(form.net_ucret)) : null,
-        brut_ucret: form.ucret_tipi === 'brut' ? (form.brut_ucret === '' ? null : parseTurkishNumber(form.brut_ucret)) : null,
+        brut_ucret: (form.ucret_tipi === 'brut' || form.ucret_tipi === 'asgari')
+          ? (form.ucret_tipi === 'asgari' ? asgariBrutUcret() : (form.brut_ucret === '' ? null : parseTurkishNumber(form.brut_ucret)))
+          : null,
         net_maas: form.ucret_tipi === 'net' ? (form.net_ucret === '' ? null : parseTurkishNumber(form.net_ucret)) : null,
-        brut_maas: form.ucret_tipi === 'brut' ? (form.brut_ucret === '' ? null : parseTurkishNumber(form.brut_ucret)) : null
+        brut_maas: (form.ucret_tipi === 'brut' || form.ucret_tipi === 'asgari')
+          ? (form.ucret_tipi === 'asgari' ? asgariBrutUcret() : (form.brut_ucret === '' ? null : parseTurkishNumber(form.brut_ucret)))
+          : null
       }
 
       if (isEditing) {
@@ -240,6 +256,7 @@ export default function PersonelDuzenle() {
           <label className="space-y-1">
             <span className="text-sm font-medium text-slate-300">Ücret Tipi</span>
             <select name="ucret_tipi" value={form.ucret_tipi} onChange={updateField} className="w-full rounded-lg bg-slate-800 px-3 py-2">
+              <option value="asgari">Asgari ücret</option>
               <option value="brut">Brüt</option>
               <option value="net">Net</option>
             </select>
@@ -249,6 +266,18 @@ export default function PersonelDuzenle() {
             <label className="space-y-1">
               <span className="text-sm font-medium text-slate-300">Net ücret (TL)</span>
               <input name="net_ucret" type="text" inputMode="decimal" value={form.net_ucret} onChange={(event) => setForm((previous) => ({ ...previous, net_ucret: hamTutarGirdisi(event.target.value) }))} onBlur={(event) => setForm((previous) => ({ ...previous, net_ucret: formatTurkishInput(event.target.value) }))} placeholder="Net ücret tutarı" className="w-full rounded-lg bg-slate-800 px-3 py-2" />
+            </label>
+          ) : form.ucret_tipi === 'asgari' ? (
+            <label className="space-y-1">
+              <span className="text-sm font-medium text-slate-300">Brüt ücret (TL) — asgari ücret</span>
+              <input
+                name="brut_ucret"
+                type="text"
+                readOnly
+                value={asgariBrutUcretMetni()}
+                title="Asgari ücret seçildiğinde brüt ücret otomatik yazılır."
+                className="w-full cursor-not-allowed rounded-lg bg-slate-800 px-3 py-2 opacity-70"
+              />
             </label>
           ) : (
             <label className="space-y-1">

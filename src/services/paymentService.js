@@ -78,21 +78,105 @@ export async function savePreviousYearDebt(clientId, year, amount) {
 }
 
 export async function deletePreviousYearDebt(clientId, year) {
-  const { data, error } = await supabase.rpc('onceki_yil_borcu_sil', {
-    p_client_id: clientId,
-    p_yil: Number(year)
-  })
-  if (error) throw error
-  return data
+  const yil = Number(year)
+  const payload = { p_client_id: clientId, p_yil: yil }
+  const { data, error } = await supabase.rpc('onceki_yil_borcu_sil', payload)
+  if (!error) return data
+
+  const mesaj = String(error?.message || '')
+  const fallbackGerekli = error?.code === 'PGRST202' || error?.code === '42501' || /yetkisi yok|function .* does not exist/i.test(mesaj)
+  if (!fallbackGerekli) throw error
+
+  const donem = `Onceki Donem ${yil}`
+  const { data: odemeler, error: odemeErr } = await supabase
+    .from('payments')
+    .select('id, donem, odeme_tarihi, durum')
+    .eq('client_id', clientId)
+  if (odemeErr) throw odemeErr
+  const odemeVar = (odemeler || []).some(p => p?.durum !== 'reddedildi' && String(p?.donem || '') === donem)
+  if (odemeVar) throw new Error('Bu yıla ait önceki dönem ödemesi bulunduğu için borç silinemez.')
+
+  const { data: fee, error: feeErr } = await supabase
+    .from('accounting_fees')
+    .select('id, client_id, onceki_borc_yillari, onceki_donem_borc, baslangic_yil')
+    .eq('client_id', clientId)
+    .maybeSingle()
+  if (feeErr) throw feeErr
+  if (!fee) throw new Error('Önceki dönem borcu kaydı bulunamadı.')
+
+  const oncekiBorcYillari = { ...(fee.onceki_borc_yillari || {}) }
+  delete oncekiBorcYillari[String(yil)]
+  delete oncekiBorcYillari[yil]
+  const patch = { onceki_borc_yillari: oncekiBorcYillari, updated_at: new Date().toISOString() }
+  // Eski model uyumu: tek alanı yalnız bu yıl/tek-alan modeli temsil ediyorsa sıfırla.
+  if (!fee.onceki_borc_yillari || Object.keys(oncekiBorcYillari).length === 0) {
+    patch.onceki_donem_borc = 0
+  }
+
+  const { data: updated, error: upErr } = await supabase
+    .from('accounting_fees')
+    .update(patch)
+    .eq('client_id', clientId)
+    .select('*')
+    .single()
+  if (upErr) throw upErr
+  return updated
 }
 
 export async function deleteDefterTasdikFee(clientId, year) {
-  const { data, error } = await supabase.rpc('defter_tasdik_ucreti_sil', {
-    p_client_id: clientId,
-    p_yil: Number(year)
+  const yil = Number(year)
+  const payload = { p_client_id: clientId, p_yil: yil }
+  const { data, error } = await supabase.rpc('defter_tasdik_ucreti_sil', payload)
+  if (!error) return data
+
+  // RPC yoksa / yetki kontrolu super_admin'i disarida birakiyorsa guvenli istemci fallback'i.
+  const mesaj = String(error?.message || '')
+  const fallbackGerekli = error?.code === 'PGRST202' || error?.code === '42501' || /yetkisi yok|function .* does not exist/i.test(mesaj)
+  if (!fallbackGerekli) throw error
+
+  const donem = `Defter Tasdik ${yil}`
+  const { data: odemeler, error: odemeErr } = await supabase
+    .from('payments')
+    .select('id, donem, odeme_tarihi, durum')
+    .eq('client_id', clientId)
+  if (odemeErr) throw odemeErr
+  const odemeVar = (odemeler || []).some(p => {
+    if (p?.durum === 'reddedildi') return false
+    const d = String(p?.donem || '')
+    if (d === donem) return true
+    if (d === 'Defter Tasdik') {
+      const odemeYil = String(p?.odeme_tarihi || '').match(/^([1-9]\d{3})-/)?.[1]
+      return Number(odemeYil) === yil
+    }
+    return false
   })
-  if (error) throw error
-  return data
+  if (odemeVar) throw new Error('Bu yıla ait defter tasdik ödemesi bulunduğu için ücret silinemez.')
+
+  const { data: fee, error: feeErr } = await supabase
+    .from('accounting_fees')
+    .select('id, client_id, defter_tasdik_ucreti, tasdik_tarifeleri, baslangic_yil')
+    .eq('client_id', clientId)
+    .maybeSingle()
+  if (feeErr) throw feeErr
+  if (!fee) throw new Error('Defter tasdik ücreti kaydı bulunamadı.')
+
+  const tasdikTarifeleri = { ...(fee.tasdik_tarifeleri || {}) }
+  delete tasdikTarifeleri[String(yil)]
+  delete tasdikTarifeleri[yil]
+  const patch = { tasdik_tarifeleri: tasdikTarifeleri, updated_at: new Date().toISOString() }
+  // Eski model: tek alan baslangic_yil yilina aittir.
+  if (Number(fee.baslangic_yil) === yil) {
+    patch.defter_tasdik_ucreti = 0
+  }
+
+  const { data: updated, error: upErr } = await supabase
+    .from('accounting_fees')
+    .update(patch)
+    .eq('client_id', clientId)
+    .select('*')
+    .single()
+  if (upErr) throw upErr
+  return updated
 }
 
 export async function deleteAylikUcretTarifesi(clientId, donem) {
@@ -245,11 +329,13 @@ export async function deletePayment(id) {
   if (!data || !data.length) throw new Error('Ödeme kaydı silinemedi (yetki veya kayıt bulunamadı).')
 }
 
-// Odemenin borc kalemini (donem) satirdan duzelt — yanlis kayitlar icin
+// Odemenin borc kalemini (donem) veya tutar/tarih/aciklama alanlarini duzelt.
 export async function updatePayment(id, updates = {}) {
   const { data, error } = await supabase.from('payments').update(updates).eq('id', id).select()
   if (error) throw error
-  return data && data[0]
+  // RLS guncellemeyi sessizce engellerse hata donmez; sahte basari gostermemek icin kontrol et.
+  if (!data || !data.length) throw new Error('Ödeme kaydı güncellenemedi (yetki veya kayıt bulunamadı).')
+  return data[0]
 }
 
 // ============ BORC BILDIRIM MESAJI ============

@@ -1,0 +1,25 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+
+const source = fs.readFileSync('src/components/EHacizKarti.jsx', 'utf8').replace(/\r\n/g, '\n')
+const start = source.indexOf('const SONUC_GECERLILIK_MS')
+const end = source.indexOf('\nfunction Ayrinti(', start)
+assert.ok(start >= 0 && end > start)
+const now = Date.parse('2026-12-07T10:00:00.000Z')
+class FixedDate extends Date { static now() { return now } }
+const context = vm.createContext({ Date: FixedDate, Number, Array })
+vm.runInContext(source.slice(start, end), context)
+const status = context.durumBelirle
+const recent = { son_basarili_sorgu: '2026-12-07T09:00:00.000Z', kayitlar: [] }
+assert.equal(status(null), 'bilinmiyor')
+assert.equal(status(recent), 'yok')
+assert.equal(status({ ...recent, son_basarili_sorgu: '2026-12-05T09:00:00.000Z' }), 'bilinmiyor')
+assert.equal(status({ ...recent, son_basarili_sorgu: 'invalid' }), 'bilinmiyor')
+assert.equal(status({ ...recent, son_basarili_sorgu: '2026-12-08T09:00:00.000Z' }), 'bilinmiyor')
+assert.equal(status({ ...recent, son_hata: 'hata' }), 'bilinmiyor')
+assert.equal(status({ ...recent, kayitlar: [null] }), 'bilinmiyor')
+assert.equal(status({ ...recent, kayitlar: [{ detaylar: [null] }] }), 'bilinmiyor')
+assert.equal(status({ ...recent, kayitlar: [{ detaylar: [{ durumSinifi: 'kaldirildi' }] }] }), 'yok')
+assert.equal(status({ ...recent, son_hata: 'hata', son_basarili_sorgu: '2026-12-05T09:00:00.000Z', kayitlar: [{ detaylar: [{ durumSinifi: 'aktif' }] }] }), 'aktif')
+console.log('e-Haciz kartı güncellik ve güvenli durum testleri geçti')

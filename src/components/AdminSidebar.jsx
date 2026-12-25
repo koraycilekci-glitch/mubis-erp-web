@@ -8,7 +8,7 @@ import {
   UserCheck, BarChart3, CalendarDays, Megaphone, MessageSquareText,
   Send, Calculator, Settings, Landmark, FolderOpen, Brain, FileArchive,
   FileCheck, ChevronDown, ChevronRight, Menu as MenuIcon, X, Building2,
-  KeyRound, Download, Inbox, Camera, LogOut, ClipboardCheck, TableProperties, ScanLine, FileSpreadsheet, CreditCard
+  KeyRound, Download, Inbox, Camera, LogOut, ClipboardCheck, TableProperties, ScanLine, FileSpreadsheet, CreditCard, ShieldCheck, Search
 } from 'lucide-react'
 import { kiraArtisBildirimleriniOlustur } from '../services/kiraService'
 import { YARDIMCI_EXE_URL } from '../config/indirmeLinkleri'
@@ -40,6 +40,7 @@ export const MENU = [
     id: 'fatura-islemleri', icon: Receipt, label: 'Fatura İşlemleri',
     children: [
       { to: '/admin/fatura-sorgulama', icon: Receipt, label: 'Fatura Sorgulama' },
+      { to: '/admin/cari-bilgi-sorgulama', icon: Search, label: 'Cari Bilgi Sorgulama' },
 { to: '/admin/tevkifatli-faturalar', icon: Receipt, label: 'Tevkifatlı Faturalar' },
       { to: '/admin/fisler', icon: Receipt, label: 'Fişler' },
       { to: '/admin/taramalar', icon: ScanLine, label: 'Taramalar' },
@@ -51,6 +52,17 @@ export const MENU = [
   { to: '/admin/kdv-dokumleri', icon: BarChart3, label: 'KDV Dökümleri' },
   { to: '/admin/kredi-karti-hasilat', icon: CreditCard, label: 'Kredi Kartı Hasılatı (POS)' },
   { to: '/admin/musteri-borc-dokumu', icon: Landmark, label: 'Müşteri Borç Dökümü' },
+  {
+    id: 'sgk-vergi-sorgulamalar', icon: ShieldCheck, label: 'SGK / Vergi Sorgulamalar',
+    children: [
+      { to: '/admin/sgk-vergi-sorgulamalar/ehaciz', icon: Landmark, label: 'e-Haciz (Araç/Banka)' },
+      { to: '/admin/sgk-vergi-sorgulamalar/borcu-yok', icon: ShieldCheck, label: 'Borcu Yok (SGK/Vergi)' },
+      { to: '/admin/sgk-vergi-sorgulamalar/mukellefiyet', icon: FileCheck, label: 'Mükellefiyet (Vergi)' },
+      { to: '/admin/sgk-vergi-sorgulamalar/tecil', icon: FileCheck, label: 'Taksitlendirme / Tecil' },
+      { to: '/admin/sgk-vergi-sorgulamalar/eyoklama', icon: FileCheck, label: 'e-Yoklama (Tutanak/Denetim)' },
+      { to: '/admin/sgk-vergi-sorgulamalar/ito', icon: Building2, label: 'İTO İşlemleri' }
+    ]
+  },
   { to: '/admin/efatura-islemleri', icon: FileText, label: 'E-Fatura İşlemleri' },
   { to: '/admin/etebligatlar', icon: Inbox, label: 'e-Tebligat' },
   {
@@ -112,7 +124,7 @@ export const MENU = [
       { to: '/admin/giris-takip', icon: UserCheck, label: 'Giriş Takibi' }
     ]
   },
-  { href: YARDIMCI_EXE_URL, download: true, icon: Download, label: 'Yardımcı Programı İndir' }
+  { id: 'yardimci-indir', href: YARDIMCI_EXE_URL, download: true, icon: Download, label: 'Yardımcı Programı İndir' }
 ]
 
 // Personel acikken (yetki kaydi yokken) gorunen varsayilan anahtarlar:
@@ -126,6 +138,8 @@ export const PERSONEL_VARSAYILAN = [
   'beyanname-gonderim', ...(MENU.find(m => m.id === 'beyanname-gonderim')?.children || []).map(c => c.to),
   'fatura-islemleri', ...(MENU.find(m => m.id === 'fatura-islemleri')?.children || []).map(c => c.to),
   'gonderim', '/admin/mesaj-merkezi',
+  // SGK / Vergi Sorgulamalar (e-Haciz, borcu yok, mükellefiyet) personelde de açık
+  'sgk-vergi-sorgulamalar', ...(MENU.find(m => m.id === 'sgk-vergi-sorgulamalar')?.children || []).map(c => c.to),
   // KDV dökümleri + Kredi Kartı Hasılatı (POS) personelde de aktif
   '/admin/kdv-dokumleri', '/admin/kredi-karti-hasilat', '/admin/musteri-borc-dokumu'
 ]
@@ -231,11 +245,21 @@ export default function AdminSidebar() {
   const izinVar = (anahtar) => {
     if (!personel) return true
     if (anahtar === '/admin') return true
+    // Yardımcı program indirme bağlantısı personelde de her zaman görünür.
+    if (anahtar === 'yardimci-indir') return true
+    // 2.8.433: Yetki haritası HENÜZ YÜKLENMEMİŞ olabilir (office null) veya
+    // ofiste kayıt hiç olmayabilir. Bu durumda harita boş kabul edilir ve
+    // varsayılanlar geçerli olur. (Önceki sürümde doğrudan yetkiler[...]
+    // okunduğu için personel girişinde "Cannot read properties of null"
+    // hatası alınıyordu.)
+    const harita = yetkiler || {}
     if (anahtar === '/admin/edefter-gonderim-listesi') {
-      return !yetkiKayitli || !!(yetkiler[anahtar] || yetkiler['beyan-takip'])
+      return !yetkiKayitli || !!(harita[anahtar] || harita['beyan-takip'])
     }
     // 2.7.575: Gönderim grubu personelde her zaman açık — Mesaj Merkezi
     // (müşteri fatura güncelleme talepleri) + Gönderim ve Duyuru Merkezi.
+    // 2.8.14: SGK / Vergi Sorgulamalar grubu personelde her zaman açık
+    if (anahtar === 'sgk-vergi-sorgulamalar' || String(anahtar).startsWith('/admin/sgk-vergi-sorgulamalar')) return true
     if (anahtar === 'gonderim' || anahtar === '/admin/mesaj-merkezi' || anahtar === '/admin/gonderim-merkezi' || anahtar === '/admin/duyuru-merkezi') return true
     // 2.8.10: Ayarlar + Kurum Şifreleri personelde her zaman açık —
     // yetki haritasına takılmaz (Ayarlar sayfası personeli zaten kapsıyor).
@@ -246,8 +270,16 @@ export default function AdminSidebar() {
     // 2.7.622: mükellef klasörü ve alt sayfaları yetki haritasina takilmaz
     if (anahtar === 'beyannamelerim') return true
     if (mukellefGorunur && String(anahtar).startsWith('/admin/beyannamelerim')) return true
-    if (!yetkiKayitli) return PERSONEL_VARSAYILAN.includes(anahtar)
-    return !!yetkiler[anahtar]
+    // 2.8.432: Tevkifatlı Faturalar personelde de açık. Bu sayfa menüye sonradan
+    // eklendiği için kayıtlı yetki haritalarında anahtarı YOK; "yok = kapalı"
+    // yorumu yüzünden personelde görünmüyordu.
+    if (anahtar === '/admin/tevkifatli-faturalar') return harita[anahtar] !== false
+    // 2.8.432: Kayıtlı harita eskimiş olabilir (menüye sonradan eklenen sayfalar
+    // haritada bulunmaz). Artık "anahtar yok" = PERSONEL_VARSAYILAN varsayılanı;
+    // yalnızca AÇIKÇA false yazılan sayfalar kapalı sayılır.
+    if (harita[anahtar] === false) return false
+    if (harita[anahtar] === true) return true
+    return PERSONEL_VARSAYILAN.includes(anahtar)
   }
 
   // Rol + yetki filtresi uygulanmis menu; admin icin mali musavir bolumu
@@ -273,27 +305,37 @@ export default function AdminSidebar() {
           to: d.clientId ? c.to.replace('/admin/beyannamelerim/', `/admin/beyannamelerim/o/${d.clientId}/`) : c.to
         }))
     })) : []
-  const menu = MENU
-    .filter(m => !m.superAdminOnly || superAdmin)
-    .filter(m => izinVar(m.id || m.to))
-    .flatMap(m => {
-      if (m.id === 'beyannamelerim') {
-        const kendi = { ...m, label: (personel ? (user?.name || office?.name) : (office?.name || user?.officeName || user?.name)) || 'Beyannamelerim' }
-        return [...(mukellefGorunur ? [kendi] : []), ...digerKlasorler]
-      }
-      if (m.children) {
-        // superAdminOnly alt ogeler superAdmin degilse gizlenir (Yönetim grubu vb.);
-        // 2.8.13: Kurum Şifreleri istisnasi tum rollere acildi — personel VE
-        // admin (super_admin olmayan) hesaplar da gorsun; Ofis Yönetimi
-        // yalnizca super_admin'de kalir.
-        const cocuklar = m.children.filter(c => !c.superAdminOnly || c.to === '/admin/kurum-sifreleri' || superAdmin)
-        if (personel) return [{ ...m, children: cocuklar.filter(c => izinVar(c.to)) }]
-        return [{ ...m, children: cocuklar }]
-      }
-      return [m]
-    })
-    // Personelde tüm alt ogeleri kapali kalan gruplari gizle
-    .filter(m => !(personel && m.children && !m.children.length))
+  // 2.8.433: Menü üretimi tek bir hatalı yetki kaydı yüzünden tüm paneli
+  // kilitlemesin. Bir istisna olursa yetki filtresi atlanır (asgari menü),
+  // hata konsola yazılır; kullanıcı yine çalışabilir.
+  const menu = (() => {
+    try {
+      return MENU
+        .filter(m => !m.superAdminOnly || superAdmin)
+        .filter(m => izinVar(m.id || m.to))
+        .flatMap(m => {
+          if (m.id === 'beyannamelerim') {
+            const kendi = { ...m, label: (personel ? (user?.name || office?.name) : (office?.name || user?.officeName || user?.name)) || 'Beyannamelerim' }
+            return [...(mukellefGorunur ? [kendi] : []), ...digerKlasorler]
+          }
+          if (m.children) {
+            // superAdminOnly alt ogeler superAdmin degilse gizlenir (Yönetim grubu vb.);
+            // 2.8.13: Kurum Şifreleri istisnasi tum rollere acildi — personel VE
+            // admin (super_admin olmayan) hesaplar da gorsun; Ofis Yönetimi
+            // yalnizca super_admin'de kalir.
+            const cocuklar = m.children.filter(c => !c.superAdminOnly || c.to === '/admin/kurum-sifreleri' || superAdmin)
+            if (personel) return [{ ...m, children: cocuklar.filter(c => izinVar(c.to)) }]
+            return [{ ...m, children: cocuklar }]
+          }
+          return [m]
+        })
+        // Personelde tüm alt ogeleri kapali kalan gruplari gizle
+        .filter(m => !(personel && m.children && !m.children.length))
+    } catch (e) {
+      console.error('Sol menu olusturulamadi, varsayilan menu kullaniliyor:', e)
+      return MENU.filter(m => !m.superAdminOnly || superAdmin)
+    }
+  })()
 
   // Aktif rota hangi gruptaysa o grubu otomatik ac
   useEffect(() => {

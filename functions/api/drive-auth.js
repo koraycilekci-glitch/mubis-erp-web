@@ -11,9 +11,9 @@ import { CORS, json, supabaseAdmin, dogrulaKullanici, accessTokenAl } from './_d
 
 const DRIVE_STATE_SETTING = 'google_drive_oauth_state'
 const DRIVE_REFRESH_SETTING = 'google_drive_refresh_token'
-const GA4_REFRESH_SETTING = GA4_REFRESH_SETTING
-const GA4_PROPERTY_SETTING = GA4_PROPERTY_SETTING
-const GA4_NAME_SETTING = GA4_NAME_SETTING
+const GA4_REFRESH_SETTING = 'ga4_refresh_token'
+const GA4_PROPERTY_SETTING = 'ga4_property_id'
+const GA4_NAME_SETTING = 'ga4_property_name'
 const SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive'
 
 // app_settings yardimcilari (GA4 anahtarlari)
@@ -61,7 +61,7 @@ export async function onRequestGet({ request, env }) {
       return json({
         ok: true,
         bagli: !!kadro.ok,
-        kaynak: env?.GOOGLE_REFRESH_TOKEN ? 'env' : (data?.value ? 'app_settings' : 'yok'),
+        kaynak: data?.value ? 'app_settings' : (env?.GOOGLE_REFRESH_TOKEN ? 'env' : 'yok'),
         hata: kadro.ok ? '' : kadro.hata,
       })
     }
@@ -338,7 +338,14 @@ export async function onRequestPost({ request, env }) {
     if (body?.action !== 'disconnect') {
       return json({ ok: false, error: "action 'disconnect' bekleniyor" }, 400)
     }
-    if (env.GOOGLE_REFRESH_TOKEN) return json({ ok: false, error: 'Baglanti ortam ayariyla yonetiliyor; sistem yoneticisi ortamdaki Drive yetkisini kaldirmali' }, 409)
+    // Panelden kurulan baglanti app_settings'te tutulur ve ortam degiskeninden
+    // onceliklidir; bu yuzden DB'de kayit varsa kaldirilabilir. Yalnizca
+    // ortam degiskeniyle yonetilen baglanti buradan kaldirilamaz.
+    const { data: mevcutAyar } = await admin.from('app_settings')
+      .select('key').eq('office_id', 1).eq('key', DRIVE_REFRESH_SETTING).maybeSingle()
+    if (!mevcutAyar && env.GOOGLE_REFRESH_TOKEN) {
+      return json({ ok: false, error: 'Baglanti ortam ayariyla yonetiliyor; sistem yoneticisi ortamdaki Drive yetkisini kaldirmali' }, 409)
+    }
     const removed = await admin.from('app_settings').delete().eq('office_id', 1).eq('key', DRIVE_REFRESH_SETTING)
     if (removed.error) return json({ ok: false, error: 'Drive baglantisi kaldirilamadi' }, 503)
     return json({ ok: true, mesaj: 'Google Drive baglantisi kaldirildi.' })

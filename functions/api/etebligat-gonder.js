@@ -12,9 +12,6 @@
 //          yardimci programa dondurulur (yerel_whatsapp).
 //   4) gonderim zaman damgalarini satira yazar.
 //
-// Guvenlik: cron PATCH ucu gibi anahtarsizdir; ancak yalnizca AKTIF bir
-// otomatik sorgu plani bulunan client_id kabul edilir ve govde gercek bir
-// PDF olmak zorundadir.
 import { CORS, json } from './_lib.js'
 
 const SB_URL = 'https://gxuqrxmpgoeyykoolmwv.supabase.co'
@@ -71,6 +68,7 @@ export async function onRequestOptions() {
 }
 
 export async function onRequestPost({ request, env }) {
+  if (!env?.MUBIS_SUNUCU_ANAHTARI || request.headers.get('x-mubis-key') !== env.MUBIS_SUNUCU_ANAHTARI) return json({ error: 'yetkisiz' }, 401, { 'Cache-Control': 'no-store' })
   const SvcH = svcHeaders(env)
   if (!SvcH) return json({ error: 'SUPABASE_SERVICE_ROLE_KEY tanimli degil' }, 500)
 
@@ -285,6 +283,7 @@ export async function onRequestPost({ request, env }) {
 
 // Yardimci program yerel WhatsApp gorevini tamamladiginda zaman damgasini yazar
 export async function onRequestPatch({ request, env }) {
+  if (!env?.MUBIS_SUNUCU_ANAHTARI || request.headers.get('x-mubis-key') !== env.MUBIS_SUNUCU_ANAHTARI) return json({ error: 'yetkisiz' }, 401, { 'Cache-Control': 'no-store' })
   const SvcH = svcHeaders(env)
   if (!SvcH) return json({ error: 'SUPABASE_SERVICE_ROLE_KEY tanimli degil' }, 500)
   try {

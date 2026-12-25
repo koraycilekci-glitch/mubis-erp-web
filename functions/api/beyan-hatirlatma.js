@@ -13,7 +13,7 @@
 // Son gun hesaplamasi src/utils/dateUtils.js + AylikBeyanTakip
 // generateMonthlyBeyanlar ile birebir uyumlu (tatil/hafta sonu erteleme dahil).
 import nodemailer from 'nodemailer'
-import { json, supabaseAdmin, normalizePhone } from './_lib.js'
+import { json, supabaseAdmin, normalizePhone, whatsappNumaralari, epostaAdresleri } from './_lib.js'
 
 const BEYAN_ETIKETLERI = {
   kdv: 'KDV Beyannamesi', kdv2: 'KDV-2 Beyannamesi', muhtasar: 'Muhtasar Beyannamesi',
@@ -65,6 +65,15 @@ function profilAcik(profile, tur, belongM) {
 
 const TAMAMLANMIS = ['yapildi', 'onaylandi', 'gonderildi', 'tahakkuk_gonderildi']
 
+// AylikBeyanTakip'teki edefterDurumu ile birebir: bos -> belirlenmedi,
+// eski 'yapilamadi' yazimi -> 'yapilmadi'. Durum etiketleri uyari mesajinda.
+const edefterDurumuBul = d => (!d ? 'belirlenmedi' : d === 'yapilamadi' ? 'yapilmadi' : d)
+const EDEFTER_DURUM_ETIKET = {
+  belirlenmedi: 'Belirlenmedi', yapilmadi: 'Yapılmadı', eksik: 'Eksik',
+  hazir: 'Hazır', yuklendi: 'Yüklendi'
+}
+const kalanMetni = k => (k === 0 ? 'BUGÜN' : k > 0 ? `${k} gün kaldı` : `${-k} gün GECİKTİ`)
+
 // Filing (verilme) ayina gore bu ayin beyanlarini uretir.
 // AylikBeyanTakip generateMonthlyBeyanlar ile ayni kurallar:
 // F = bu ay (verilme ayi), ait ay = F-1.
@@ -85,7 +94,9 @@ function buAyinBeyanlari(client, Y, F) {
   const push = (tur, label, belongM, belongY, deadline, ekstra = {}) => {
     const key = `${belongY}_${belongM}_${tur}`
     if (TAMAMLANMIS.includes(dm[key])) return
-    if (dm[`${key}_beyan_hatirlatma_gonderildi`] === true) return
+    // e-Defter'de "gonderildi" bayragi kullanilmaz: uyari, berat durumu
+    // 'yuklendi' olana kadar her calismada yapilmayanlari gosterir.
+    if (tur !== 'edefter' && dm[`${key}_beyan_hatirlatma_gonderildi`] === true) return
     items.push({ tur, label, key, deadline, ...ekstra })
   }
 
@@ -194,13 +205,14 @@ async function calistir(env) {
 
     const { data: clients, error: cErr } = await supabase
       .from('clients')
-      .select('id, name, email, phone, type, edefter, edefter_period, beyan_profile, beyan_durumlari, whatsapp_opt_out')
+      .select('id, name, email, emails, phone, phonenumbers, type, office_id, edefter, edefter_period, beyan_profile, beyan_durumlari, whatsapp_opt_out, email_opt_out')
     if (cErr) throw cErr
 
     const bugun = new Date(); bugun.setHours(0, 0, 0, 0)
     const Y = bugun.getFullYear(), F = bugun.getMonth()
     const gonderimler = []
     const hatalar = []
+    const edefterBekleyenler = []   // yapilmayan e-Defter musterileri (uyari mesaji)
 
     let transporter = null
     const smtpHazir = settings.smtp_host && settings.smtp_user && settings.smtp_pass
@@ -221,7 +233,30 @@ async function calistir(env) {
 
       for (const b of beyanlar) {
         const kalanGun = Math.round((b.deadline - bugun) / 86400000)
-        if (kalanGun < 0 || kalanGun > hatirlatmaGun) continue
+        // e-Defter uyarisi gecikmis beratlari da gosterir (mali musavirin
+        // yapilacaklar listesi); cok eski kayitlar 60 gunden sonra dusar.
+        if (b.tur === 'edefter') {
+          if (kalanGun > hatirlatmaGun || kalanGun < -60) continue
+        } else if (kalanGun < 0 || kalanGun > hatirlatmaGun) {
+          continue
+        }
+
+        // e-Defter hatirlatmasi MUSTERIYE GONDERILMEZ — mali musavir (ofis)
+        // admin panelinden gorur. Yapilmayan musteriler dongu sonunda tek bir
+        // uyari mesajinda (son tarihe gore sirali) admin bildirimi olur.
+        const edefterMusavire = b.tur === 'edefter'
+        if (edefterMusavire) {
+          const edDurum = edefterDurumuBul(c.beyan_durumlari?.[b.key])
+          if (edDurum !== 'yuklendi') {
+            const [kYil, kAy] = String(b.key).split('_')
+            edefterBekleyenler.push({
+              musteri: c.name || '', sonGun: b.deadline, kalanGun,
+              donemAy: `${AY_ADLARI[Number(kAy)] || ''} ${kYil || ''}`.trim(),
+              durum: edDurum, officeId: c.office_id ?? null
+            })
+          }
+          continue // WhatsApp / e-posta / musteri bildirimi / bayrak yok
+        }
 
         const aitAy = `${AY_ADLARI[(b.key.split('_')[1] * 1)]} ${b.key.split('_')[0]}`
         const mesaj = [
@@ -232,11 +267,13 @@ async function calistir(env) {
           `Saygılarımızla, MUBiS ERP`
         ].filter(Boolean).join('\n')
 
-        // 1) WhatsApp (yalniz API kanalinda + opt-out degilse)
+        // 1) WhatsApp (yalniz API kanalinda + opt-out degilse). 2.8.434:
+        // Ana numara + iletisim kartindaki TUM WhatsApp numaralari.
         let waSonuc = 'atlandi'
         if (waChannel === 'api' && settings.whatsapp_phone_number_id && settings.whatsapp_access_token && !c.whatsapp_opt_out) {
-          const to = normalizePhone(c.phone)
-          if (to.length >= 12) {
+          const numaralar = whatsappNumaralari(c)
+          let basariliWa = 0
+          for (const to of numaralar) {
             try {
               const body = { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { body: mesaj } }
               const r = await fetch(`https://graph.facebook.com/v18.0/${settings.whatsapp_phone_number_id}/messages`, {
@@ -244,43 +281,50 @@ async function calistir(env) {
                 headers: { Authorization: `Bearer ${settings.whatsapp_access_token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
               })
-              waSonuc = r.ok ? 'gonderildi' : 'hata'
+              if (r.ok) basariliWa++
               await supabase.from('whatsapp_logs').insert({
                 client_id: c.id, beyan_type: b.tur, year: Y, month: F + 1,
                 document_type: 'beyan_hatirlatma', phone: to, email: '', channel: 'whatsapp',
                 message_id: '', status: r.ok ? 'sent' : 'failed', sent_at: new Date().toISOString()
               })
             } catch (e) {
-              waSonuc = 'hata'
-              hatalar.push(`${c.name}/wa: ${e.message}`)
+              hatalar.push(`${c.name}/wa(${to}): ${e.message}`)
             }
           }
+          if (numaralar.length) waSonuc = basariliWa ? 'gonderildi' : 'hata'
         }
 
-        // 2) E-posta
+        // 2) E-posta (email_opt_out ise otomatik mail atlanir). 2.8.434:
+        // Ana adres + karttaki TUM e-posta adresleri.
         let mailSonuc = 'atlandi'
-        if (transporter && c.email) {
-          try {
-            await transporter.sendMail({
-              from: settings.smtp_from || settings.smtp_user,
-              to: c.email,
-              subject: `Beyan Hatırlatması - ${b.label} (son gün ${trTarih(b.deadline)})`,
-              text: mesaj,
-              html: `<p>${mesaj.replace(/\n/g, '<br/>')}</p>`
-            })
-            mailSonuc = 'gonderildi'
-            await supabase.from('whatsapp_logs').insert({
-              client_id: c.id, beyan_type: b.tur, year: Y, month: F + 1,
-              document_type: 'beyan_hatirlatma', phone: '', email: c.email, channel: 'email',
-              message_id: '', status: 'sent', sent_at: new Date().toISOString()
-            })
-          } catch (e) {
-            mailSonuc = 'hata'
-            hatalar.push(`${c.name}/mail: ${e.message}`)
+        const adresler = epostaAdresleri(c)
+        if (c.email_opt_out) {
+          mailSonuc = 'opt-out'
+        } else if (transporter && adresler.length) {
+          let basariliMail = 0
+          for (const adres of adresler) {
+            try {
+              await transporter.sendMail({
+                from: settings.smtp_from || settings.smtp_user,
+                to: adres,
+                subject: `Beyan Hatırlatması - ${b.label} (son gün ${trTarih(b.deadline)})`,
+                text: mesaj,
+                html: `<p>${mesaj.replace(/\n/g, '<br/>')}</p>`
+              })
+              basariliMail++
+              await supabase.from('whatsapp_logs').insert({
+                client_id: c.id, beyan_type: b.tur, year: Y, month: F + 1,
+                document_type: 'beyan_hatirlatma', phone: '', email: adres, channel: 'email',
+                message_id: '', status: 'sent', sent_at: new Date().toISOString()
+              })
+            } catch (e) {
+              hatalar.push(`${c.name}/mail(${adres}): ${e.message}`)
+            }
           }
+          mailSonuc = basariliMail ? 'gonderildi' : 'hata'
         }
 
-        // 3) Portal bildirimi
+        // 3) Portal bildirimi (e-Defter buraya kadar zaten devam etmez)
         await supabase.from('notifications').insert({
           client_id: c.id,
           audience: 'client',
@@ -300,7 +344,57 @@ async function calistir(env) {
       }
     }
 
-    return json({ success: true, gonderimSayisi: gonderimler.length, gonderimler, hatalar })
+    // ---- e-Defter UYARISI (mali musavir icin) ------------------------------
+    // Musteriye tek tek mesaj gonderilmez; yapilmayan musteriler son tarihe gore
+    // siralanir ve her OFIS icin gunde en fazla bir kez tek bir uyari olusur.
+    // Berat 'yuklendi' isaretlenince listeden cikar; bayrak yazilmadigi icin
+    // durum degisene kadar uyari gunluk olarak tazelenir.
+    let edefterUyariSayisi = 0
+    if (edefterBekleyenler.length) {
+      const ofisGruplari = new Map()
+      for (const e of edefterBekleyenler) {
+        const ofisKey = e.officeId == null ? 'yok' : String(e.officeId)
+        if (!ofisGruplari.has(ofisKey)) ofisGruplari.set(ofisKey, [])
+        ofisGruplari.get(ofisKey).push(e)
+      }
+      const enCok = 50
+      for (const [ofisKey, grup] of ofisGruplari) {
+        grup.sort((a, b) => (a.sonGun - b.sonGun) || String(a.musteri).localeCompare(String(b.musteri), 'tr'))
+        let sonUyariQ = supabase.from('notifications').select('id')
+          .eq('audience', 'admin').eq('type', 'edefter_hatirlatma')
+          .gte('created_at', new Date(Date.now() - 20 * 3600 * 1000).toISOString())
+        sonUyariQ = ofisKey === 'yok'
+          ? sonUyariQ.is('metadata->>office_id', null)
+          : sonUyariQ.eq('metadata->>office_id', ofisKey)
+        const { data: sonUyari } = await sonUyariQ.limit(1)
+        if (sonUyari && sonUyari.length) continue
+
+        const satirlar = grup.slice(0, enCok).map((e, i) =>
+          `${i + 1}) ${trTarih(e.sonGun)} — ${e.musteri}${e.donemAy ? ` · ${e.donemAy}` : ''} · ${EDEFTER_DURUM_ETIKET[e.durum] || e.durum} · ${kalanMetni(e.kalanGun)}`)
+        if (grup.length > enCok) satirlar.push(`… ve ${grup.length - enCok} müşteri daha`)
+
+        const { error: uyariErr } = await supabase.from('notifications').insert({
+          audience: 'admin',
+          type: 'edefter_hatirlatma',
+          title: `e-Defter Uyarısı — ${grup.length} müşteri yapılmadı`,
+          message: `Son tarihe göre yapılmayan e-Defter beratları:\n${satirlar.join('\n')}`,
+          route: '/admin/aylik-beyan-takip?beyan=edefter',
+          metadata: {
+            office_id: grup[0].officeId ?? null,
+            sayi: grup.length,
+            musteriler: grup.slice(0, enCok).map(e =>
+              ({ musteri: e.musteri, son_gun: isoGun(e.sonGun), durum: e.durum }))
+          }
+        })
+        if (uyariErr) hatalar.push(`edefter-uyari: ${uyariErr.message}`)
+        else edefterUyariSayisi++
+      }
+    }
+
+    return json({
+      success: true, gonderimSayisi: gonderimler.length, gonderimler, hatalar,
+      edefterBekleyenSayisi: edefterBekleyenler.length, edefterUyariSayisi
+    })
   } catch (err) {
     return json({ success: false, error: err.message }, 500)
   }

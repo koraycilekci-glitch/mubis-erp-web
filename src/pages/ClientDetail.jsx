@@ -12,7 +12,7 @@ import {
   Briefcase, Tag, Upload, Search, Home, ExternalLink,
   Eye, EyeOff, Lock, Landmark, KeyRound, Receipt, Users, AlertTriangle, DollarSign,
   Send, MessageCircle, Download, Camera, CheckCircle, BookOpen,
-  FolderOpen, FileSearch, Inbox, MessageSquare, Smartphone, Copy
+  FolderOpen, FileSearch, Inbox, MessageSquare, Smartphone, Copy, Check
 } from 'lucide-react'
 import { getAccountPlans, saveAccountPlans, getEmployees, addEmployee, updateEmployee, deleteEmployee, saveEmployeesFromExcel, getPartners, addPartner, updatePartner, deletePartner, setEdevletAktifPartner, updateClient as updateClientDb, addClient, findClientByTcVkn } from '../services/clientService'
 import { getAccountingFee, saveAccountingFee, getPayments, addPayment, deletePayment, updatePayment, hesaplaBorcOzeti, openReceipt, applyPaymentToDebt, rejectPayment } from '../services/paymentService'
@@ -24,8 +24,13 @@ import { tecilliPlanPdfOku } from '../services/tecilliService'
 import { ASGARI_UCRET, nettenBrute } from '../data/defaults'
 import { formatTurkishInput, parseTurkishNumber, parseMoneyInput, formatMoney, hamTutarGirdisi } from '../utils/numberFormat'
 import { formatDateTR } from '../utils/dateUtils'
+import { devirGidenTarihi } from '../utils/beyanKapanis'
 import { normalizeClientDate, normalizeRentalDates } from '../utils/clientForm'
 import { aylikUcretGetir, defterTasdikUcretiGetir, odemeDonemi, tahsilEdildi, tasdikDonemi } from '../utils/muhasebeUcretleri'
+import { kapsananAylar, odemeBilgiMesaji } from '../utils/odemeBildirimMetni'
+import { odemeMesajiGonderWhatsApp } from '../services/odemeBildirimService'
+import { openWhatsAppWeb, musteriWhatsAppNumaralari, vpsWhatsAppSohbetleri } from '../services/whatsappService'
+import { getItoMukerrerNo, setItoMukerrerNo } from '../services/itoService'
 import {
   musteriSinifiYil, sinifYilHaritasi, sinifYiliniAyarla, edefterAktifYil, edefterPeriyotYil,
   edefterYiliniAyarla, yilSecenekleri, eimzaKullanimi, eimzaKullaniminiAyarla
@@ -81,6 +86,31 @@ function SinifYillariListesi({ musteri, duzenleniyor, onSil }) {
   )
 }
 
+// Musteri Devir Giden tarihi: kolon varsa oradan, yoksa beyan_durumlari
+// içindeki _devir_giden kaydından okunur.
+function devirGidenGoster(client) {
+  return devirGidenTarihi(client) || ''
+}
+
+// Oda / Dernek seçenekleri (müşteri kartı + hatırlatma)
+const ODA_SECENEKLERI = [
+  { id: 'ticaret_odasi', etiket: 'Ticaret Odası' },
+  { id: 'dernek', etiket: 'Dernek' },
+  { id: 'ismmmo', etiket: 'İSMMMO' },
+  { id: 'baro', etiket: 'Baro' },
+  { id: 'mimarlar_muhendisler_odasi', etiket: 'Mimarlar / Mühendisler Odası' },
+  { id: 'sanayi_odasi', etiket: 'Sanayi Odası' },
+  { id: 'esnaf_odasi', etiket: 'Esnaf / Sanatkarlar Odası' },
+  { id: 'yok', etiket: 'Yok' }
+]
+
+// Seçim yapılmamışsa müşteri türüne göre varsayılan
+function varsayilanOda(client) {
+  return ['company', 'adi_ortaklik'].includes(String(client?.type || ''))
+    ? 'ticaret_odasi'
+    : 'dernek'
+}
+
 export default function ClientDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -100,13 +130,64 @@ export default function ClientDetail() {
   // Tecilli Tahsilat odeme plani
   const [tecilliYukleniyor, setTecilliYukleniyor] = useState(false)
   const [tahakkukTercihKaydediyor, setTahakkukTercihKaydediyor] = useState(false)
+  const [waGrupListesi, setWaGrupListesi] = useState([])
+  const [waGrupKaydediyor, setWaGrupKaydediyor] = useState(false)
+  const [waGrupDurum, setWaGrupDurum] = useState('')
   const [waOptOutKaydediyor, setWaOptOutKaydediyor] = useState(false)
+  const [mailOptOutKaydediyor, setMailOptOutKaydediyor] = useState(false)
+  // Oda/Dernek aidat hatırlatma deneme mesajı durumu
+  const [odaDenemeDurum, setOdaDenemeDurum] = useState({ gonderiliyor: false, mesaj: '', hata: false })
   const [eimzaKullanimiKaydediyor, setEimzaKullanimiKaydediyor] = useState(false)
   const [tecilliDurum, setTecilliDurum] = useState('')
   const tecilliFileRef = useRef(null)
+  // Tecilli ödeme planı otomatik hatırlatma (Ayarlar > Otomatik Sorgular > Hatırlatmalar planına göre)
+  const [tecilliHatirlatma, setTecilliHatirlatma] = useState(false)
+  const [tecilliHatirlatmaKaydediyor, setTecilliHatirlatmaKaydediyor] = useState(false)
+  const [tecilliHatirlatmaYuklendi, setTecilliHatirlatmaYuklendi] = useState(false)
+
+  useEffect(() => {
+    let iptal = false
+    const yukle = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession()
+        if (!session?.access_token) return
+        const r = await fetch('/api/hatirlatma-cron', { headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store' })
+        const j = await r.json().catch(() => ({}))
+        if (!iptal && j?.ok) {
+          setTecilliHatirlatma(j.musteriAyarlar?.[String(id)]?.tecilli === true)
+          setTecilliHatirlatmaYuklendi(true)
+        }
+      } catch { /* yoksay */ }
+    }
+    void yukle()
+    return () => { iptal = true }
+  }, [id])
+
+  const handleTecilliHatirlatmaDegistir = async (deger) => {
+    setTecilliHatirlatmaKaydediyor(true)
+    setTecilliDurum('')
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) throw new Error('Oturum doğrulanamadı')
+      const r = await fetch('/api/hatirlatma-cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ aksiyon: 'tecilli-ayar', clientId: parseInt(id), aktif: deger })
+      })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Kaydedilemedi')
+      setTecilliHatirlatma(deger)
+      setTecilliDurum(deger
+        ? 'Tecilli ödeme planı hatırlatması açıldı. Ayarlar > Otomatik Sorgular > Hatırlatmalar bölümündeki gün/saatlerde, bu aya ait taksitler mükellefin seçtiği kanaldan (WhatsApp/E-posta) hatırlatılır.'
+        : 'Tecilli ödeme planı hatırlatması kapatıldı.')
+    } catch (e) {
+      setTecilliDurum('Hata: ' + (e.message || 'Kaydedilemedi'))
+    } finally { setTecilliHatirlatmaKaydediyor(false) }
+  }
   const [hesapKodlari, setHesapKodlari] = useState([])
   const [hesapBasamak, setHesapBasamak] = useState('1')
   const [hesapSearch, setHesapSearch] = useState('')
+  const [hesapKopya, setHesapKopya] = useState('')
   const [naceResults, setNaceResults] = useState([])
   const [showNaceDropdown, setShowNaceDropdown] = useState(false)
   const hesapFileRef = useRef(null)
@@ -128,7 +209,7 @@ export default function ClientDetail() {
   const [feeForm, setFeeForm] = useState({ onceki_donem_borc: '', defter_tasdik_ucreti: '', aylik_ucret: '', baslangic_ay: '1', baslangic_yil: String(new Date().getFullYear()), tasdik_yili: String(new Date().getFullYear()), notlar: '', muhasebe_ucreti_var: true })
   const [clientPayments, setClientPayments] = useState([])
   const [showPaymentForm, setShowPaymentForm] = useState(false)
-  const [paymentForm, setPaymentForm] = useState({ tutar: '', odeme_tipi: 'eft', donem: '', aciklama: '', odeme_tarihi: new Date().toISOString().split('T')[0] })
+  const [paymentForm, setPaymentForm] = useState({ tutar: '', odeme_tipi: 'eft', donem: '', aciklama: '', odeme_tarihi: new Date().toISOString().split('T')[0], mesajGonder: true })
   const [seciliBorcKalemler, setSeciliBorcKalemler] = useState([]) // coklu borc kalemi (tutar otomatik dagitilir)
   const [duzeltmeDuzenlenen, setDuzeltmeDuzenlenen] = useState(null) // { payment } — borc kalemi duzeltme
   const [duzeltmeSecim, setDuzeltmeSecim] = useState('')
@@ -347,7 +428,10 @@ export default function ClientDetail() {
       setClient(found)
       setClientDocuments(found.client_documents || {})
       // Duzenleme surerken formu sifirlama (yazilan sehir/sermaye kaybolmasin)
-      if (!isEditing) setEditData(found)
+      if (!isEditing) {
+        // Devir Giden: kolon yoksa beyan_durumlari içindeki kayıttan forma taşınır
+        setEditData({ ...found, transferOutDate: found.transferOutDate || devirGidenGoster(found) })
+      }
     }
     // Hesap kodlarini Supabase'den yukle
     loadHesapKodlari()
@@ -717,6 +801,48 @@ export default function ClientDetail() {
     }
   }
 
+  // 2.8.470: Müşteri bazlı WhatsApp grubu seçenekleri (VPS sohbet listesi)
+  useEffect(() => {
+    let iptal = false
+    vpsWhatsAppSohbetleri()
+      .then(liste => { if (!iptal) setWaGrupListesi(liste.map(s => s?.ad).filter(Boolean)) })
+      .catch(() => {})
+    return () => { iptal = true }
+  }, [])
+
+  const handleWhatsappGrupKaydet = async (deger) => {
+    if (!client) return
+    const grup = String(deger || '').replace(/\s+/g, ' ').trim()
+    const mevcut = String((client.beyanDurumlari || client.beyan_durumlari || {})._whatsapp_grup || '').trim()
+    if (grup === mevcut) return
+    setWaGrupKaydediyor(true)
+    setWaGrupDurum('')
+    try {
+      const yeniDurumlar = { ...(client.beyanDurumlari || client.beyan_durumlari || {}), _whatsapp_grup: grup }
+      await updateClientDb(client.id, { beyanDurumlari: yeniDurumlar })
+      setClient(prev => ({ ...prev, beyanDurumlari: yeniDurumlar, beyan_durumlari: yeniDurumlar }))
+      setWaGrupDurum(grup ? 'Grup kaydedildi' : 'Grup kaldırıldı')
+    } catch (e) {
+      setWaGrupDurum('Kaydedilemedi: ' + (e.message || 'bilinmeyen hata'))
+    } finally { setWaGrupKaydediyor(false) }
+  }
+
+  // 2.8.471: Grup gönderim şekli — "ek" (müşteri + grup) veya "sadece" (yalnız grup)
+  const handleWhatsappGrupModDegistir = async (deger) => {
+    if (!client) return
+    const mod = deger === 'sadece' ? 'sadece' : 'ek'
+    setWaGrupKaydediyor(true)
+    setWaGrupDurum('')
+    try {
+      const yeniDurumlar = { ...(client.beyanDurumlari || client.beyan_durumlari || {}), _whatsapp_grup_mod: mod }
+      await updateClientDb(client.id, { beyanDurumlari: yeniDurumlar })
+      setClient(prev => ({ ...prev, beyanDurumlari: yeniDurumlar, beyan_durumlari: yeniDurumlar }))
+      setWaGrupDurum(mod === 'sadece' ? 'Sadece gruba gönderilecek' : 'Müşteri + grup (ek olarak) kaydedildi')
+    } catch (e) {
+      setWaGrupDurum('Kaydedilemedi: ' + (e.message || 'bilinmeyen hata'))
+    } finally { setWaGrupKaydediyor(false) }
+  }
+
   // Tahakkuk gonderim tercihi (beyan_durumlari JSON'unda tasinir, aninda kaydedilir)
   const handleTahakkukGonderimDegistir = async (deger) => {
     if (!client) return
@@ -747,11 +873,70 @@ export default function ClientDetail() {
     }
   }
 
+  // E-posta otomatik bildirim opt-out: yalnızca OTOMATIK hatırlatma
+  // mailleri (beyan/ödeme/borç) bu musteriye gitmez; manuel gönderimler
+  // ayni whatsapp_opt_out kuralinda oldugu gibi etkilenmez.
+  const handleEmailOptOutDegistir = async (deger) => {
+    if (!client) return
+    setMailOptOutKaydediyor(true)
+    try {
+      await updateClientDb(client.id, { emailOptOut: deger })
+      setClient(prev => ({ ...prev, emailOptOut: deger }))
+    } catch (e) {
+      console.error('E-posta opt-out kaydedilemedi:', e)
+      alert('Tercih kaydedilemedi: ' + (e.message || 'Bilinmeyen hata'))
+    } finally {
+      setMailOptOutKaydediyor(false)
+    }
+  }
+
+  // Oda/Dernek aidat hatırlatma deneme mesajı — WA işaretli tüm numaralara
+  const odaDenemeGonder = async (musteri) => {
+    if (!musteri?.id) return
+    const numaralar = musteriWhatsAppNumaralari(musteri)
+    if (!numaralar.length) {
+      setOdaDenemeDurum({ gonderiliyor: false, mesaj: 'Kayıtlı WhatsApp numarası yok.', hata: true })
+      return
+    }
+    setOdaDenemeDurum({ gonderiliyor: true, mesaj: '', hata: false })
+    const odaTuru = musteri.odaDernek || varsayilanOda(musteri)
+    const etiket = ODA_SECENEKLERI.find(o => o.id === odaTuru)?.etiket || 'Oda/Dernek'
+    const yil = new Date().getFullYear()
+    const ayIdx = new Date().getMonth()
+    const taksitMetni = (() => {
+      const e = odaTuru
+      if (e === 'dernek') return 'yıllık ödemenizi'
+      if (e === 'ismmmo' || e === 'ismmm') return ayIdx === 0 ? 'maktu aidatınızı (Ocak ayı sonuna kadar)' : ayIdx === 4 ? 'nispi aidat 1. taksitini (Mayıs ayı)' : ayIdx === 9 ? 'nispi aidat 2. taksitini (Ekim ayı)' : 'aidatınızı'
+      if (e === 'baro') return ayIdx === 0 ? '1. taksitini (31 Ocak)' : ayIdx === 6 ? '2. taksitini (31 Temmuz)' : 'aidat taksitinizi'
+      if (e === 'mimarlar_muhendisler_odasi') return 'yıllık aidatınızı (Ocak ayı sonuna kadar)'
+      if (e === 'ticaret_odasi' || e === 'sanayi_odasi') return ayIdx === 5 ? 'aidat 1. taksitini (30 Haziran)' : ayIdx === 9 ? 'aidat 2. taksitini (31 Ekim)' : 'aidat taksitinizi'
+      return 'aidatınızı'
+    })()
+    const mesaj = `Sayın üyemiz, ${yil} yılı ${etiket} ${taksitMetni} ödemeyi unutmayınız. Ödemenizi son ödeme tarihine kadar yapmanızı rica ederiz. İyi günler dileriz.`
+    try {
+      const sonuc = await openWhatsAppWeb({
+        phone: numaralar[0].phone,
+        message: mesaj,
+        clientId: musteri.id,
+        tumNumaralar: true
+      })
+      const adet = sonuc?.coklu ? (sonuc.gonderilen?.length || numaralar.length) : 1
+      if (sonuc?.ok === false) {
+        setOdaDenemeDurum({ gonderiliyor: false, mesaj: 'Gönderilemedi: ' + (sonuc?.not || sonuc?.reason || 'bilinmeyen hata'), hata: true })
+      } else {
+        setOdaDenemeDurum({ gonderiliyor: false, mesaj: `Deneme mesajı ${adet} numaraya gönderildi.`, hata: false })
+      }
+    } catch (e) {
+      setOdaDenemeDurum({ gonderiliyor: false, mesaj: 'Hata: ' + (e?.message || 'gönderilemedi'), hata: true })
+    }
+  }
+
   const handleSave = async () => {
     // clients tablosuna gidecek izin verilen alanlar
     const allowedFields = [
       'name','shortName','company','vkn','tc','taxNo','email','phone','whatsapp','taxOffice','address','city',
-      'type','companyType','taxType','capital','openDate','closeDate','transferDate','musteriSinifi',
+      'type','companyType','taxType','capital','openDate','closeDate','transferDate','transferOutDate','musteriSinifi',
+      'odaDernek','odaHatirlatma',
       'naceCode','naceDesc','faaliyetKodu','activityField','faaliyetAlani','efatura','earsiv','esmm','edefter','edefterPeriod','serbestMeslek',
       'eimzaStart','eimzaEnd','kartTipi','kartSifre','kiraBilgisi','kiraKontratBitis',
       'dvsUsername','dvsPassword','sgkUser','sgkIsyeriKodu','sgkSistemSifre','sgkIsyeriSifre',
@@ -763,10 +948,34 @@ export default function ClientDetail() {
     allowedFields.forEach(key => {
       if (key in editData) cleanData[key] = editData[key]
     })
-    const dateFields = ['openDate','closeDate','transferDate','eimzaStart','eimzaEnd','kiraKontratBitis']
+    // Oda/Dernek: ekranda görünen varsayılan (şirket→Ticaret Odası,
+    // şahıs→Dernek) seçim yapılmamış olsa da KAYDEDİLİR. Böylece DB'de
+    // null kalmaz ve hatırlatma kuralı kesin olur.
+    if (Object.hasOwn(cleanData, 'odaDernek') && !cleanData.odaDernek) {
+      const tip = cleanData.type || editData.type || client?.type || ''
+      cleanData.odaDernek = ['company', 'adi_ortaklik'].includes(String(tip)) ? 'ticaret_odasi' : 'dernek'
+    }
+    if (Object.hasOwn(cleanData, 'odaHatirlatma')) cleanData.odaHatirlatma = cleanData.odaHatirlatma === true
+    const dateFields = ['openDate','closeDate','transferDate','transferOutDate','eimzaStart','eimzaEnd','kiraKontratBitis']
     dateFields.forEach(df => {
       if (Object.hasOwn(cleanData, df)) cleanData[df] = normalizeClientDate(cleanData[df])
     })
+    // MÜŞTERİ DEVİR GİDEN: artık clients.transfer_out_date kolonunda saklanır.
+    // Kolon eklendiği için değer doğrudan kolona yazılır; eski sürümlerden
+    // kalan beyan_durumlari._devir_giden kaydı TEMİZLENİR (boşaltma da çalışsın).
+    if (Object.hasOwn(cleanData, 'transferOutDate')) {
+      cleanData.transferOutDate = normalizeClientDate(cleanData.transferOutDate) || null
+      const mevcutDurumlar = cleanData.beyanDurumlari
+        || editData.beyanDurumlari
+        || client?.beyanDurumlari
+        || client?.beyan_durumlari
+        || {}
+      if (Object.hasOwn(mevcutDurumlar, '_devir_giden')) {
+        const temizDurumlar = { ...mevcutDurumlar }
+        delete temizDurumlar._devir_giden
+        cleanData.beyanDurumlari = temizDurumlar
+      }
+    }
     if (cleanData.kiraBilgisi && typeof cleanData.kiraBilgisi === 'object') {
       const kb = normalizeRentalDates(cleanData.kiraBilgisi)
       // Isyeri sahiplerinde net/brut hesaplamasini kaydetmeden once uygula
@@ -1657,6 +1866,7 @@ export default function ClientDetail() {
     if (!seciliBorcKalemler.length) return alert('En az bir borç kalemi seçin!')
     if (seciliBorcKalemler.some(kalem => !getBorcKalemleri().some(secenek => secenek.value === kalem))) return alert('Kapalı dönem için ödeme kaydı oluşturulamaz.')
     try {
+      const eklenenler = []
       const odenmis = (kalem) => (clientPayments || []).filter(p => odemeDonemi(p) === kalem && tahsilEdildi(p)).reduce((s, p) => s + (Number(p.tutar) || 0), 0)
       const kalemler = getBorcKalemleri()
       const kalemTutar = (kalem) => kalemler.find(borc => borc.value === kalem)?.tutar || 0
@@ -1666,7 +1876,7 @@ export default function ClientDetail() {
         const kalan = Math.max(0, kalemTutar(kalem) - odenmis(kalem))
         const pay = Math.min(kalan, bakiye)
         if (pay > 0) {
-          await addPayment({
+          const kayit = {
             client_id: parseInt(id),
             tutar: pay,
             odeme_tipi: paymentForm.odeme_tipi,
@@ -1675,7 +1885,9 @@ export default function ClientDetail() {
             odeme_tarihi: paymentForm.odeme_tarihi,
             odeme_kanali: 'manuel',
             durum: 'onaylandi'
-          })
+          }
+          await addPayment(kayit)
+          eklenenler.push(kayit)
           bakiye -= pay
           paySayisi++
         }
@@ -1683,7 +1895,7 @@ export default function ClientDetail() {
       if (bakiye > 0) {
         // Kalemler dolduktan sonra artan bakiye ilk secilen kaleme eklenir
         // (borc hesabinda kalem limitli sayilir, fazla saymaz)
-        await addPayment({
+        const kayit = {
           client_id: parseInt(id),
           tutar: bakiye,
           odeme_tipi: paymentForm.odeme_tipi,
@@ -1692,13 +1904,53 @@ export default function ClientDetail() {
           odeme_tarihi: paymentForm.odeme_tarihi,
           odeme_kanali: 'manuel',
           durum: 'onaylandi'
-        })
+        }
+        await addPayment(kayit)
+        eklenenler.push(kayit)
       }
-      setPaymentForm({ tutar: '', odeme_tipi: 'eft', donem: '', aciklama: '', odeme_tarihi: new Date().toISOString().split('T')[0] })
+      const mesajGonder = paymentForm.mesajGonder
+      const ilkKalem = String(seciliBorcKalemler[0] || '')
+      setPaymentForm({ tutar: '', odeme_tipi: 'eft', donem: '', aciklama: '', odeme_tarihi: new Date().toISOString().split('T')[0], mesajGonder: true })
       setSeciliBorcKalemler([])
       setShowPaymentForm(false)
       await loadAccounting()
-      alert(paySayisi > 1 ? `Ödeme ${paySayisi} borç kalemine dağıtıldı.` : 'Ödeme kaydedildi.')
+
+      // Ödeme kaydı sonrası WhatsApp bilgilendirme (isteğe bağlı, varsayılan açık).
+      let mesajNotu = ''
+      if (mesajGonder) {
+        try {
+          const ozet = hesaplaBorcOzeti(accountingFee, [...(clientPayments || []), ...eklenenler], new Date(), client)
+          const aylikEs = /^([1-9]\d{3})-(0[1-9]|1[0-2])$/.exec(ilkKalem)
+          const tasdikMi = /^Defter Tasdik/i.test(ilkKalem)
+          const oncekiMi = /^(?:Onceki|Önceki) (?:Donem|Dönem)/i.test(ilkKalem)
+          const tur = tasdikMi ? 'defter' : oncekiMi ? 'onceki' : 'aylik'
+          const yil = aylikEs ? Number(aylikEs[1]) : (ozet.yil || new Date().getFullYear())
+          const aylar = tur === 'aylik' && aylikEs
+            ? kapsananAylar({ baslangicAy: Number(aylikEs[2]), tutar: tutarSayi, aylikTutarlar: ozet.aylikTutarlar || {} })
+            : []
+          const oncekiYil = tur === 'onceki' ? (ilkKalem.match(/\b([1-9]\d{3})\b/)?.[1] || null) : null
+          const mesaj = odemeBilgiMesaji({
+            ad: client?.name || client?.company || 'Değerli Müşterimiz',
+            tur,
+            yil,
+            aylar,
+            oncekiYil,
+            tutar: tutarSayi,
+            ozet
+          })
+          await odemeMesajiGonderWhatsApp({
+            client,
+            clientId: parseInt(id),
+            message: mesaj,
+            yil,
+            ay: aylikEs ? Number(aylikEs[2]) : null
+          })
+          mesajNotu = ' WhatsApp ödeme bilgi mesajı gönderildi.'
+        } catch (e) {
+          mesajNotu = ' Ancak WhatsApp mesajı gönderilemedi: ' + (e?.message || e)
+        }
+      }
+      alert((paySayisi > 1 ? `Ödeme ${paySayisi} borç kalemine dağıtıldı.` : 'Ödeme kaydedildi.') + mesajNotu)
     } catch (err) { alert('Hata: ' + err.message) }
   }
 
@@ -1884,6 +2136,35 @@ export default function ClientDetail() {
     }
     return String(hk.kod || '').charAt(0) === hesapBasamak
   })
+
+  // Hesap kodu veya hesap adina tiklayinca yalnizca tiklanan degeri panoya kopyalar.
+  const hesapKopyala = async (deger, anahtar) => {
+    const metin = String(deger || '').trim()
+    if (!metin) return
+    let basarili = false
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(metin)
+        basarili = true
+      }
+    } catch { /* eski tarayici / izin -> yedek yol */ }
+    if (!basarili) {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = metin
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.top = '-1000px'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        basarili = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch { basarili = false }
+    }
+    setHesapKopya(basarili ? anahtar : '')
+    if (basarili) setTimeout(() => setHesapKopya(prev => (prev === anahtar ? '' : prev)), 1600)
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -2221,6 +2502,72 @@ export default function ClientDetail() {
                   </div>
                 </>
               )}
+              {/* Bağlı olduğu Oda / Dernek + yıllık aidat hatırlatması */}
+              <div className="p-3 bg-blue-900/20 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-gray-400 text-sm">Bağlı Olduğu Oda / Dernek</span>
+                  {isEditing ? (
+                    <select
+                      value={editData.odaDernek || varsayilanOda(editData)}
+                      onChange={(e) => setEditData({ ...editData, odaDernek: e.target.value })}
+                      className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400"
+                    >
+                      {ODA_SECENEKLERI.map(o => <option key={o.id} value={o.id}>{o.etiket}</option>)}
+                    </select>
+                  ) : (
+                    <span className="text-white text-sm font-medium">
+                      {ODA_SECENEKLERI.find(o => o.id === (client.odaDernek || varsayilanOda(client)))?.etiket || '-'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-gray-400 text-sm">Yıllık Aidat Hatırlatması</div>
+                    <div className="text-[11px] text-gray-500">
+                      Ticaret/Sanayi Odası: Haziran &amp; Ekim · İSMMMO: Ocak-Mayıs-Ekim · Baro: Ocak-Temmuz · Mimarlar/Mühendisler &amp; Dernek: Ocak · her ayın 20 ve 30'unda WhatsApp
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isEditing}
+                    onClick={() => setEditData({ ...editData, odaHatirlatma: !editData.odaHatirlatma })}
+                    title={isEditing ? 'Hatırlatma mesajlarını aç/kapat' : 'Düzenlemek için Düzenle'}
+                    className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
+                      (isEditing ? editData.odaHatirlatma : client.odaHatirlatma)
+                        ? 'bg-green-500'
+                        : 'bg-gray-600'
+                    } ${isEditing ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
+                  >
+                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      (isEditing ? editData.odaHatirlatma : client.odaHatirlatma) ? 'translate-x-6' : 'translate-x-1'
+                    }`} />
+                  </button>
+                </div>
+                {(isEditing ? editData.odaHatirlatma : client.odaHatirlatma) && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-green-300">
+                      <CheckCircle className="w-3 h-3" /> Hatırlatma açık — WhatsApp mesajı gönderilecek
+                    </span>
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => odaDenemeGonder(client)}
+                        disabled={odaDenemeDurum.gonderiliyor}
+                        className="text-[11px] px-2.5 py-1 rounded-lg bg-blue-700/60 hover:bg-blue-600 text-white disabled:opacity-60 inline-flex items-center gap-1"
+                        title="Bu müşteriye örnek aidat hatırlatma mesajı gönderir"
+                      >
+                        {odaDenemeDurum.gonderiliyor ? 'Gönderiliyor…' : 'Deneme Mesajı Gönder'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {odaDenemeDurum.mesaj && (
+                  <div className={`text-[11px] ${odaDenemeDurum.hata ? 'text-red-300' : 'text-green-300'}`}>
+                    {odaDenemeDurum.mesaj}
+                  </div>
+                )}
+              </div>
               {/* Vergi Turu */}
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <span className="text-gray-400 text-sm">Vergi Turu</span>
@@ -2422,6 +2769,34 @@ export default function ClientDetail() {
                 ))}
               </div>
             )}
+            {/* Tecilli ödeme planı otomatik hatırlatma düğmesi */}
+            {(client.tecilliTahsilat || client.tecilli_tahsilat) && (client.tecilliPlan?.length || client.tecilli_plan?.length) > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-800/50 bg-blue-900/20 px-3.5 py-3">
+                <div className="min-w-0">
+                  <span className="block text-gray-300 text-sm font-medium">Ödeme Planı Hatırlatması</span>
+                  <span className="block text-gray-500 text-xs">
+                    Açıksa, her ay ödeme planındaki o aya ait taksitler ve son ödeme tarihleri mükellefin seçtiği kanaldan (WhatsApp / E-posta) otomatik hatırlatılır.
+                    Gönderim gün ve saatleri Ayarlar › Otomatik Sorgular › Hatırlatmalar bölümünden ayarlanır.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {tecilliHatirlatmaKaydediyor && <span className="text-yellow-400 text-xs">kaydediliyor...</span>}
+                  {!tecilliHatirlatmaYuklendi && <span className="text-gray-500 text-xs">yükleniyor...</span>}
+                  <button
+                    type="button"
+                    disabled={tecilliHatirlatmaKaydediyor || !tecilliHatirlatmaYuklendi}
+                    onClick={() => handleTecilliHatirlatmaDegistir(!tecilliHatirlatma)}
+                    className={`px-4 py-2 rounded-xl font-medium text-sm transition-colors disabled:opacity-50 ${
+                      tecilliHatirlatma
+                        ? 'bg-green-600/30 border border-green-500/40 text-green-300'
+                        : 'bg-blue-900/30 border border-blue-700/40 text-gray-300'
+                    }`}
+                  >
+                    {tecilliHatirlatma ? 'Hatırlatma Açık' : 'Hatırlatma Kapalı'}
+                  </button>
+                </div>
+              </div>
+            )}
             {tecilliDurum && (
               <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-blue-300 mt-3">
                 {tecilliDurum}
@@ -2463,7 +2838,7 @@ export default function ClientDetail() {
                 )}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi; bu aydan önceki dönemler muhasebe ücretinden muaftır">Musteri Devir Tarihi</span>
+                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi. Beyan listeleri bu aydan itibaren hazırlanır (yeni açılış tarihi gibi); bu aydan önceki dönemler muhasebe ücretinden muaftır.">Musteri Devir Gelen</span>
                 {isEditing ? (
                   <input
                     type="date"
@@ -2473,6 +2848,19 @@ export default function ClientDetail() {
                   />
                 ) : (
                   <span className="text-white text-sm font-medium">{formatDateTR(client.transferDate) || client.transferDate || client.transfer_date || '-'}</span>
+                )}
+              </div>
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <span className="text-gray-400 text-sm" title="Müşterinin devredildiği/ayrıldığı tarih. İşyeri kapanışı gibi davranır; bu aydan sonraki dönemler beyan listelerinde kapalı sayılır.">Musteri Devir Giden</span>
+                {isEditing ? (
+                  <input
+                    type="date"
+                    value={normalizeDateForInput(editData.transferOutDate)}
+                    onChange={(e) => setEditData({ ...editData, transferOutDate: e.target.value })}
+                    className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400"
+                  />
+                ) : (
+                  <span className="text-white text-sm font-medium">{formatDateTR(devirGidenGoster(client)) || devirGidenGoster(client) || '-'}</span>
                 )}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
@@ -2547,6 +2935,44 @@ export default function ClientDetail() {
                 </div>
               </div>
 
+              {/* 2.8.470: Müşteri bazlı WhatsApp grubu — tahakkuk ön yazısı + PDF'ler
+                  müşteriye ek olarak (veya 2.8.471: yalnızca) bu gruba gönderilir */}
+              <div className="p-3 bg-blue-900/20 rounded-xl">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-gray-400 text-sm block">Tahakkuk WhatsApp Grubu</span>
+                    <span className="text-gray-600 text-xs">Boş bırakılırsa yalnızca müşteri numaralarına gönderilir. Grup adını yazıp alan dışına tıklayın; VPS WhatsApp sohbet listesinden seçebilirsiniz.</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {waGrupKaydediyor && <span className="text-yellow-400 text-xs">kaydediliyor...</span>}
+                    <select
+                      value={(client.beyanDurumlari || client.beyan_durumlari || {})._whatsapp_grup_mod === 'sadece' ? 'sadece' : 'ek'}
+                      onChange={(e) => handleWhatsappGrupModDegistir(e.target.value)}
+                      disabled={waGrupKaydediyor}
+                      title="Grup seçiliyken nasıl gönderileceği"
+                      className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm focus:outline-none focus:border-yellow-400"
+                    >
+                      <option value="ek">Müşteri + grup (ek olarak)</option>
+                      <option value="sadece">Sadece gruba gönder</option>
+                    </select>
+                    <input
+                      key={`wa-grup-${client?.id || ''}`}
+                      type="text"
+                      list="musteri-wa-gruplari"
+                      defaultValue={(client.beyanDurumlari || client.beyan_durumlari || {})._whatsapp_grup || ''}
+                      onBlur={(e) => handleWhatsappGrupKaydet(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                      placeholder="Grup adı (opsiyonel)"
+                      className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-56 focus:outline-none focus:border-yellow-400"
+                    />
+                    <datalist id="musteri-wa-gruplari">
+                      {waGrupListesi.map((ad, i) => <option key={`${ad}-${i}`} value={ad} />)}
+                    </datalist>
+                  </div>
+                </div>
+                {waGrupDurum && <div className="text-xs text-yellow-400 mt-1">{waGrupDurum}</div>}
+              </div>
+
               {/* WhatsApp otomatik bildirim opt-out: otomatik hatirlatmalar bu musteriye WhatsApp'tan gitmez */}
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <div>
@@ -2564,6 +2990,27 @@ export default function ClientDetail() {
                       className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/30 text-yellow-500 focus:ring-yellow-500"
                     />
                     <span className="text-white text-sm">{client.whatsappOptOut ? 'Kapalı (istemiyor)' : 'Açık'}</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* E-posta otomatik bildirim opt-out: otomatik hatırlatma mailleri gitmez */}
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <div>
+                  <span className="text-gray-400 text-sm block">E-Posta Otomatik Bildirim</span>
+                  <span className="text-gray-600 text-xs">Yalnızca otomatik hatırlatma maillerini (beyan, ödeme, borç) kapatır. Ödeme/borç ekranından elle yapılan e-posta gönderimleri bu ayardan etkilenmez.</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {mailOptOutKaydediyor && <span className="text-yellow-400 text-xs">kaydediliyor...</span>}
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={!!(client.emailOptOut)}
+                      onChange={(e) => handleEmailOptOutDegistir(e.target.checked)}
+                      disabled={mailOptOutKaydediyor}
+                      className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/30 text-yellow-500 focus:ring-yellow-500"
+                    />
+                    <span className="text-white text-sm">{client.emailOptOut ? 'Kapalı (istemiyor)' : 'Açık'}</span>
                   </label>
                 </div>
               </div>
@@ -2958,8 +3405,12 @@ export default function ClientDetail() {
                 {isEditing ? <input type="date" value={normalizeDateForInput(editData.openDate)} onChange={(e) => setEditData({...editData, openDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.openDate)}</span>}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi; bu aydan önceki dönemler muhasebe ücretinden muaftır">Musteri Devir Tarihi</span>
+                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi. Beyan listeleri bu aydan itibaren hazırlanır (yeni açılış tarihi gibi).">Musteri Devir Gelen</span>
                 {isEditing ? <input type="date" value={normalizeDateForInput(editData.transferDate)} onChange={(e) => setEditData({...editData, transferDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.transferDate)}</span>}
+              </div>
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <span className="text-gray-400 text-sm" title="Müşterinin devredildiği/ayrıldığı tarih. İşyeri kapanışı gibi davranır; bu aydan sonraki dönemler kapalı sayılır.">Musteri Devir Giden</span>
+                {isEditing ? <input type="date" value={normalizeDateForInput(editData.transferOutDate)} onChange={(e) => setEditData({...editData, transferOutDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(devirGidenGoster(client))}</span>}
               </div>
               <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
                 <span className="text-gray-400 text-sm">e-Imza Baslangic</span>
@@ -3317,9 +3768,10 @@ export default function ClientDetail() {
                 ) : (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between"><span className="text-gray-400 text-xs">Ticari Sicil No:</span><span className="text-gray-200 text-sm font-mono">{client.ticaretSicilNo || '-'}</span></div>
+                    <ItoMukerrerAlani clientId={client.id} />
                   </div>
                 )}
-                <p className="text-gray-500 text-[10px] mt-2 italic">Ticari sicil numarasiyla sorgulama yapilir</p>
+                <p className="text-gray-500 text-[10px] mt-2 italic">Ticari sicil numarasiyla sorgulama yapilir · İTO mükerrer no ayrı saklanır</p>
               </div>
 
               {/* e-Devlet */}
@@ -3801,7 +4253,10 @@ export default function ClientDetail() {
           <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
             <div>
               <h3 className="text-lg font-semibold text-white">Hesap Kodlari (LUCA)</h3>
-              <p className="text-gray-500 text-xs mt-1">{hesapKodlari.length > 0 ? `${hesapKodlari.length} hesap kodu yuklu` : 'Yuklu degil'}</p>
+              <p className="text-gray-500 text-xs mt-1">
+                {hesapKodlari.length > 0 ? `${hesapKodlari.length} hesap kodu yuklu` : 'Yuklu degil'}
+                {hesapKodlari.length > 0 && <span className="text-gray-600"> · Kopyalamak için hesap kodu veya adına tıklayın</span>}
+              </p>
             </div>
             <div className="flex gap-2">
               {hesapKodlari.length > 0 && (
@@ -3833,9 +4288,44 @@ export default function ClientDetail() {
                 <table className="w-full">
                   <thead className="bg-blue-900/30 sticky top-0"><tr className="text-left text-gray-400 text-sm"><th className="px-4 py-2">#</th><th className="px-4 py-2">Hesap Kodu</th><th className="px-4 py-2">Hesap Adi</th></tr></thead>
                   <tbody>
-                    {filteredHesapKodlari.map((hk, i) => (
-                      <tr key={i} className={`border-t border-blue-700/20 hover:bg-blue-800/20 ${hk.is_auto_added ? 'bg-yellow-500/5' : ''}`}><td className="px-4 py-2 text-gray-500 text-sm">{i+1}</td><td className="px-4 py-2 text-yellow-400 text-sm font-mono font-medium">{hk.kod}{hk.is_auto_added && <span className="ml-2 text-[10px] bg-yellow-500/20 text-yellow-400 px-1.5 py-0.5 rounded">AI</span>}</td><td className="px-4 py-2 text-white text-sm">{hk.ad}</td></tr>
-                    ))}
+                    {filteredHesapKodlari.map((hk, i) => {
+                      const kodAnahtar = `kod-${i}`
+                      const adAnahtar = `ad-${i}`
+                      const kodKopyalandi = hesapKopya === kodAnahtar
+                      const adKopyalandi = hesapKopya === adAnahtar
+                      return (
+                        <tr key={i} className={`border-t border-blue-700/20 hover:bg-blue-800/20 ${hk.is_auto_added ? 'bg-yellow-500/5' : ''}`}>
+                          <td className="px-4 py-2 text-gray-500 text-sm">{i+1}</td>
+                          <td className="px-4 py-2 text-yellow-400 text-sm font-mono font-medium">
+                            <button
+                              type="button"
+                              onClick={() => hesapKopyala(hk.kod, kodAnahtar)}
+                              title="Hesap kodunu kopyala"
+                              className="inline-flex items-center gap-1.5 rounded px-1 -mx-1 hover:bg-yellow-500/15 transition-colors cursor-pointer text-left"
+                            >
+                              <span>{hk.kod}</span>
+                              {kodKopyalandi
+                                ? <Check className="w-3.5 h-3.5 text-green-400" />
+                                : <Copy className="w-3 h-3 text-yellow-400/50" />}
+                            </button>
+                            {hk.is_auto_added && <span className="ml-2 text-[10px] bg-yellow-500/20 text-yellow-400 px-1.5 py-0.5 rounded">AI</span>}
+                          </td>
+                          <td className="px-4 py-2 text-white text-sm">
+                            <button
+                              type="button"
+                              onClick={() => hesapKopyala(hk.ad, adAnahtar)}
+                              title="Hesap adını kopyala"
+                              className="inline-flex items-center gap-1.5 rounded px-1 -mx-1 hover:bg-blue-700/30 transition-colors cursor-pointer text-left"
+                            >
+                              <span>{hk.ad}</span>
+                              {adKopyalandi
+                                ? <Check className="w-3.5 h-3.5 text-green-400 shrink-0" />
+                                : <Copy className="w-3 h-3 text-gray-500 shrink-0" />}
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -4272,7 +4762,13 @@ export default function ClientDetail() {
                       className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400" />
                   </div>
                 </div>
-                <div className="flex gap-2 mt-3">
+                <div className="flex flex-wrap items-center gap-3 mt-3">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input type="checkbox" checked={paymentForm.mesajGonder}
+                      onChange={(e) => setPaymentForm({ ...paymentForm, mesajGonder: e.target.checked })}
+                      className="w-4 h-4 accent-green-500" />
+                    <span className="text-xs text-gray-300">WhatsApp ödeme bilgi mesajı gönder</span>
+                  </label>
                   <button onClick={handleSavePayment} className="bg-green-500 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-1"><Save className="w-4 h-4" />Kaydet</button>
                   <button onClick={() => setShowPaymentForm(false)} className="bg-red-500/20 text-red-400 px-4 py-2 rounded-lg text-sm"><X className="w-4 h-4" /></button>
                 </div>
@@ -4497,6 +4993,39 @@ function InfoRow({ label, value, editKey, isEditing, editData, setEditData }) {
       ) : (
         <span className="text-white text-sm font-medium text-right max-w-[200px] truncate">{value || '-'}</span>
       )}
+    </div>
+  )
+}
+
+// İTO mükerrer no: ticari sicil no ile birlikte İTO eportal sorgusunda kullanılır.
+// Ayrı (şifreli) portal_credentials içinde saklanır; ana müşteri formundan bağımsız kaydedilir.
+function ItoMukerrerAlani({ clientId }) {
+  const [deger, setDeger] = useState('')
+  const [kaydediliyor, setKaydediliyor] = useState(false)
+  const [mesaj, setMesaj] = useState('')
+  useEffect(() => {
+    let iptal = false
+    getItoMukerrerNo(clientId).then(v => { if (!iptal) setDeger(v || '') }).catch(() => {})
+    return () => { iptal = true }
+  }, [clientId])
+  const kaydet = async () => {
+    setKaydediliyor(true); setMesaj('')
+    try {
+      await setItoMukerrerNo(clientId, deger)
+      setMesaj('Kaydedildi')
+    } catch (e) { setMesaj(e?.message || 'Kaydedilemedi') }
+    finally { setKaydediliyor(false); setTimeout(() => setMesaj(''), 2500) }
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-gray-400 text-xs shrink-0">İTO Mükerrer No:</span>
+      <input type="text" value={deger} onChange={e => setDeger(e.target.value)} placeholder="Mükerrer No"
+        className="min-w-0 flex-1 bg-blue-900/30 border border-blue-700/50 rounded-lg px-2 py-1 text-white text-xs focus:outline-none focus:border-yellow-400" />
+      <button type="button" onClick={kaydet} disabled={kaydediliyor}
+        className="shrink-0 rounded-lg bg-blue-600/70 px-2 py-1 text-[11px] text-white hover:bg-blue-500 disabled:opacity-50">
+        {kaydediliyor ? '...' : 'Kaydet'}
+      </button>
+      {mesaj && <span className="text-[10px] text-emerald-300">{mesaj}</span>}
     </div>
   )
 }

@@ -62,6 +62,7 @@ export default function BeyannameKontrol() {
   const [kararlar, setKararlar] = useState([])
   const [yukleniyor, setYukleniyor] = useState(true)
   const [sorguluyor, setSorguluyor] = useState(false)
+  const [sorguIlerleme, setSorguIlerleme] = useState(null) // 0-100: GİB sorgu ilerlemesi
   const [sifirlaniyor, setSifirlaniyor] = useState(false)
   const [mesaj, setMesaj] = useState('')
   const [arama, setArama] = useState('')
@@ -249,6 +250,7 @@ export default function BeyannameKontrol() {
       return
     }
     setSorguluyor(true)
+    setSorguIlerleme(0)
     // 2.7.489: Dönem X seçilirse beyannameler X+1 ayında yüklendiği için
     // GİB sorgusu takip eden ayın yükleme aralığıyla yapılır.
     const sorguYil = +ay === 12 ? +yil + 1 : +yil
@@ -263,8 +265,10 @@ export default function BeyannameKontrol() {
       const kodlarSorgula = kodlar.length ? kodlar : ['']
       for (let i = 0; i < kodlarSorgula.length; i++) {
         const kod = kodlarSorgula[i]
+        const yuzde = Math.round(((i + 0.35) / kodlarSorgula.length) * 100)
+        setSorguIlerleme(Math.max(3, Math.min(99, yuzde)))
         if (kodlar.length) {
-          setMesaj(`GİB sorgusu (${i + 1}/${kodlar.length}): ${donemStr} dönemi ${kod} türünde onaylı beyannameler sorgulanıyor...`)
+          setMesaj(`GİB sorgusu (${i + 1}/${kodlar.length}) [%${yuzde}]: ${donemStr} dönemi ${kod} türünde onaylı beyannameler sorgulanıyor...`)
         }
         try {
           const res = await beyannameSorgula({
@@ -304,6 +308,7 @@ export default function BeyannameKontrol() {
       setMesaj('Sorgu hatasi: ' + (err.message || 'bilinmeyen hata'))
     } finally {
       setSorguluyor(false)
+      setSorguIlerleme(null)
     }
   }
 
@@ -409,7 +414,7 @@ export default function BeyannameKontrol() {
       }
       // Yalnız asagi durumdan yukari: yapildi/onaylandi/tahakkuk_gonderildi
       // korunur (Aylık Takip otomatik senkronuyla ayni kural).
-      const korunanlar = ['yapildi', 'onaylandi', 'tahakkuk_gonderildi']
+      const korunanlar = ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi']
       let hucreSayi = 0, musteriSayi = 0
       for (const [cid, keys] of hedefler) {
         const { data: row, error: okumaHatasi } = await supabase
@@ -512,10 +517,23 @@ export default function BeyannameKontrol() {
           </button>
         </div>
         {mesaj && (
-          <div className="mx-6 mb-4 px-4 py-3 bg-blue-900/60 border border-blue-700/50 rounded-xl text-sm text-gray-300 flex items-start justify-between gap-3">
-            <span>{mesaj}</span>
-            {!sorguluyor && (
-              <button onClick={() => setMesaj('')} title="Mesajı temizle"><X className="w-4 h-4 text-gray-500 hover:text-gray-300" /></button>
+          <div className="mx-6 mb-4 px-4 py-3 bg-blue-900/60 border border-blue-700/50 rounded-xl text-sm text-gray-300">
+            <div className="flex items-start justify-between gap-3">
+              <span>{mesaj}</span>
+              {!sorguluyor && (
+                <button onClick={() => setMesaj('')} title="Mesajı temizle"><X className="w-4 h-4 text-gray-500 hover:text-gray-300" /></button>
+              )}
+            </div>
+            {sorguluyor && sorguIlerleme != null && (
+              <div className="mt-2" role="status" aria-live="polite">
+                <div className="flex items-center justify-between text-[11px] text-blue-200">
+                  <span className="flex items-center gap-1.5"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Sorgu sürüyor</span>
+                  <span className="font-mono">%{sorguIlerleme}</span>
+                </div>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-blue-950/80">
+                  <div className="h-full rounded-full bg-yellow-400 transition-all duration-500" style={{ width: `${sorguIlerleme}%` }} />
+                </div>
+              </div>
             )}
           </div>
         )}

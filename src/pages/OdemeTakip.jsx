@@ -1,16 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useClients } from '../hooks/useClients'
-import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, deleteAylikUcretTarifesi, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
+import { getAllAccountingFees, getAllPayments, addPayment, addPreviousYearPayment, deletePayment, updatePayment, saveAccountingFee, savePreviousYearDebt, deletePreviousYearDebt, deleteDefterTasdikFee, deleteAylikUcretTarifesi, clearPreviousPeriodDebt, hesaplaBorcOzeti, getActivePaymentProvider, getBankInfo, buildBorcMesaji } from '../services/paymentService'
 import {
   DollarSign, Users, Search, FileSpreadsheet, FileText,
   CheckCircle, AlertTriangle, Clock, X, CreditCard, Copy, Mail, MessageCircle, Minus, Plus, Trash2, Pencil,
-  Check, CheckCheck, LogOut
+  Check, CheckCheck, LogOut, ExternalLink, Download, ChevronDown, Layers
 } from 'lucide-react'
-import * as XLSX from 'xlsx'
+import * as XLSX from 'xlsx-js-style'
+import JSZip from 'jszip'
 import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { parseTurkishNumber, parseMoneyInput, formatTurkishInput, hamTutarGirdisi } from '../utils/numberFormat'
-import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb } from '../services/whatsappService'
+import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsAppChannel, openWhatsAppWeb, musteriWhatsAppNumaralari } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { buildDebtPayload } from '../services/debtNotificationService'
 import { getClient } from '../services/clientService'
@@ -20,15 +21,23 @@ import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 import { validateTamiPaymentLink } from '../utils/tamiPaymentLink'
 import {
-  esmmTaslakOlustur,
-  faturaAciklamasi,
+  esmmTaslakBirlestir,
+  esmmGonderilmisOdemeIdleri,
+  faturaHaricIsaretle,
   faturaKesenGetir,
   kapsananAylar,
   odemeBilgiMesaji,
   odemeGonderimKaydet,
   odemeGonderimleriGetir,
+  odemeGonderimSil,
+  odemeMesajiGonderMail,
   odemeMesajiGonderWhatsApp,
+  MAKBUZ_LOG_TURU,
 } from '../services/odemeBildirimService'
+import { defterMakbuzuHazirla, odemeSekliEtiketi } from '../services/makbuzService'
+import { defterMakbuzKonusu, defterMakbuzMesaji } from '../utils/odemeBildirimMetni'
+import { topluBekleyenOku, topluBekleyenYaz, topluBekleyenTemizle, topluTercihOku, topluTercihYaz, topluOdemeKaydi, topluOdemeBilgiMesaji, topluOdemeKalemi, topluOdemeEtiketi, topluBekleyenTumu } from '../utils/topluOdeme'
+import { getVeriYedekleri, geriYukleVeriYedegi, yedekOzeti, yedekTarihi } from '../services/veriYedekService'
 
 const AYLER = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
 
@@ -39,23 +48,36 @@ const kisaAd = (ad) => {
 }
 
 // PDF icin Turkce karakter destekli DejaVuSans fontu (bir kez yuklenir, cache'lenir)
+// ONCE yerel dosya (/fonts/DejaVuSans.ttf) denenir: hizli ve harici bagimlilik yok.
+// Yerel yoksa unpkg yedegi kullanilir.
 let _trFont // undefined: denenmedi, null: basarisiz, { base64 }: hazir
+async function fontIndir(url) {
+  const res = await fetch(url, { cache: 'force-cache' })
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  if (bytes.length < 50000) throw new Error('font dosyasi cok kucuk')
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
 async function loadTurkishFont() {
   if (_trFont !== undefined) return _trFont
-  try {
-    const res = await fetch('https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf')
-    if (!res.ok) throw new Error('font indirilemedi')
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    let binary = ''
-    const chunk = 0x8000
-    for (let i = 0; i < bytes.length; i += chunk) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+  const kaynaklar = [
+    '/fonts/DejaVuSans.ttf',
+    'https://unpkg.com/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf'
+  ]
+  for (const url of kaynaklar) {
+    try {
+      _trFont = { base64: await fontIndir(url) }
+      return _trFont
+    } catch (err) {
+      console.warn(`PDF font yuklenemedi (${url}):`, err.message)
     }
-    _trFont = { base64: btoa(binary) }
-  } catch (err) {
-    console.warn('PDF font yuklenemedi, ASCII yedegi kullanilacak:', err.message)
-    _trFont = null
   }
+  _trFont = null
   return _trFont
 }
 
@@ -140,7 +162,12 @@ export default function OdemeTakip() {
 
   // Ay hucrelerindeki Odeme Kaydi modal
   const [odemeModal, setOdemeModal] = useState(null) // { clientId, name, kalem, aylikUcret }
-  const [odemeForm, setOdemeForm] = useState({ tutar: '', odeme_tipi: 'nakit', odeme_tarihi: new Date().toISOString().split('T')[0], aciklama: '', mesajGonder: true, faturaTaslak: true })
+  // Toplu ödeme: aynı mükellefe girilen ödemeler biriktirilip tek WhatsApp mesajıyla gönderilir
+  const [topluBekleyenListe, setTopluBekleyenListe] = useState([])
+  const [topluOdemeGonderiyor, setTopluOdemeGonderiyor] = useState(false)
+  const [topluBekleyenOzet, setTopluBekleyenOzet] = useState([])
+  const [duzenlenenOdeme, setDuzenlenenOdeme] = useState(null) // düzeltilen mevcut ödeme kaydı
+  const [odemeForm, setOdemeForm] = useState({ tutar: '', odeme_tipi: 'nakit', odeme_tarihi: new Date().toISOString().split('T')[0], aciklama: '', mesajGonder: true, faturaTaslak: true, topluOdeme: false })
   // Ödeme sonrası gönderim/taslak sonucu (modal kapanınca üstte gösterilir)
   const [bildirimSonuc, setBildirimSonuc] = useState(null)
   // Gönderilen ödeme mesajları listesi
@@ -149,6 +176,8 @@ export default function OdemeTakip() {
   const [mesajListesiYukleniyor, setMesajListesiYukleniyor] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const odemeFormRef = useRef(null)
+  const odemeTutarRef = useRef(null)
 
   // 2.8.320: Aylık Ücret / Defter Tasdik / Önceki Dönem tutarlarını doğrudan
   // hücreye tıklayıp düzenleme (accounting_fees kaydı).
@@ -163,6 +192,22 @@ export default function OdemeTakip() {
   const [tasdikModalId, setTasdikModalId] = useState(null)
   const [tasdikMesaj, setTasdikMesaj] = useState(true)
   const [tasdikSilinenId, setTasdikSilinenId] = useState(null)
+
+  // Ödeme Takip penceresi: yıl / ay ('' = Tüm Yıl) seçimi ve döküm
+  const [odemeTakipModal, setOdemeTakipModal] = useState(false)
+  const [odemeTakipYil, setOdemeTakipYil] = useState(new Date().getFullYear())
+  const [odemeTakipAy, setOdemeTakipAy] = useState(String(new Date().getMonth() + 1))
+  const [odemeTakipTur, setOdemeTakipTur] = useState('tumu')
+  const [odemeTakipDokumAcik, setOdemeTakipDokumAcik] = useState(false)
+  const [ustDokumAcik, setUstDokumAcik] = useState(false)
+  const [ustDokumKonum, setUstDokumKonum] = useState({ top: 0, right: 0 })
+
+  // Yedekler penceresi (silinen/değişen ödeme ve ücret kayıtlarını geri yükleme)
+  const [yedekModal, setYedekModal] = useState(false)
+  const [yedekler, setYedekler] = useState([])
+  const [yedeklerYukleniyor, setYedeklerYukleniyor] = useState(false)
+  const [yedekHata, setYedekHata] = useState('')
+  const [yedekGeriYukleniyor, setYedekGeriYukleniyor] = useState(null)
 
   const FEE_ALANLARI = {
     aylik_ucret: { etiket: 'Aylık Ücret', alan: 'aylik_ucret' },
@@ -180,8 +225,10 @@ export default function OdemeTakip() {
     setFeeTutar(bedel ? formatTurkishInput(bedel) : '')
   }
 
-  const openFeeModal = (row, alan) => {
-    feeDonemiSec(row.fee, alan, alan === 'onceki_borc_yillari' ? Math.min(yil - 1, 2025) : yil, yil === nowY ? nowM : 1)
+  const openFeeModal = (row, alan, secenekler = {}) => {
+    const hedefYil = Number(secenekler.yil) || (alan === 'onceki_borc_yillari' ? Math.min(yil - 1, 2025) : yil)
+    const hedefAy = Number(secenekler.ay) || (hedefYil === nowY ? nowM : 1)
+    feeDonemiSec(row.fee, alan, hedefYil, hedefAy)
     setFeeError('')
     setFeeModal({ clientId: row.id, name: row.name || row.company || 'Müşteri', fee: row.fee, alan, etiket: FEE_ALANLARI[alan]?.etiket || alan })
   }
@@ -338,6 +385,13 @@ export default function OdemeTakip() {
   const nowM = simdi.getMonth() + 1
 
   const fmt = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })
+// Dar hucreler (ay sutunlari) icin: kurus yok, 1000+ -> 253.433
+// 999.999'dan buyukse 1,2M gibi kisa gosterim (tasmasin).
+const fmtKisa = (n) => {
+  const v = Number(n || 0)
+  if (Math.abs(v) >= 1000000) return (v / 1000000).toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + 'M'
+  return Math.round(v).toLocaleString('tr-TR')
+}
 
   // Her musteri icin matris satiri
   const tumSatirlar = clients.map(c => {
@@ -415,6 +469,93 @@ export default function OdemeTakip() {
   })
   const aylikTahsilatToplam = aylikTahsilatlar.reduce((s, n) => s + n, 0)
 
+  // ============ ÖDEME TAKİP PENCERESİ ============
+  // Tahsil edilen kayıtlar (defter tasdik, aylık muhasebe ücreti ve önceki
+  // dönem ödemeleri) TAHSİL TARİHİNE göre filtrelenir. Böylece önceki bir
+  // yıla ait borç için yapılan tahsilat, paranın alındığı yıl/ayda görünür.
+  // Dönem sütunu ayrıca hangi borca karşılık ödendiğini gösterir.
+  const odemeTakipYilNo = Number(odemeTakipYil) || nowY
+  const odemeTakipAyNo = odemeTakipAy === '' ? null : Number(odemeTakipAy)
+  const tarihParcala = (deger) => {
+    const m = String(deger || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})/)
+    return m ? { yil: Number(m[1]), ay: Number(m[2]), gun: m[3], etiket: `${m[3]}.${m[2]}.${m[1]}` } : null
+  }
+  const odemeTakipKayitlari = payments
+    .filter(p => tahsilEdildi(p))
+    .map(p => {
+      const donem = odemeDonemi(p)
+      const tur = /^Defter Tasdik/i.test(donem) ? 'Defter Tasdik'
+        : /^(Onceki Donem|Önceki Dönem)/i.test(donem) ? 'Önceki Dönem'
+          : 'Muhasebe Ücreti'
+      const client = musteriById.get(String(p.client_id))
+      return {
+        id: p.id,
+        tarih: tarihParcala(p.odeme_tarihi || p.created_at),
+        musteri: client?.name || client?.company || '-',
+        donem: normalizeDonem(donem).replace(/Onceki Donem/g, 'Önceki Dönem'),
+        tur,
+        sekil: ODEME_TURLERI.find(t => t.value === p.odeme_tipi)?.label || p.odeme_tipi || '-',
+        aciklama: p.aciklama || '',
+        tutar: Math.round((Number(p.tutar) || 0) * 100) / 100
+      }
+    })
+    .filter(k => k.tarih && k.tarih.yil === odemeTakipYilNo && (odemeTakipAyNo === null || k.tarih.ay === odemeTakipAyNo))
+    .filter(k => odemeTakipTur === 'tumu' || k.tur === odemeTakipTur)
+    .sort((a, b) => {
+      const aT = a.tarih ? `${a.tarih.yil}-${String(a.tarih.ay).padStart(2, '0')}-${a.tarih.gun}` : ''
+      const bT = b.tarih ? `${b.tarih.yil}-${String(b.tarih.ay).padStart(2, '0')}-${b.tarih.gun}` : ''
+      return bT.localeCompare(aT) || (Number(b.id) || 0) - (Number(a.id) || 0)
+    })
+  const odemeTakipToplam = odemeTakipKayitlari.reduce((s, k) => s + k.tutar, 0)
+  const odemeTakipTurEtiketi = odemeTakipTur === 'tumu' ? 'Tümü' : odemeTakipTur
+  const odemeTakipDonemEtiketi = `${odemeTakipYilNo} / ${odemeTakipAyNo === null ? 'Tüm Yıl' : AYLER[odemeTakipAyNo - 1]} · ${odemeTakipTurEtiketi}`
+  const odemeTakipDosyaAdi = `odeme_takip_${odemeTakipYilNo}_${odemeTakipAyNo === null ? 'tum-yil' : String(odemeTakipAyNo).padStart(2, '0')}${odemeTakipTur === 'tumu' ? '' : '_' + (odemeTakipTur === 'Önceki Dönem' ? 'onceki-donem' : odemeTakipTur === 'Defter Tasdik' ? 'defter-tasdik' : 'muhasebe')}`
+  // Yıl seçiminde, eski dönem tahsilatlarının yıllarına da ulaşılabilsin.
+  const odemeTakipYillari = Array.from(new Set([
+    nowY + 1, odemeTakipYil,
+    ...payments.map(p => Number(tarihParcala(p.odeme_tarihi || p.created_at)?.yil)).filter(y => Number.isFinite(y))
+  ])).sort((a, b) => b - a)
+
+  // ============ YEDEKLER (silinen/değişen kayıtları geri yükleme) ============
+  const yedekleriYukle = async () => {
+    setYedeklerYukleniyor(true)
+    setYedekHata('')
+    try {
+      setYedekler(await getVeriYedekleri('odeme-takip', 150))
+    } catch (err) {
+      const mesaj = String(err?.message || err || '')
+      if (/does not exist|schema cache|PGRST205|veri_yedekleri/i.test(mesaj)) {
+        setYedekHata("Yedek tablosu henüz kurulmamış. Lütfen supabase/migrations/20261217090000_veri_yedekleri.sql dosyasını Supabase SQL Editor'de çalıştırın.")
+      } else {
+        setYedekHata('Yedekler yüklenemedi: ' + (mesaj || 'Bilinmeyen hata'))
+      }
+    } finally {
+      setYedeklerYukleniyor(false)
+    }
+  }
+  const yedekleriAc = () => {
+    setOncekiModalId(null); setTasdikModalId(null); setFeeModal(null); setOdemeModal(null)
+    setMesajListesiAcik(false); setShowLinkModal(false); setOdemeTakipModal(false)
+    setYedekModal(true)
+    yedekleriYukle()
+  }
+  const yedegiGeriYukle = async (yedek) => {
+    const ozet = yedekOzeti(yedek, musteriById)
+    if (!window.confirm(`Bu yedek geri yüklensin mi?\n\n${ozet}\n\nGüncel kayıt varsa yedekteki haliyle değiştirilecek; yoksa yeniden eklenecek.`)) return
+    setYedekGeriYukleniyor(yedek.id)
+    setYedekHata('')
+    try {
+      await geriYukleVeriYedegi(yedek.id)
+      await loadData()
+      await yedekleriYukle()
+      alert('Yedek geri yüklendi.')
+    } catch (err) {
+      setYedekHata('Geri yüklenemedi: ' + (err?.message || 'Bilinmeyen hata'))
+    } finally {
+      setYedekGeriYukleniyor(null)
+    }
+  }
+
   // Alt toplamlar — listelenen (filtre uygulanmis) müşterilerin kalem toplamları
   const altToplamlar = {
     aylikUcret: rows.reduce((s, r) => s + (Number(r.aylikUcret) || 0), 0),
@@ -432,6 +573,7 @@ export default function OdemeTakip() {
     setOncekiModalId(null)
     setTasdikModalId(null)
     setBildirimSonuc(null)
+    setDuzenlenenOdeme(null)
     const donemKey = donemAnahtari(kalem)
     const mevcut = donemOdemeleri(row.clientPayments, donemKey)
     const oncekiYil = typeof kalem === 'string' ? /^Onceki Donem ([1-9]\d{3})$/.exec(kalem)?.[1] : null
@@ -455,23 +597,186 @@ export default function OdemeTakip() {
       aciklama: '',
       // Defter tasdik penceresinden gelindiyse o penceredeki seçim kullanılır.
       mesajGonder: secenekler.defterMesaji ?? true,
-      faturaTaslak: true
+      faturaTaslak: true,
+      // "Toplu ödeme" kutusu aynı mükellef için hatırlanır (son ödemede işaretliyse sonraki girişte de işaretli gelir).
+      topluOdeme: topluTercihOku(row.id)
     })
     setOdemeModal({ clientId: row.id, name: row.name || row.company || 'Musteri', kalem, varsayilanTutar, mevcut, donemKey, musteri: row })
+    setTopluBekleyenListe(topluBekleyenOku(row.id))
     setFormError('')
+  }
+
+  // GİB'e gönderilmiş e-SMM taslağında yer alan ödeme düzeltilemez/silinemez.
+  // Müşteri bilgisi, paylaşılan ödeme penceresi dışından (Defter Tasdik /
+  // Önceki Dönem listeleri) da çağrılabildiği için dışarıdan verilebilir.
+  const odemeFaturalandiMi = async (mp, musteriArg = null, clientIdArg = null) => {
+    const musteri = musteriArg || odemeModal?.musteri
+    const clientId = clientIdArg || odemeModal?.clientId
+    if (!mp || !musteri) return false
+    try {
+      const satici = await faturaKesenGetir(musteri.office_id).catch(() => null)
+      const idler = await esmmGonderilmisOdemeIdleri({
+        clientId,
+        tarih: mp.odeme_tarihi,
+        satici
+      })
+      return idler.has(String(mp.id))
+    } catch {
+      return false
+    }
+  }
+
+  // GİB'e gönderilmiş taslakta yer alan kayıtlar için düzenlemeyi engeller.
+  const odemeDuzenlemeUygun = async (mp, musteriArg = null, clientIdArg = null) => {
+    if (!mp) return false
+    if (await odemeFaturalandiMi(mp, musteriArg, clientIdArg)) {
+      alert('Bu ödeme GİB’e gönderilmiş bir e-SMM taslağında yer alıyor. Kesilmiş fatura geri alınamaz; ödeme kaydı buradan düzeltilemez. Düzeltme için e-SMM/fatura tarafında işlem yapılmalı.')
+      return false
+    }
+    return true
+  }
+
+  // Düzenleme formunu kayıtla doldurur.
+  const duzenlemeFormuDoldur = (mp, kalemArg = null) => {
+    const kalem = kalemArg ?? odemeModal?.kalem
+    // 2.8.452: Defter Tasdik güncellemesinde makbuz yenilenirken WhatsApp
+    // gönderimi de bekleniyor; bu kalemde varsayılan açık. Diğer kalemlerde
+    // (e-SMM taslağı) yanlışlıkla mükerrer mesaj gitmesin diye kapalı kalır.
+    const defterKalem = /^Defter Tasdik/.test(String(kalem || ''))
+    setDuzenlenenOdeme(mp)
+    setOdemeForm({
+      tutar: formatTurkishInput(mp.tutar),
+      odeme_tipi: mp.odeme_tipi || 'nakit',
+      odeme_tarihi: mp.odeme_tarihi || new Date().toISOString().split('T')[0],
+      aciklama: mp.aciklama || '',
+      mesajGonder: defterKalem,
+      faturaTaslak: true,
+      topluOdeme: false
+    })
+    setFormError('')
+    // Pencere kısa ekranlarda kaydırılabildiği için tutar alanını görünür alana getir.
+    requestAnimationFrame(() => {
+      odemeTutarRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      odemeTutarRef.current?.focus({ preventScroll: true })
+    })
+  }
+
+  // Mevcut ödeme kaydını düzelt: formu kayıtla doldur, Kaydet yerine Güncelle.
+  const openOdemeDuzenle = async (mp) => {
+    if (!(await odemeDuzenlemeUygun(mp))) return false
+    duzenlemeFormuDoldur(mp)
+    return true
+  }
+
+  // Defter Tasdik / Önceki Dönem penceresindeki kayıt satırından doğrudan düzelt.
+  // Önce yetki/fatura kontrolü yapılır; engel yoksa ödeme penceresi düzenleme
+  // kipinde açılır (böylece yanlışlıkla yeni ödeme formu görünmez).
+  const openKayitDuzenle = async (row, kalem, mp) => {
+    if (!(await odemeDuzenlemeUygun(mp, row, row.id))) return false
+    openOdemeModal(row, kalem)
+    duzenlemeFormuDoldur(mp, kalem)
+    return true
+  }
+
+  const iptalOdemeDuzenle = () => {
+    if (!odemeModal) return
+    openOdemeModal(odemeModal.musteri, odemeModal.kalem)
+  }
+
+  const kapatOdemeModal = () => {
+    setOdemeModal(null)
+    setDuzenlenenOdeme(null)
+  }
+
+  // ---- TOPLU ÖDEME: bekleyenleri tek WhatsApp mesajıyla gönderme ----
+  useEffect(() => { setTopluBekleyenOzet(topluBekleyenTumu()) }, [])
+
+  const topluKutuDegistir = (deger) => {
+    const acik = deger === true
+    setOdemeForm(f => ({ ...f, topluOdeme: acik }))
+    if (odemeModal?.clientId != null) topluTercihYaz(odemeModal.clientId, acik)
+  }
+
+  const topluBekleyenleriSimdiGonder = async () => {
+    const clientId = odemeModal?.clientId
+    const row = odemeModal?.musteri
+    if (clientId == null || !row) return
+    const liste = topluBekleyenOku(clientId)
+    if (!liste.length) { setTopluBekleyenListe([]); return }
+    setTopluOdemeGonderiyor(true)
+    try {
+      // Güncel borç özeti (normal ödeme mesajıyla aynı hesap)
+      let ozet = row
+      try {
+        const [f, p] = await Promise.all([getAllAccountingFees(), getAllPayments()])
+        setFees(f)
+        setPayments(p)
+        const fee = f.find(kayit => kayit.client_id === row.id) || null
+        ozet = hesaplaBorcOzeti(fee, p.filter(kayit => kayit.client_id === row.id), new Date(), row, yil)
+      } catch (e) { console.warn('Toplu ödeme özeti hesaplanamadı:', e?.message || e) }
+      const aylikTutarlar = ozet.aylikTutarlar || row.aylikTutarlar || {}
+      const mesaj = topluOdemeBilgiMesaji({ ad: row.name || row.company || 'Değerli Müşterimiz', odemeler: liste, aylikTutarlar, ozet })
+      if (!mesaj) throw new Error('Gönderilecek ödeme bulunamadı.')
+      await odemeMesajiGonderWhatsApp({
+        client: row,
+        clientId: row.id,
+        message: mesaj,
+        yil: liste[0]?.yil || yil,
+        ay: null
+      })
+      topluBekleyenTemizle(clientId)
+      setTopluBekleyenListe([])
+      setTopluBekleyenOzet(topluBekleyenTumu())
+      bildirimSonucuGoster({ baslik: 'Toplu ödeme mesajı gönderildi.', notlar: [`${liste.length} ödeme tek WhatsApp mesajında iletildi.`] })
+    } catch (e) {
+      bildirimSonucuGoster({ baslik: 'Toplu ödeme mesajı gönderilemedi.', notlar: [String(e?.message || e)] })
+    } finally { setTopluOdemeGonderiyor(false) }
+  }
+
+  const topluBekleyenleriTemizle = () => {
+    const clientId = odemeModal?.clientId
+    if (clientId == null) return
+    if (!window.confirm(`Bu mükellef için toplu mesajda bekleyen ${topluBekleyenListe.length} ödeme listeden çıkarılacak (ödeme kayıtları silinmez). Emin misiniz?`)) return
+    topluBekleyenTemizle(clientId)
+    setTopluBekleyenListe([])
+    setTopluBekleyenOzet(topluBekleyenTumu())
   }
 
   // Yanlis isaretlenen odemeyi sil
   const handleSilPayment = async (paymentId) => {
+    const silinen = odemeModal?.mevcut?.find(x => x.id === paymentId) || null
+    if (silinen && await odemeFaturalandiMi(silinen)) {
+      alert('Bu ödeme GİB’e gönderilmiş bir e-SMM taslağında yer alıyor. Kesilmiş fatura geri alınamaz; ödeme kaydı silinemez. Düzeltme için e-SMM/fatura tarafında işlem yapılmalı.')
+      return
+    }
     if (!confirm('Bu ödeme kaydını silmek istediğinizden emin misiniz?')) return
     try {
       await deletePayment(paymentId)
       const p = await getAllPayments()
       setPayments(p)
+      if (duzenlenenOdeme?.id === paymentId) {
+        setDuzenlenenOdeme(null)
+        setOdemeForm(f => ({ ...f, tutar: '', aciklama: '' }))
+      }
       setOdemeModal(m => {
         if (!m) return m
         return { ...m, mevcut: donemOdemeleri(p.filter(x => x.client_id === m.clientId), m.donemKey) }
       })
+      // Aynı güne ait diğer ödemeler varsa tek e-SMM taslağını yeniden hesapla.
+      if (silinen && odemeModal?.musteri) {
+        try {
+          const satici = await faturaKesenGetir(odemeModal.musteri.office_id).catch(() => null)
+          await esmmTaslakBirlestir({
+            client: odemeModal.musteri,
+            clientId: odemeModal.clientId,
+            tarih: silinen.odeme_tarihi,
+            aylikTutarlar: odemeModal.musteri.aylikTutarlar || {},
+            satici
+          })
+        } catch (e) {
+          console.warn('e-SMM taslağı güncellenemedi:', e?.message || e)
+        }
+      }
     } catch (err) {
       alert('Ödeme silinemedi: ' + (err.message || 'Bilinmeyen hata'))
     }
@@ -481,6 +786,14 @@ export default function OdemeTakip() {
     : kalem === 'Defter Tasdik' ? tasdikDonemi(yil) : normalizeDonem(kalem).replace('Onceki Donem', 'Önceki Dönem')
   const kalemEtiket = (kalem) => /^Onceki Donem(?: [1-9]\d{3})?$/.test(kalem) ? 'Önceki Dönem Borcu'
     : String(kalem).startsWith('Defter Tasdik') ? 'Defter Tasdik' : 'Aylık Ücret'
+
+  // İşlem sonucu bandını göster ve (uzun listede kalınmışsa) görünür alana getir.
+  const bildirimSonucuGoster = (sonuc) => {
+    setBildirimSonuc(sonuc)
+    requestAnimationFrame(() => {
+      document.getElementById('odeme-islem-sonuc')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    })
+  }
 
   const saveOdeme = async (event) => {
     event.preventDefault()
@@ -503,24 +816,96 @@ export default function OdemeTakip() {
         odeme_tarihi: odemeForm.odeme_tarihi || new Date().toISOString().split('T')[0],
         aciklama: odemeForm.aciklama || aciklamaDefault
       }
-      if (oncekiYil) {
-        await addPreviousYearPayment(odemeModal.clientId, Number(oncekiYil), odeme)
+      const duzenleme = duzenlenenOdeme
+      const eskiTarih = duzenleme?.odeme_tarihi || null
+      const eklenenIdler = []
+      if (duzenleme) {
+        const guncellenen = await updatePayment(duzenleme.id, {
+          tutar,
+          odeme_tipi: odeme.odeme_tipi,
+          odeme_tarihi: odeme.odeme_tarihi,
+          aciklama: odeme.aciklama
+        })
+        // Tablo, ağ/özet yenilemesini beklemeden hemen güncel değeri göstersin.
+        if (guncellenen) {
+          setPayments(liste => liste.map(kayit => kayit.id === guncellenen.id ? { ...kayit, ...guncellenen } : kayit))
+        }
+        if (guncellenen?.id) eklenenIdler.push(guncellenen.id)
+      } else if (oncekiYil) {
+        const kayit = await addPreviousYearPayment(odemeModal.clientId, Number(oncekiYil), odeme)
+        if (kayit?.id) eklenenIdler.push(kayit.id)
+        else if (kayit?.payment_id) eklenenIdler.push(kayit.payment_id)
       } else {
-        await addPayment({
+        const kayit = await addPayment({
           ...odeme,
           client_id: odemeModal.clientId,
           odeme_kanali: 'manuel',
           durum: 'onaylandi',
           donem
         })
+        if (kayit?.id) eklenenIdler.push(kayit.id)
       }
       const mesajGonder = odemeForm.mesajGonder
       const faturaTaslak = odemeForm.faturaTaslak
+      // Defter Tasdik ödemeleri e-SMM'ye HİÇ girmez (makbuz düzenlenir);
+      // bu yüzden her durumda "hariç" işaretlenir.
+      const defterKalem = /^Defter Tasdik/.test(String(kalem))
+      if (eklenenIdler.length) {
+        await faturaHaricIsaretle({
+          clientId: odemeModal.clientId,
+          odemeIds: eklenenIdler,
+          haric: defterKalem ? true : !faturaTaslak
+        }).catch(() => {})
+      }
       const musteri = odemeModal.musteri
+      const topluClientId = odemeModal.clientId
+      // Toplu ödeme: aynı mükellefe girilen ödemeler biriktirilir; "Toplu ödeme"
+      // kutusu işaretsiz bırakılan son ödemede birikenler TEK WhatsApp mesajıyla gider.
+      const topluDefterYilEs = /^Defter Tasdik(?: ([1-9]\d{3}))?$/.exec(String(kalem))
+      const topluItem = topluOdemeKaydi({
+        kalem,
+        donem,
+        tutar,
+        yil,
+        defterYil: topluDefterYilEs?.[1] ? Number(topluDefterYilEs[1]) : yil,
+        odemeTarihi: odeme.odeme_tarihi,
+        aciklama: odemeForm.aciklama || ''
+      })
+      const bekleyenOnce = topluBekleyenOku(topluClientId)
+      const topluGonderim = duzenleme ? null : {
+        biriktir: odemeForm.topluOdeme === true,
+        mesajGonder,
+        bekleyen: bekleyenOnce,
+        guncelItem: topluItem
+      }
       setOdemeModal(null)
-      if (mesajGonder || faturaTaslak) setBildirimSonuc({ baslik: `${kalemBaslik(kalem)} ödemesi kaydedildi — mesaj/fatura hazırlanıyor…`, notlar: [] })
-      const notlar = await odemeSonrasiBildirimler({ row: musteri, kalem, tutar, donem, mesajGonder, faturaTaslak })
-      setBildirimSonuc({ baslik: `${kalemBaslik(kalem)} ödemesi kaydedildi.`, notlar })
+      setDuzenlenenOdeme(null)
+      const baslik = duzenleme ? `${kalemBaslik(kalem)} ödemesi güncellendi` : `${kalemBaslik(kalem)} ödemesi kaydedildi`
+      if (mesajGonder || faturaTaslak || bekleyenOnce.length || topluGonderim?.biriktir) bildirimSonucuGoster({ baslik: `${baslik} — mesaj/makbuz hazırlanıyor…`, notlar: [] })
+      try {
+        const notlar = await odemeSonrasiBildirimler({
+          row: musteri,
+          kalem,
+          tutar,
+          donem,
+          mesajGonder,
+          faturaTaslak,
+          odemeTipi: odeme.odeme_tipi,
+          odemeTarihi: odeme.odeme_tarihi,
+          eskiOdemeTarihi: eskiTarih,
+          topluGonderim
+        })
+        setTopluBekleyenListe(topluBekleyenOku(topluClientId))
+        setTopluBekleyenOzet(topluBekleyenTumu())
+        if (duzenleme) notlar.unshift('Mevcut ödeme kaydı güncellendi; yeni ödeme satırı oluşturulmadı.')
+        bildirimSonucuGoster({ baslik: `${baslik}.`, notlar })
+      } catch (bildirimHatasi) {
+        // Ödeme güncellemesi zaten kaydedildi; mesaj/fatura hatası bunu geri almaz.
+        bildirimSonucuGoster({
+          baslik: `${baslik}.`,
+          notlar: ['Ödeme kaydedildi; ancak mesaj/fatura hazırlığı tamamlanamadı: ' + (bildirimHatasi?.message || bildirimHatasi)]
+        })
+      }
     } catch (err) {
       setFormError(err?.message || 'Ödeme kaydedilemedi.')
     } finally {
@@ -530,7 +915,10 @@ export default function OdemeTakip() {
 
   // Ödeme kaydından sonra: güncel borç dökümüyle WhatsApp bilgi mesajı ve
   // e-SMM fatura taslağı (seçilenlere göre).
-  const odemeSonrasiBildirimler = async ({ row, kalem, tutar, donem, mesajGonder, faturaTaslak }) => {
+  // DEFTER TASDİK (Dijital Dönüşüm Katkı Payı) İSTİSNASI: bu ödemeler e-SMM'ye
+  // DAHİL EDİLMEZ. Bunun yerine A4 PDF MAKBUZ üretilir; e-posta ile ek olarak
+  // gönderilir, WhatsApp'a bilgi metni gider.
+  const odemeSonrasiBildirimler = async ({ row, kalem, tutar, donem, mesajGonder, faturaTaslak, odemeTarihi = null, eskiOdemeTarihi = null, odemeTipi = 'nakit', topluGonderim = null }) => {
     const notlar = []
     const tasdikEslesme = /^Defter Tasdik(?: ([1-9]\d{3}))?$/.exec(String(kalem))
     const oncekiEslesme = /^Onceki Donem(?: ([1-9]\d{3}))?$/.exec(String(donem || ''))
@@ -550,8 +938,174 @@ export default function OdemeTakip() {
       console.warn('Ödeme sonrası borç özeti hesaplanamadı:', e)
     }
 
+    const aylikTutarlar = ozet.aylikTutarlar || row.aylikTutarlar || {}
+
+    // ---- TOPLU ÖDEME ----
+    // biriktir: "Toplu ödeme" işaretli -> WhatsApp mesajı şimdi gönderilmez,
+    // ödeme bekleyen listeye eklenir. İşaretsiz son ödemede: bekleyenler
+    // (+ mesaj gönder seçiliyse bu ödeme) TEK WhatsApp mesajıyla gider.
+    const toplu = topluGonderim || null
+    let topluBekleyenGonderilecek = null
+    if (toplu) {
+      if (toplu.biriktir) {
+        if (toplu.mesajGonder) {
+          const yeniListe = [...toplu.bekleyen, toplu.guncelItem]
+          topluBekleyenYaz(row.id, yeniListe)
+          notlar.push(`WhatsApp ödeme mesajı şimdi gönderilmedi; toplu ödemeye eklendi (${yeniListe.length} ödeme bekliyor). Aynı mükellefe girilen son ödemede "Toplu ödeme" işareti kaldırılınca tek WhatsApp mesajıyla gönderilecek.`)
+        }
+      } else if (toplu.bekleyen.length) {
+        topluBekleyenGonderilecek = [
+          ...toplu.bekleyen,
+          ...(toplu.mesajGonder && toplu.guncelItem ? [toplu.guncelItem] : [])
+        ]
+      }
+    }
+    const topluMesajGonder = async () => {
+      if (!topluBekleyenGonderilecek?.length) return
+      const liste = topluBekleyenGonderilecek
+      const topluMesaj = topluOdemeBilgiMesaji({
+        ad: row.name || row.company || 'Değerli Müşterimiz',
+        odemeler: liste,
+        aylikTutarlar,
+        ozet
+      })
+      if (!topluMesaj) return
+      try {
+        const sonuc = await odemeMesajiGonderWhatsApp({
+          client: row,
+          clientId: row.id,
+          message: topluMesaj,
+          yil: liste[0]?.yil || defterYil,
+          ay: null
+        })
+        topluBekleyenTemizle(row.id)
+        notlar.push(`Toplu ödeme mesajı gönderildi: ${liste.length} ödeme tek WhatsApp mesajında iletildi (${sonuc?.adet || 1} numara).`)
+      } catch (e) {
+        // Gönderilemedi: kalemler kaybolmasın; birikenler sonraki denemede gitsin.
+        topluBekleyenYaz(row.id, liste)
+        notlar.push('Toplu ödeme mesajı gönderilemedi: ' + (e?.message || e))
+      }
+    }
+    const topluIleGonderilecek = !!topluBekleyenGonderilecek
+    const topluErtelendi = !!(toplu && toplu.biriktir && mesajGonder)
+
+    // ---- DEFTER TASDİK: MAKBUZ AKIŞI (e-SMM yok) ----
+    if (tur === 'defter') {
+      let makbuz = null
+      if (faturaTaslak) {
+        try {
+          const kesen = await faturaKesenGetir(row.office_id).catch(() => null)
+          makbuz = await defterMakbuzuHazirla({
+            musteri: row,
+            clientId: row.id,
+            yil: defterYil,
+            tutar,
+            odemeSekli: odemeSekliEtiketi(odemeTipi),
+            tarih: odemeTarihi ? new Date(`${String(odemeTarihi).slice(0, 10)}T12:00:00`) : new Date(),
+            kesen
+          })
+          notlar.push(`Makbuz hazırlandı: ${makbuz.makbuzNo} (${fmt(makbuz.tutar)} TL)` +
+            (makbuz.url ? '' : ' — ancak PDF dosyası yüklenemedi.'))
+          // Gönderilen mesajlar listesinde makbuz satırı (PDF bağlantısı message_id'de)
+          await odemeGonderimKaydet({
+            clientId: row.id,
+            channel: 'fatura',
+            status: 'hazir',
+            documentType: MAKBUZ_LOG_TURU,
+            year: defterYil,
+            month: null,
+            belgeUrl: makbuz.url || ''
+          })
+        } catch (e) {
+          notlar.push('Makbuz hazırlanamadı: ' + (e?.message || e))
+        }
+      } else {
+        notlar.push('Bu ödeme için makbuz hazırlanmadı.')
+      }
+
+      // WhatsApp: makbuz PDF'i hazırsa DOSYA olarak gider; değilse bilgi metni.
+      if (mesajGonder && !topluIleGonderilecek && !topluErtelendi) {
+        const belgeVar = !!makbuz?.url
+        const waMesaj = defterMakbuzMesaji({
+          ad: row.name || row.company || 'Değerli Müşterimiz',
+          yil: defterYil,
+          tutar,
+          tarih: odemeTarihi ? new Date(`${String(odemeTarihi).slice(0, 10)}T12:00:00`) : new Date(),
+          kanal: belgeVar ? 'dosya' : 'whatsapp',
+          makbuzNo: makbuz?.makbuzNo || ''
+        })
+        try {
+          const waSonuc = await odemeMesajiGonderWhatsApp({
+            client: row,
+            clientId: row.id,
+            message: waMesaj,
+            yil: defterYil,
+            ay: null,
+            belge: belgeVar ? { url: makbuz.url, ad: makbuz.dosyaAdi } : null
+          })
+          if (belgeVar && waSonuc?.belge) {
+            notlar.push(`WhatsApp makbuz PDF olarak gönderildi (${waSonuc.adet} numara).`)
+          } else if (belgeVar && waSonuc?.linkYedek) {
+            notlar.push('WhatsApp\'ta belge gönderilemedi; makbuz LİNKİ gönderildi. Yardımcı programı güncelleyin (2.8.440+).')
+          } else if (belgeVar) {
+            notlar.push('WhatsApp bilgi mesajı gönderildi; belge iletilemedi.')
+          } else {
+            notlar.push('WhatsApp makbuz bilgi mesajı gönderildi.')
+          }
+        } catch (e) {
+          notlar.push('WhatsApp mesajı gönderilemedi: ' + (e?.message || e))
+        }
+      }
+
+      // E-posta: PDF ekli
+      if (makbuz?.url) {
+        const mailMesaj = defterMakbuzMesaji({
+          ad: row.name || row.company || 'Değerli Müşterimiz',
+          yil: defterYil,
+          tutar,
+          tarih: odemeTarihi ? new Date(`${String(odemeTarihi).slice(0, 10)}T12:00:00`) : new Date(),
+          kanal: 'email',
+          makbuzNo: makbuz.makbuzNo
+        })
+        try {
+          await odemeMesajiGonderMail({
+            client: row,
+            clientId: row.id,
+            message: mailMesaj,
+            yil: defterYil,
+            ay: null,
+            konu: defterMakbuzKonusu(defterYil),
+            ekler: [{ url: makbuz.url, name: makbuz.dosyaAdi }]
+          })
+          notlar.push('Makbuz PDF\'i e-posta ile gönderildi (ek: ' + makbuz.dosyaAdi + ').')
+        } catch (e) {
+          notlar.push('Makbuz e-postası gönderilemedi: ' + (e?.message || e) +
+            ' — PDF hazır: ' + makbuz.dosyaAdi)
+        }
+      } else if (makbuz) {
+        notlar.push('PDF dosyası yüklenemediği için e-posta gönderilmedi.')
+      }
+
+      // Bu günün e-SMM taslağını yeniden hesapla: defter tasdik kalemi
+      // taslakta kalmasın (daha önce eklenmiş olabilir).
+      try {
+        const satici = await faturaKesenGetir(row.office_id).catch(() => null)
+        await esmmTaslakBirlestir({
+          client: row,
+          clientId: row.id,
+          tarih: odemeTarihi || new Date(),
+          aylikTutarlar,
+          satici,
+          eskiTarih: eskiOdemeTarihi
+        })
+        notlar.push('Defter tasdik ödemesi e-SMM taslağına dahil edilmedi.')
+      } catch { /* taslak yoksa sessiz geç */ }
+      await topluMesajGonder()
+      return notlar
+    }
+
     const aylar = tur === 'aylik'
-      ? kapsananAylar({ baslangicAy: kalem, tutar, aylikTutarlar: ozet.aylikTutarlar || row.aylikTutarlar })
+      ? kapsananAylar({ baslangicAy: kalem, tutar, aylikTutarlar })
       : []
     const mesaj = odemeBilgiMesaji({
       ad: row.name || row.company || 'Değerli Müşterimiz',
@@ -562,9 +1116,8 @@ export default function OdemeTakip() {
       tutar,
       ozet
     })
-    const aciklama = faturaAciklamasi({ tur, yil: defterYil, aylar, oncekiYil })
 
-    if (mesajGonder) {
+    if (mesajGonder && !topluIleGonderilecek && !(toplu && toplu.biriktir)) {
       try {
         await odemeMesajiGonderWhatsApp({
           client: row,
@@ -578,23 +1131,57 @@ export default function OdemeTakip() {
         notlar.push('WhatsApp mesajı gönderilemedi: ' + (e?.message || e))
       }
     }
+    // e-SMM taslağı: fatura seçeneği işaretliyse hazırlanır; işaretsiz ödeme
+    // (yukarıda kalıcı olarak hariç tutuldu) birleşik faturaya girmez. Yine de
+    // günün taslağı yeniden hesaplanır ki işaretsiz ödeme varsa çıkarılsın.
     if (faturaTaslak) {
       try {
-        const satici = await faturaKesenGetir().catch(() => null)
-        await esmmTaslakOlustur({ client: row, clientId: row.id, tutar, aciklama, satici })
-        await odemeGonderimKaydet({
+        const satici = await faturaKesenGetir(row.office_id).catch(() => null)
+        const birlesik = await esmmTaslakBirlestir({
+          client: row,
           clientId: row.id,
-          channel: 'fatura',
-          status: 'hazir',
-          documentType: 'esmm_taslak',
-          year: defterYil,
-          month: typeof kalem === 'number' ? kalem : null
+          tarih: odemeTarihi || new Date(),
+          aylikTutarlar,
+          satici,
+          eskiTarih: eskiOdemeTarihi
         })
-        notlar.push(satici?.unvan ? `e-SMM fatura taslağı hazırlandı (faturayı kesen: ${satici.unvan}).` : 'e-SMM fatura taslağı hazırlandı.')
+        if (birlesik?.atlandi) {
+          notlar.push('Bu güne ait ödemeler daha önce e-SMM taslağına işlenmiş; mükerrer fatura olmaması için taslak değiştirilmedi.')
+        } else if (birlesik) {
+          await odemeGonderimKaydet({
+            clientId: row.id,
+            channel: 'fatura',
+            status: 'hazir',
+            documentType: 'esmm_taslak',
+            year: defterYil,
+            month: typeof kalem === 'number' ? kalem : null
+          })
+          if (birlesik.adet > 1) {
+            notlar.push(`Aynı gün yapılan ${birlesik.adet} ödeme tek e-SMM taslağında birleştirildi (toplam ${fmt(birlesik.tutar)} TL; ${birlesik.aciklama}).`)
+          } else {
+            notlar.push(satici?.unvan ? `e-SMM taslağı, faturayı kesen ${satici.unvan} adına kayıtlı taslaklara eklendi (alıcı: ${row.name || row.company || '-'}).` : 'e-SMM fatura taslağı hazırlandı.')
+          }
+        }
       } catch (e) {
         notlar.push('Fatura taslağı hazırlanamadı: ' + (e?.message || e))
       }
+    } else {
+      // Fatura istenmedi: o günün mevcut taslağı varsa işaretsiz ödeme
+      // çıkarılsın diye sessizce yeniden hesapla.
+      try {
+        const satici = await faturaKesenGetir(row.office_id).catch(() => null)
+        await esmmTaslakBirlestir({
+          client: row,
+          clientId: row.id,
+          tarih: odemeTarihi || new Date(),
+          aylikTutarlar,
+          satici,
+          eskiTarih: eskiOdemeTarihi
+        })
+      } catch { /* taslak yoksa/oluşturamazsa sessiz geç */ }
+      notlar.push('Bu ödeme e-SMM fatura taslağına dahil edilmedi.')
     }
+    await topluMesajGonder()
     return notlar
   }
 
@@ -608,6 +1195,19 @@ export default function OdemeTakip() {
       setMesajListesi([])
     } finally {
       setMesajListesiYukleniyor(false)
+    }
+  }
+
+  const mesajKaydiSil = async (kayit) => {
+    const musteri = musteriById.get(String(kayit.client_id))
+    const ad = musteri ? (musteri.company || musteri.name) : `Müşteri ${kayit.client_id}`
+    const tarih = kayit.sent_at ? new Date(kayit.sent_at).toLocaleString('tr-TR') : '-'
+    if (!window.confirm(`Bu mesaj kaydı silinsin mi?\n\n${tarih} • ${ad}\n\nNot: Kayıt yalnızca bu listeden silinir; WhatsApp/Mail geçmişi ve e-SMM taslağı etkilenmez.`)) return
+    try {
+      await odemeGonderimSil(kayit.id)
+      setMesajListesi((liste) => liste.filter((k) => k.id !== kayit.id))
+    } catch (e) {
+      alert('Mesaj kaydı silinemedi: ' + (e?.message || e))
     }
   }
 
@@ -649,7 +1249,8 @@ export default function OdemeTakip() {
         toName: selectedClient.name || selectedClient.company || '',
         subject: 'Online Odeme Linki - Muhasebe Ucreti',
         message: fullMessage,
-        clientId: selectedClient.id
+        clientId: selectedClient.id,
+        tumAdresler: true
       })
       alert('Odeme linki e-posta ile gonderildi.')
     } catch (err) {
@@ -662,7 +1263,9 @@ export default function OdemeTakip() {
   const sendLinkViaWhatsApp = async () => {
     if (!linkUrl) return
     // Elle gönderim: müşterinin otomatik bildirim izni burada engel DEĞİL.
-    const phone = selectedClient?.phone || selectedClient?.telefon || ''
+    // WA işaretli tüm numaralara gönderilir.
+    const numaralar = musteriWhatsAppNumaralari(selectedClient)
+    const phone = numaralar[0]?.phone || selectedClient?.phone || selectedClient?.telefon || ''
     if (!phone) {
       alert('Musterinin telefon numarasi kayitli degil. Musteri kartindan telefon girin.')
       return
@@ -673,7 +1276,12 @@ export default function OdemeTakip() {
       const settings = await getSettings().catch(() => null)
       const channel = getWhatsAppChannel(settings)
       if (channel === 'web') {
-        const waSonuc = await openWhatsAppWeb({ phone, message: fullMessage })
+        const waSonuc = await openWhatsAppWeb({
+          phone,
+          message: fullMessage,
+          clientId: selectedClient.id,
+          tumNumaralar: true
+        })
         if (waSonuc?.ok !== true) {
           await logWhatsAppWebSend({
             clientId: selectedClient.id,
@@ -757,112 +1365,544 @@ export default function OdemeTakip() {
   }
 
   // ============ EXCEL AKTAR ============
-  const exportExcel = () => {
-    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yeni: 'YENİ MÜŞTERİ', yok: '-' }
-    const aoa = [['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan']]
-    rows.forEach((r, i) => {
-      aoa.push([
-        i + 1,
-        r.name || r.company || '-',
-        r.aylikUcret,
-        r.defterTasdik,
-        r.oncekiKalan,
-        r.donemBorc,
-        r.kalan,
-        ...AYLER.map((_, m) => durumText[monthStatus(r, m + 1)] || '-'),
-        r.odenen,
-        r.donemBorc
-      ])
+  // PDF ile BİREBİR aynı düzen: aynı sütunlar, aynı kısaltmalar, aynı renkler.
+  // Türkçe karakterler korunur; tutarlar sayı olarak yazılır (toplanabilir).
+  const exportExcel = async () => {
+    const RENK = {
+      baslik: '1E3A8A',
+      altlik: '1E3A5F',
+      cizgi: 'E1E8F5',
+      odendi: '16A34A',
+      kismi: 'CA8A04',
+      tahsilat: 'CA8A04',
+      bekliyor: 'CA8A04',
+      geciken: 'DC2626',
+      kapali: '787878',
+      acilmadi: '969696',
+      yeni: '2563EB',
+      yok: '787878',
+      kalanVar: 'B91C1C',
+      kalanYok: '969696',
+      gri: '6E6E6E'
+    }
+    const AY_KOD = { odendi: '✓', kismi: 'K', tahsilat: 'T', bekliyor: 'B', geciken: 'G', kapali: '–', acilmadi: '·', yeni: 'Y', yok: '' }
+    const ayKisa = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
+    const sutunSayisi = 21 // 0..20
+    const baslikSatiri = 4 // 0-tabanlı: 5. satır (Excel'de 5)
+    const veriBaslangic = baslikSatiri + 1
+    const toplam = (alan) => rows.reduce((sum, row) => sum + (Number(row[alan]) || 0), 0)
+    const aylikTahsilat = AYLER.map((_, index) => {
+      const donem = aylikDonem(yil, index + 1)
+      return rows.reduce((sum, row) => sum + (!ucretBaslangicOncesiAy(row, yil, index + 1) && !kapanisSonrasiAy(row, yil, index + 1) ? row.clientPayments
+        .filter(payment => odemeDonemi(payment) === donem && tahsilEdildi(payment))
+        .reduce((odemeToplam, payment) => odemeToplam + (Number(payment.tutar) || 0), 0) : 0), 0)
     })
-    aoa.push(['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''])
-    aoa.push([])
-    aoa.push(['', 'GENEL TOPLAM', tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0), tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0), tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0), donemBorcToplam, kalanToplam, ...AYLER.map(() => ''), odenenToplam, donemBorcToplam])
-    const ws = XLSX.utils.aoa_to_sheet(aoa)
+    const aylikTahsilatToplam = aylikTahsilat.reduce((sum, amount) => sum + amount, 0)
+    const tumSatirlar = rows
+    const donemBorcToplam = tumSatirlar.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0)
+    const kalanToplam = tumSatirlar.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
+    const odenenToplam = tumSatirlar.reduce((s, r) => s + (Number(r.odenen) || 0), 0)
+
+    const aoa = [
+      [`Muhasebe Hizmet Bedeli Takibi — ${yil}`],
+      [`Rapor tarihi: ${new Date().toLocaleDateString('tr-TR')}  ·  ${rows.length} müşteri`],
+      ['Kısaltmalar:  ✓ Ödendi    K Kısmi    T Ödeme var    B Bekliyor    G Geciken    – Kapalı    · Açılmadı    Y Yeni müşteri    (tutarlar TL)'],
+      [],
+      ['#', 'Müşteri', 'Aylık', 'Tasdik', 'Önceki', 'Dönem', 'Toplam', ...ayKisa, 'Ödenen', 'Kalan'],
+      ...rows.map((row, index) => [
+        index + 1,
+        row.name || row.company || '-',
+        Number(row.aylikUcret) || 0,
+        Number(row.defterTasdik) || 0,
+        Number(row.oncekiKalan) || 0,
+        Number(row.donemBorc) || 0,
+        Number(row.kalan) || 0,
+        ...AYLER.map((_, monthIndex) => AY_KOD[monthStatus(row, monthIndex + 1)] || ''),
+        Number(row.odenen) || 0,
+        Number(row.donemBorc) || 0
+      ]),
+      ['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilat, aylikTahsilatToplam, ''],
+      ['', 'GENEL TOPLAM', toplam('aylikUcret'), toplam('defterTasdik'), toplam('oncekiKalan'), donemBorcToplam, kalanToplam,
+        ...AYLER.map(() => ''), odenenToplam, donemBorcToplam]
+    ]
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa, { cellStyles: true })
+    const sonSatir = aoa.length
+    const sonVeri = veriBaslangic + rows.length - 1
+    const setStil = (r, c, stil) => {
+      const adres = XLSX.utils.encode_cell({ r, c })
+      if (!ws[adres]) ws[adres] = { t: 's', v: '' }
+      ws[adres].s = { ...(ws[adres].s || {}), ...stil }
+    }
+    const kenar = { style: 'thin', color: { rgb: RENK.cizgi } }
+    const kutu = { top: kenar, bottom: kenar, left: kenar, right: kenar }
+
+    // Sütun genişlikleri (PDF oranlarıyla aynı sıra)
+    ws['!cols'] = [
+      { wch: 4 },   // #
+      { wch: 34 },  // Müşteri
+      { wch: 12 }, { wch: 11 }, { wch: 11 }, { wch: 12 }, { wch: 13 }, // Aylık..Toplam
+      ...ayKisa.map(() => ({ wch: 5.5 })),                              // 12 ay
+      { wch: 12 }, { wch: 13 }                                          // Ödenen, Kalan
+    ]
+    ws['!rows'] = [{ hpt: 26 }, { hpt: 15 }, { hpt: 15 }, { hpt: 6 }, { hpt: 26 }]
+
+    // Başlık / alt başlık / açıklama birleştirme
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: sutunSayisi - 1 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: sutunSayisi - 1 } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: sutunSayisi - 1 } }
+    ]
+
+    // Başlık satırları
+    setStil(0, 0, { font: { bold: true, sz: 14, color: { rgb: RENK.baslik } }, alignment: { vertical: 'center' } })
+    setStil(1, 0, { font: { sz: 9, color: { rgb: RENK.gri } } })
+    setStil(2, 0, { font: { sz: 9, italic: true, color: { rgb: RENK.gri } } })
+
+    // Tablo başlığı
+    for (let c = 0; c < sutunSayisi; c++) {
+      setStil(baslikSatiri, c, {
+        font: { bold: true, sz: 9, color: { rgb: 'FFFFFF' } },
+        fill: { fgColor: { rgb: RENK.baslik } },
+        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+        border: kutu
+      })
+    }
+
+    const sayiBicimi = '#,##0;[Red]-#,##0;"-"'
+    const tutarSutunlari = [2, 3, 4, 5, 6, 19, 20]
+
+    // Veri satırları
+    for (let i = 0; i < rows.length; i++) {
+      const r = veriBaslangic + i
+      const row = rows[i]
+      for (let c = 0; c < sutunSayisi; c++) {
+        const dikey = { vertical: 'center' }
+        const hiza = c === 0 ? 'center' : c === 1 ? 'left' : (c >= 7 && c <= 18 ? 'center' : 'right')
+        setStil(r, c, {
+          font: { sz: 9 },
+          alignment: { horizontal: hiza, ...dikey },
+          border: kutu
+        })
+      }
+      // Tutar hücreleri: sayı biçimi
+      for (const c of tutarSutunlari) {
+        const adres = XLSX.utils.encode_cell({ r, c })
+        if (ws[adres]) {
+          ws[adres].t = 'n'
+          ws[adres].z = sayiBicimi
+          ws[adres].s = { ...(ws[adres].s || {}), numFmt: sayiBicimi }
+        }
+      }
+      // Ay durum hücreleri: renk (PDF ile aynı)
+      for (let mi = 0; mi < 12; mi++) {
+        const durum = monthStatus(row, mi + 1)
+        const renk = RENK[durum] || RENK.yok
+        setStil(r, 7 + mi, { font: { sz: 10, bold: durum === 'geciken', color: { rgb: renk } } })
+      }
+      // Kalan sütunu: 0 ise soluk gri, varsa kırmızı (PDF ile aynı)
+      setStil(r, 20, {
+        font: { sz: 9, bold: Number(row.kalan) !== 0, color: { rgb: Number(row.kalan) === 0 ? RENK.kalanYok : RENK.kalanVar } }
+      })
+      // Müşteri adı: taşmasın
+      setStil(r, 1, { alignment: { horizontal: 'left', vertical: 'center', wrapText: false } })
+    }
+
+    // Alt toplamlar (Aylık Tahsilat + GENEL TOPLAM)
+    for (let r = sonVeri + 1; r < sonSatir; r++) {
+      for (let c = 0; c < sutunSayisi; c++) {
+        setStil(r, c, {
+          font: { bold: true, sz: 9, color: { rgb: 'FFFFFF' } },
+          fill: { fgColor: { rgb: RENK.altlik } },
+          alignment: { horizontal: c === 1 ? 'left' : 'right', vertical: 'center' },
+          border: kutu
+        })
+      }
+      for (const c of tutarSutunlari) {
+        const adres = XLSX.utils.encode_cell({ r, c })
+        if (ws[adres]) {
+          ws[adres].t = 'n'
+          ws[adres].z = sayiBicimi
+          ws[adres].s = { ...(ws[adres].s || {}), numFmt: sayiBicimi }
+        }
+      }
+      // Ay sütunlarındaki tahsilat tutarları da sayı kalsın
+      for (let mi = 0; mi < 12; mi++) {
+        const adres = XLSX.utils.encode_cell({ r, c: 7 + mi })
+        if (ws[adres] && ws[adres].t === 'n') {
+          ws[adres].z = '#,##0;[Red]-#,##0;"-"'
+          ws[adres].s = { ...(ws[adres].s || {}), numFmt: '#,##0;[Red]-#,##0;"-"' }
+        }
+      }
+    }
+
+    ws['!autofilter'] = { ref: `A${baslikSatiri + 1}:U${sonVeri + 1}` }
+
     const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, 'Odeme Takip')
-    XLSX.writeFile(wb, `muhasebe_hizmet_bedeli_${yil}.xlsx`)
+    wb.Props = { Title: `Muhasebe Hizmet Bedeli Takibi ${yil}`, Subject: 'Müşteri bazlı ödeme özeti', Author: 'MUBİS ERP' }
+    XLSX.utils.book_append_sheet(wb, ws, 'Ödeme Özeti')
+
+    // Başlık satırını + ilk iki sütunu sabitle. xlsx-js-style "!freeze"
+    // yazmadığı için dosya üretildikten sonra sheetView'a pane eklenir.
+    const dosyaAdi = `muhasebe_hizmet_bedeli_${yil}.xlsx`
+    const mib = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    try {
+      const zip = await JSZip.loadAsync(mib)
+      const yol = 'xl/worksheets/sheet1.xml'
+      const dosya = zip.file(yol)
+      if (dosya) {
+        let xml = await dosya.async('string')
+        const pane = `<pane xSplit="2" ySplit="${veriBaslangic}" topLeftCell="C${veriBaslangic + 1}" activePane="bottomRight" state="frozen"/>`
+        const secim = `<selection pane="bottomRight" activeCell="C${veriBaslangic + 1}" sqref="C${veriBaslangic + 1}"/>`
+        if (/<sheetView[^>]*\/>/.test(xml)) {
+          xml = xml.replace(/<sheetView([^>]*)\/>/, `<sheetView$1>${pane}${secim}</sheetView>`)
+        } else {
+          xml = xml.replace(/<sheetView([^>]*)>/, `<sheetView$1>${pane}${secim}`)
+        }
+        zip.file(yol, xml)
+      }
+      const yeni = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      const url = URL.createObjectURL(yeni)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = dosyaAdi
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 4000)
+    } catch {
+      // Sabitleme eklenemezse normal dosya indirilir.
+      XLSX.writeFile(wb, dosyaAdi)
+    }
   }
 
   // ============ PDF AKTAR ============
+  // A4 YATAY (841.9 x 595.3 pt). Kenar 24 pt -> kullanilabilir ~794 pt.
+  // Sutun genislikleri ELLE sabitlenir ve toplam tam sayfaya oturur; boylece
+  // uzun tutar/isim/ay metinleri satiri TASIRMAZ (noWrap + ellipsize).
   const exportPDF = async () => {
-    const durumText = { odendi: 'Ödendi', kismi: 'Kısmi ödeme', tahsilat: 'Ödeme var', bekliyor: 'Bekliyor', geciken: 'Geciken', kapali: 'KAPALI', acilmadi: 'AÇILMADI', yeni: 'YENİ MÜŞTERİ', yok: '-' }
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
 
-    // Turkce karakter destekli font (yuklenemezse helvetica + ASCII yedegi)
     const font = await loadTurkishFont()
     const fontName = font ? 'DejaVuSans' : 'helvetica'
     if (font) {
       doc.addFileToVFS('DejaVuSans.ttf', font.base64)
+      // Aynı TTF hem normal hem BOLD olarak kaydedilir. autoTable başlık
+      // hücrelerini varsayılan olarak 'bold' çizer; yalnızca 'normal'
+      // kaydedildiğinde başlıkta Türkçe karakterler bozuluyordu (M■?teri).
       doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'normal')
+      doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'bold')
     }
     const t = (v) => (font || typeof v !== 'string') ? v : trAscii(v)
 
-    doc.setFont(fontName)
-    doc.setFontSize(14)
-    doc.setTextColor(30, 58, 138)
-    doc.text(t(`Muhasebe Hizmet Bedeli Takibi - ${yil}`), 40, 32)
-    doc.setFontSize(8)
-    doc.setTextColor(100)
-    doc.text(t(`Rapor Tarihi: ${new Date().toLocaleDateString('tr-TR')}`), 40, 46)
+    const SAYFA_W = doc.internal.pageSize.getWidth()
+    const SAYFA_H = doc.internal.pageSize.getHeight()
+    const KENAR = 24
 
-    const head = [t(['#', 'Adı Soyadı', 'Aylık Ücret', 'Defter Tasdik', 'Önceki Dönem', 'Dönem Borcu', 'Toplam Borç', ...AYLER, 'Ödenen', 'Kalan'])]
+    // --- Kisaltmalar: hucreye sigacak sekilde ---
+    // Ay hücresi tek karakter (açıklama alt legend'de)
+    const AY_KOD = {
+      odendi: { k: '✓', renk: [22, 163, 74] },
+      kismi: { k: 'K', renk: [202, 138, 4] },
+      tahsilat: { k: 'T', renk: [202, 138, 4] },
+      bekliyor: { k: 'B', renk: [202, 138, 4] },
+      geciken: { k: 'G', renk: [220, 38, 38] },
+      kapali: { k: '–', renk: [120, 120, 120] },
+      acilmadi: { k: '·', renk: [150, 150, 150] },
+      yeni: { k: 'Y', renk: [37, 99, 235] },
+      yok: { k: '', renk: [120, 120, 120] }
+    }
+    const ayKisa = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
+    // Tutar: kurus yok, binlik ayrac '; 0 -> '-'
+    const para = (n) => {
+      const v = Number(n || 0)
+      if (!v) return '-'
+      return Math.round(v).toLocaleString('tr-TR')
+    }
+    // Dar hucre (ay sutunu / alt toplam) icin: 1M+ -> 1,2M
+    const paraKisa = (n) => {
+      const v = Number(n || 0)
+      if (!v) return '-'
+      if (Math.abs(v) >= 1000000) return (v / 1000000).toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + 'M'
+      return Math.round(v).toLocaleString('tr-TR')
+    }
+    // Isim: hücreye sığacak şekilde kısalt (çok uzun unvanlar)
+    const isimKisa = (ad, maxKar = 22) => {
+      const s = String(ad || '').replace(/\s+/g, ' ').trim()
+      return s.length > maxKar ? s.slice(0, maxKar - 1).trimEnd() + '…' : s
+    }
+
+    // --- Baslik (her sayfada) ---
+    const baslikCiz = () => {
+      doc.setFont(fontName, 'normal')
+      doc.setFontSize(13)
+      doc.setTextColor(30, 58, 138)
+      doc.text(t(`Muhasebe Hizmet Bedeli Takibi — ${yil}`), KENAR, 26)
+      doc.setFontSize(7.5)
+      doc.setTextColor(110)
+      doc.text(t(`Rapor: ${new Date().toLocaleDateString('tr-TR')}  ·  ${rows.length} müşteri`), KENAR, 38)
+    }
+
+    // --- Sutun tanimlari: hepsi sabit, toplam = kullanilabilir genislik (794pt) ---
+    // 14+92+46+40+40+46+48+ (12x30=360) +46+50 = 782pt
+    const AY_W = 30
+    const kolonlar = [
+      { w: 14, halign: 'right' },   // 0 #
+      { w: 92, halign: 'left' },    // 1 Müşteri
+      { w: 46, halign: 'right' },   // 2 Aylık
+      { w: 40, halign: 'right' },   // 3 Tasdik
+      { w: 40, halign: 'right' },   // 4 Önceki
+      { w: 46, halign: 'right' },   // 5 Dönem
+      { w: 48, halign: 'right' },   // 6 Toplam
+      ...Array.from({ length: 12 }, () => ({ w: AY_W, halign: 'center' })), // 7-18
+      { w: 46, halign: 'right' },   // 19 Ödenen
+      { w: 50, halign: 'right' }    // 20 Kalan
+    ]
+    const toplamW = kolonlar.reduce((s, k) => s + k.w, 0)
+    const kullanilabilir = SAYFA_W - KENAR * 2
+    // Toplam sayfaya tam oturmuyorsa oransal daralt
+    const olcek = toplamW > kullanilabilir ? kullanilabilir / toplamW : 1
+    const columnStyles = {}
+    kolonlar.forEach((k, i) => {
+      columnStyles[i] = {
+        cellWidth: Math.floor(k.w * olcek * 100) / 100,
+        halign: k.halign,
+        overflow: 'ellipsize',
+        noWrap: true
+      }
+    })
+
+    const head = [[
+      t('#'), t('Müşteri'), t('Aylık'), t('Tasdik'), t('Önceki'),
+      t('Dönem'), t('Toplam'),
+      ...ayKisa.map(a => t(a)),
+      t('Ödenen'), t('Kalan')
+    ]]
+
     const body = rows.map((r, i) => [
       i + 1,
-      kisaAd(r.name || r.company || '-'),
-      r.aylikUcret > 0 ? fmt(r.aylikUcret) : '-',
-      r.defterTasdik > 0 ? fmt(r.defterTasdik) : '-',
-      r.oncekiKalan > 0 ? fmt(r.oncekiKalan) : '-',
-      fmt(r.donemBorc),
-      r.kalan !== 0 ? fmt(r.kalan) : '-',
-      ...AYLER.map((_, mi) => durumText[monthStatus(r, mi + 1)] || '-'),
-      r.odenen > 0 ? fmt(r.odenen) : '-',
-      r.donemBorc !== 0 ? fmt(r.donemBorc) : '-'
-    ]).map(row => row.map(t))
+      isimKisa(r.name || r.company || '-'),
+      para(r.aylikUcret),
+      para(r.defterTasdik),
+      para(r.oncekiKalan),
+      para(r.donemBorc),
+      para(r.kalan),
+      ...AYLER.map((_, mi) => {
+        const durum = monthStatus(r, mi + 1)
+        return (AY_KOD[durum] || AY_KOD.yok).k
+      }),
+      para(r.odenen),
+      para(r.donemBorc)
+    ].map(v => t(v)))
 
     const foot = [
-      ['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilatlar.map(x => x > 0 ? fmt(x) : '-'), fmt(aylikTahsilatToplam), ''].map(t),
-      ['', 'GENEL TOPLAM',
-        fmt(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0)),
-        fmt(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0)),
-        fmt(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0)),
-        fmt(donemBorcToplam),
-        fmt(kalanToplam),
-        ...AYLER.map(() => ''),
-        fmt(odenenToplam),
-        fmt(donemBorcToplam)
-      ].map(t)
+      [t(''), t('Aylık Tahsilat'), t(''), t(''), t(''), t(''), t(''),
+        ...aylikTahsilatlar.map(x => t(x > 0 ? paraKisa(x) : '-')), t(para(aylikTahsilatToplam)), t('')],
+      [t(''), t('GENEL TOPLAM'),
+        t(para(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0))),
+        t(para(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0))),
+        t(para(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0))),
+        t(para(donemBorcToplam)),
+        t(para(kalanToplam)),
+        ...AYLER.map(() => t('')),
+        t(para(odenenToplam)),
+        t(para(donemBorcToplam))]
     ]
+
+    const hucreRengi = (r, ayNo) => (AY_KOD[monthStatus(r, ayNo)] || AY_KOD.yok).renk
 
     autoTable(doc, {
       head,
       body,
       foot,
-      startY: 58,
-      styles: { font: fontName, fontSize: 6.5, cellPadding: 2 },
-      headStyles: { font: fontName, fillColor: [30, 58, 138], textColor: 255, fontSize: 6.5 },
-      footStyles: { font: fontName, fillColor: [30, 58, 95], textColor: 255, fontStyle: 'normal', fontSize: 6.5 },
-      columnStyles: {
-        0: { cellWidth: 18, halign: 'right' },
-        1: { cellWidth: 120 },
-        ...Array.from({ length: 12 }, (_, i) => ({ [i + 7]: { cellWidth: 30, halign: 'center' } })).reduce((a, b) => ({ ...a, ...b }), {}),
-        19: { halign: 'right' },
-        20: { halign: 'right', fontStyle: 'normal' }
+      startY: 46,
+      margin: { left: KENAR, right: KENAR, top: 46, bottom: 28 },
+      tableWidth: kullanilabilir,
+      styles: {
+        font: fontName,
+        fontSize: 6.6,
+        cellPadding: { top: 2.2, right: 2, bottom: 2.2, left: 2 },
+        overflow: 'ellipsize',
+        noWrap: true,
+        lineColor: [225, 232, 245],
+        lineWidth: 0.4,
+        valign: 'middle'
+      },
+      headStyles: {
+        font: fontName,
+        fontStyle: 'normal',
+        fillColor: [30, 58, 138],
+        textColor: 255,
+        fontSize: 6.2,
+        halign: 'center',
+        valign: 'middle',
+        cellPadding: { top: 3, right: 1.2, bottom: 3, left: 1.2 },
+        overflow: 'ellipsize',
+        noWrap: true
+      },
+      footStyles: {
+        font: fontName,
+        fontStyle: 'normal',
+        fillColor: [30, 58, 95],
+        textColor: 255,
+        fontSize: 5.8,
+        cellPadding: { top: 2.5, right: 1.2, bottom: 2.5, left: 1.2 },
+        overflow: 'ellipsize',
+        noWrap: true
+      },
+      columnStyles,
+      // Sayfa basina baslik + alt legend
+      didDrawPage: () => {
+        baslikCiz()
+        // Legend (kisaltma aciklamasi)
+        doc.setFont(fontName, 'normal')
+        doc.setFontSize(6.2)
+        doc.setTextColor(110)
+        const legend = '✓ Ödendi   K Kısmi   T Ödeme var   B Bekliyor   G Geciken   – Kapalı   · Açılmadı   Y Yeni müşteri   (tutarlar TL)'
+        doc.text(t(legend), KENAR, SAYFA_H - 12)
+        const sayfa = doc.internal.getNumberOfPages()
+        doc.text(t(`Sayfa ${sayfa}`), SAYFA_W - KENAR, SAYFA_H - 12, { align: 'right' })
       },
       didParseCell: (data) => {
-        // Geciken ay hucrelerini kirmizi vurgula
+        // Geciken/odenen ay hucrelerini renklendir
         if (data.section === 'body' && data.column.index >= 7 && data.column.index <= 18) {
           const r = rows[data.row.index]
           if (r) {
-            const durum = monthStatus(r, data.column.index - 6)
-            if (durum === 'geciken') data.cell.styles.textColor = [220, 38, 38]
-            else if (durum === 'odendi') data.cell.styles.textColor = [22, 163, 74]
-            else if (durum === 'bekliyor' || durum === 'kismi' || durum === 'tahsilat') data.cell.styles.textColor = [202, 138, 4]
+            data.cell.styles.textColor = hucreRengi(r, data.column.index - 6)
+            data.cell.styles.fontStyle = 'normal'
           }
+        }
+        // Musteri adi hucresi: sola yasli, tasma yok
+        if (data.section === 'body' && data.column.index === 1) {
+          data.cell.styles.halign = 'left'
+        }
+        // Kalan sutunu: 0 ise soluk
+        if (data.section === 'body' && data.column.index === 20) {
+          const r = rows[data.row.index]
+          if (r && Number(r.kalan) === 0) data.cell.styles.textColor = [150, 150, 150]
+          else data.cell.styles.textColor = [185, 28, 28]
         }
       }
     })
 
+    // Tek sayfaysa bile alt legend cizilsin (didDrawPage ilk sayfada da cagrilir)
     doc.save(`muhasebe_hizmet_bedeli_${yil}.pdf`)
+  }
+
+  // ============ ÖDEME TAKİP DÖKÜMLERİ ============
+  const odemeTakipExcel = () => {
+    const basliklar = ['#', 'Tarih', 'Müşteri', 'Dönem', 'Ücret Türü', 'Ödeme Şekli', 'Açıklama', 'Tutar (TL)']
+    const aoa = [
+      [`Ödeme Takip — ${odemeTakipDonemEtiketi}`],
+      [`Rapor tarihi: ${new Date().toLocaleDateString('tr-TR')}  ·  ${odemeTakipKayitlari.length} kayıt  ·  Toplam ₺ ${fmt(odemeTakipToplam)}`],
+      ['Tahsil edilen defter tasdik, muhasebe ücreti ve önceki dönem ödemeleri tahsil tarihine göre listelenir.'],
+      [],
+      basliklar,
+      ...odemeTakipKayitlari.map((k, i) => [
+        i + 1, k.tarih?.etiket || '-', k.musteri, k.donem, k.tur, k.sekil, k.aciklama, k.tutar
+      ]),
+      ['', '', '', '', '', '', 'GENEL TOPLAM', odemeTakipToplam]
+    ]
+    const ws = XLSX.utils.aoa_to_sheet(aoa, { cellStyles: true })
+    const veriBaslangic = 5
+    const sonVeri = veriBaslangic + odemeTakipKayitlari.length - 1
+    const setStil = (r, c, stil) => {
+      const adres = XLSX.utils.encode_cell({ r, c })
+      if (!ws[adres]) ws[adres] = { t: 's', v: '' }
+      ws[adres].s = { ...(ws[adres].s || {}), ...stil }
+    }
+    ws['!cols'] = [
+      { wch: 5 }, { wch: 13 }, { wch: 38 }, { wch: 22 },
+      { wch: 18 }, { wch: 15 }, { wch: 30 }, { wch: 16 }
+    ]
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: 7 } }
+    ]
+    setStil(0, 0, { font: { bold: true, sz: 14, color: { rgb: '1E3A8A' } }, alignment: { vertical: 'center' } })
+    setStil(1, 0, { font: { sz: 10, color: { rgb: '6E6E6E' } } })
+    setStil(2, 0, { font: { sz: 9, color: { rgb: '6E6E6E' } } })
+    for (let c = 0; c < basliklar.length; c++) {
+      setStil(4, c, {
+        font: { bold: true, color: { rgb: 'FFFFFF' } },
+        fill: { fgColor: { rgb: '1E3A8A' } },
+        alignment: { horizontal: c === 7 ? 'right' : 'left', vertical: 'center' }
+      })
+    }
+    const paraFormati = '#,##0.00;[Red]-#,##0.00;"-"'
+    for (let r = veriBaslangic; r <= sonVeri + 1; r++) {
+      const adres = XLSX.utils.encode_cell({ r, c: 7 })
+      if (!ws[adres]) ws[adres] = { t: 'n', v: 0 }
+      ws[adres].z = paraFormati
+      if (r === sonVeri + 1) {
+        for (let c = 0; c < basliklar.length; c++) {
+          setStil(r, c, { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '1E3A5F' } } })
+        }
+      }
+    }
+    ws['!autofilter'] = { ref: `A5:H${Math.max(sonVeri + 1, 5)}` }
+    const wb = XLSX.utils.book_new()
+    wb.Props = { Title: `Ödeme Takip ${odemeTakipDonemEtiketi}`, Subject: 'Tahsil edilen defter tasdik ve muhasebe ücretleri', Author: 'MUBİS ERP' }
+    XLSX.utils.book_append_sheet(wb, ws, 'Ödeme Takip')
+    XLSX.writeFile(wb, `${odemeTakipDosyaAdi}.xlsx`)
+  }
+
+  const odemeTakipPDF = async () => {
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
+    const font = await loadTurkishFont()
+    const fontName = font ? 'DejaVuSans' : 'helvetica'
+    if (font) {
+      doc.addFileToVFS('DejaVuSans.ttf', font.base64)
+      doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'normal')
+      doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'bold')
+    }
+    const t = (v) => (font || typeof v !== 'string') ? v : trAscii(v)
+    const KENAR = 28
+    const baslikCiz = () => {
+      doc.setFont(fontName, 'normal')
+      doc.setFontSize(13)
+      doc.setTextColor(30, 58, 138)
+      doc.text(t(`Ödeme Takip — ${odemeTakipDonemEtiketi}`), KENAR, 26)
+      doc.setFontSize(8)
+      doc.setTextColor(110)
+      doc.text(t(`Rapor: ${new Date().toLocaleDateString('tr-TR')}  ·  ${odemeTakipKayitlari.length} kayıt  ·  Toplam ₺ ${fmt(odemeTakipToplam)}`), KENAR, 39)
+      doc.text(t('Tahsil edilen defter tasdik, muhasebe ücreti ve önceki dönem ödemeleri tahsil tarihine göredir.'), KENAR, 51)
+    }
+    autoTable(doc, {
+      startY: 62,
+      head: [[t('#'), t('Tarih'), t('Müşteri'), t('Dönem'), t('Ücret Türü'), t('Ödeme Şekli'), t('Açıklama'), t('Tutar (TL)')]],
+      body: odemeTakipKayitlari.map((k, i) => [
+        String(i + 1), t(k.tarih?.etiket || '-'), t(k.musteri), t(k.donem),
+        t(k.tur), t(k.sekil), t(k.aciklama), fmt(k.tutar)
+      ]),
+      foot: [['', '', '', '', '', '', t('GENEL TOPLAM'), fmt(odemeTakipToplam)]],
+      theme: 'grid',
+      styles: { font: fontName, fontSize: 8, cellPadding: 4, overflow: 'line' },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold' },
+      footStyles: { fillColor: [30, 58, 95], textColor: 255, fontStyle: 'bold' },
+      columnStyles: {
+        0: { cellWidth: 26, halign: 'right' },
+        1: { cellWidth: 60 },
+        2: { cellWidth: 175 },
+        3: { cellWidth: 110 },
+        4: { cellWidth: 95 },
+        5: { cellWidth: 80 },
+        6: { cellWidth: 130 },
+        7: { cellWidth: 90, halign: 'right' }
+      },
+      margin: { left: KENAR, right: KENAR, top: 62, bottom: 30 },
+      didDrawPage: baslikCiz
+    })
+    const sayfaSayisi = doc.internal.getNumberOfPages()
+    for (let i = 1; i <= sayfaSayisi; i++) {
+      doc.setPage(i)
+      doc.setFont(fontName, 'normal')
+      doc.setFontSize(7.5)
+      doc.setTextColor(120)
+      doc.text(t(`Sayfa ${i}/${sayfaSayisi}`), doc.internal.pageSize.getWidth() - KENAR, doc.internal.pageSize.getHeight() - 12, { align: 'right' })
+    }
+    doc.save(`${odemeTakipDosyaAdi}.pdf`)
   }
 
   const hucreStil = (durum) => {
@@ -918,18 +1958,58 @@ export default function OdemeTakip() {
     if (channel === 'whatsapp') {
       const settings = await getSettings()
       if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
-      const sonuc = await sendShareDocumentsViaWhatsApp({ phone: adresler[0], message: mesaj, settings, fallbackOnHelperFailure: false })
-      if (sonuc?.ok === false) throw new Error(sonuc.not || sonuc.reason || 'WhatsApp gönderimi doğrulanamadı')
-      if (getWhatsAppChannel(settings) === 'web') {
-        await logWhatsAppWebSend({ clientId: item.clientId, beyanType: 'muhasebe_borc', documentType: mod === 'test' ? 'test' : 'borc_bildirimi', target: adresler[0], status: sonuc?.otomatik ? 'sent' : 'pending' })
-        if (!sonuc?.otomatik) return { durum: 'bekliyor_onay', aciklama: 'WhatsApp açıldı; gönderim doğrulanmadı' }
+      // 2.8.434: Müşterinin TÜM WhatsApp numaralarına gönderilir (ana numara +
+      // iletişim kartındaki ek numaralar). Önceden yalnızca ilk numaraya
+      // gidiyordu; ek numaralar sessizce atlanıyordu.
+      const webKanal = getWhatsAppChannel(settings) === 'web'
+      let basariliTel = 0
+      let otomatikTel = 0
+      const telHatalar = []
+      let sonTeslim = 'gonderildi'
+      for (const adres of adresler) {
+        if (durduruldu()) break
+        try {
+          const sonuc = await sendShareDocumentsViaWhatsApp({ phone: adres, message: mesaj, settings, fallbackOnHelperFailure: false })
+          if (sonuc?.ok === false) {
+            if (webKanal) {
+              await logWhatsAppWebSend({
+                clientId: item.clientId, beyanType: 'muhasebe_borc',
+                documentType: mod === 'test' ? 'test' : 'borc_bildirimi',
+                target: adres, status: 'failed',
+                errorMessage: sonuc.not || sonuc.reason || 'Gonderim dogrulanamadi'
+              }).catch(() => {})
+            }
+            telHatalar.push(`${adres}: ${sonuc.not || sonuc.reason || 'doğrulanamadı'}`)
+            continue
+          }
+          basariliTel++
+          if (sonuc?.otomatik !== false) otomatikTel++
+          if (sonuc?.teslimDurumu && sonuc.teslimDurumu !== 'bekliyor') sonTeslim = sonuc.teslimDurumu
+          if (webKanal) {
+            await logWhatsAppWebSend({
+              clientId: item.clientId, beyanType: 'muhasebe_borc',
+              documentType: mod === 'test' ? 'test' : 'borc_bildirimi',
+              target: adres, status: sonuc?.otomatik ? 'sent' : 'pending'
+            })
+          }
+        } catch (e) {
+          telHatalar.push(`${adres}: ${e?.message || 'gönderilemedi'}`)
+        }
+      }
+      if (!basariliTel) {
+        throw new Error(telHatalar[0] || 'WhatsApp gönderimi doğrulanamadı')
+      }
+      if (webKanal && !otomatikTel) {
+        return { durum: 'bekliyor_onay', aciklama: 'WhatsApp açıldı; gönderim doğrulanmadı' }
       }
       // 2.8.394: teslim durumu (gonderildi / iletildi / okundu) kuyruk satirina
       // tasinir; arayuz WhatsApp'taki gibi tik gosterir.
       return {
-        durum: 'gonderildi',
-        teslim: sonuc?.teslimDurumu || 'gonderildi',
-        aciklama: '',
+        durum: telHatalar.length ? 'kismi' : 'gonderildi',
+        teslim: sonTeslim,
+        aciklama: telHatalar.length
+          ? `${basariliTel}/${adresler.length} numaraya gönderildi. ${telHatalar[0]}`
+          : (adresler.length > 1 ? `${adresler.length} numaraya gönderildi` : ''),
       }
     }
     let basarili = 0
@@ -1029,58 +2109,110 @@ export default function OdemeTakip() {
   }
 
   return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-[1800px] mx-auto px-3 sm:px-4 lg:px-6 py-8">
       {/* Baslik ve kontroller */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-2">
-        <div>
-          <h1 className="text-3xl font-bold text-white flex items-center gap-3">
-            <DollarSign className="w-8 h-8 text-yellow-400" />
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+        <div className="shrink-0">
+          <h1 className="text-2xl xl:text-3xl font-bold text-white flex items-center gap-2.5">
+            <DollarSign className="w-7 h-7 text-yellow-400 shrink-0" />
             <span>Muhasebe Hizmet Bedeli Takibi</span>
           </h1>
-          <p className="text-gray-400 mt-1">Müşterilerinizin aylık muhasebe ödemelerini kolayca takip edin.</p>
+          <p className="text-gray-400 mt-1 text-sm">Müşterilerinizin aylık muhasebe ödemelerini kolayca takip edin.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 min-w-0">
           <select value={yil} onChange={(e) => { setYil(Number(e.target.value)); setSelectedIds([]) }}
-            className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400">
+            className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400 shrink-0 whitespace-nowrap">
             {Array.from({ length: 4 }, (_, i) => nowY - 2 + i).map(y => <option key={y} value={y}>{y}</option>)}
           </select>
           <button onClick={() => setBuAyVurgu(!buAyVurgu)}
-            className={`px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${buAyVurgu ? 'bg-yellow-500/20 border-yellow-500/50 text-yellow-400' : 'bg-blue-900/30 border-blue-700/50 text-gray-300 hover:text-white'}`}>
+            className={`px-3 py-2 rounded-lg text-sm font-medium border transition-colors shrink-0 whitespace-nowrap ${buAyVurgu ? 'bg-yellow-500/20 border-yellow-500/50 text-yellow-400' : 'bg-blue-900/30 border-blue-700/50 text-gray-300 hover:text-white'}`}>
             Bu Ay
           </button>
           <select value={filter} onChange={(e) => setFilter(e.target.value)}
-            className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400">
+            className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400 shrink-0 whitespace-nowrap">
             <option value="all">Tümü</option>
             <option value="borcu_var">Borçlu</option>
             <option value="borcu_yok">Borcu Yok</option>
           </select>
+          <button onClick={mesajListesiniAc} className="bg-blue-800/60 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-blue-700 border border-blue-600/50 transition-colors shrink-0 whitespace-nowrap"
+            title="Ödeme mesajlarının kime, hangi tarih/saatte ve hangi kanaldan gönderildiğini gösterir">
+            <MessageCircle className="w-4 h-4 shrink-0" /> Gönd.Mesaj
+          </button>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setUstDokumKonum({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right) })
+                setUstDokumAcik(v => !v)
+              }}
+              aria-expanded={ustDokumAcik}
+              className="bg-indigo-600 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-indigo-500 transition-colors shrink-0 whitespace-nowrap">
+              <Download className="w-4 h-4 shrink-0" /> Döküm
+              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${ustDokumAcik ? 'rotate-180' : ''}`} />
+            </button>
+            {ustDokumAcik && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setUstDokumAcik(false)} />
+                <div
+                  className="fixed w-44 rounded-lg border border-blue-600/50 bg-blue-950 shadow-2xl overflow-hidden z-50"
+                  style={{ top: `${ustDokumKonum.top}px`, right: `${ustDokumKonum.right}px` }}
+                >
+                  <button type="button" onClick={() => { setUstDokumAcik(false); exportExcel() }}
+                    className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-white hover:bg-green-600/40 transition-colors text-left">
+                    <FileSpreadsheet className="w-4 h-4 text-green-400" /> Excel Döküm
+                  </button>
+                  <button type="button" onClick={() => { setUstDokumAcik(false); exportPDF() }}
+                    className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-white hover:bg-red-600/40 transition-colors text-left border-t border-blue-700/40">
+                    <FileText className="w-4 h-4 text-red-400" /> PDF Döküm
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+          <button
+            onClick={() => {
+              setOdemeTakipYil(nowY)
+              setOdemeTakipAy(String(nowM))
+              setOdemeTakipTur('tumu')
+              setOdemeTakipDokumAcik(false)
+              setOncekiModalId(null)
+              setTasdikModalId(null)
+              setFeeModal(null)
+              setOdemeModal(null)
+              setMesajListesiAcik(false)
+              setShowLinkModal(false)
+              setOdemeTakipModal(true)
+            }}
+            className="bg-yellow-500 text-blue-950 px-3 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 hover:bg-yellow-400 transition-colors shrink-0 whitespace-nowrap"
+            title="Seçilen yıl ve ayda alınan defter tasdik, muhasebe ve önceki dönem ödemelerini listeler"
+          >
+            <CreditCard className="w-4 h-4 shrink-0" /> Ödeme Takip
+          </button>
+          <button
+            onClick={yedekleriAc}
+            className="bg-blue-800/60 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-blue-700 border border-blue-600/50 transition-colors shrink-0 whitespace-nowrap"
+            title="Silinen veya değişen ödeme ve ücret kayıtlarını yedekten geri yükleyin"
+          >
+            <Clock className="w-4 h-4 shrink-0" /> Yedekler
+          </button>
           {selectedIds.length > 0 && (
             <>
               <button onClick={() => handleTopluGonder('whatsapp')} disabled={topluGonderiyor}
-                className="bg-green-600 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-green-500 disabled:opacity-50 transition-colors">
-                <MessageCircle className="w-4 h-4" /> {topluGonderiyor ? 'Gönderiliyor...' : `WhatsApp (${selectedIds.length})`}
+                className="bg-green-600 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-green-500 disabled:opacity-50 transition-colors shrink-0 whitespace-nowrap">
+                <MessageCircle className="w-4 h-4 shrink-0" /> {topluGonderiyor ? 'Gönderiliyor...' : `WhatsApp (${selectedIds.length})`}
               </button>
               <button onClick={() => handleTopluGonder('email')} disabled={topluGonderiyor}
-                className="bg-blue-500 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-blue-400 disabled:opacity-50 transition-colors">
-                <Mail className="w-4 h-4" /> {topluGonderiyor ? 'Gönderiliyor...' : `Mail (${selectedIds.length})`}
+                className="bg-blue-500 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 hover:bg-blue-400 disabled:opacity-50 transition-colors shrink-0 whitespace-nowrap">
+                <Mail className="w-4 h-4 shrink-0" /> {topluGonderiyor ? 'Gönderiliyor...' : `Mail (${selectedIds.length})`}
               </button>
             </>
           )}
-          <button onClick={mesajListesiniAc} className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-blue-700 border border-blue-600/50 transition-colors"
-            title="Ödeme mesajlarının kime, hangi tarih/saatte ve hangi kanaldan gönderildiğini gösterir">
-            <MessageCircle className="w-4 h-4" /> Gönderilen Mesajlar
-          </button>
-          <button onClick={exportExcel} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-green-500 transition-colors">
-            <FileSpreadsheet className="w-4 h-4" /> Excel
-          </button>
-          <button onClick={exportPDF} className="bg-red-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-red-400 transition-colors">
-            <FileText className="w-4 h-4" /> PDF
-          </button>
         </div>
       </div>
 
       {bildirimSonuc && (
-        <div className="mb-4 rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-3 text-sm text-green-200">
+        <div id="odeme-islem-sonuc" className="mb-4 rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-3 text-sm text-green-200">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="font-semibold text-green-100">{bildirimSonuc.baslik}</p>
@@ -1096,6 +2228,19 @@ export default function OdemeTakip() {
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {topluBekleyenOzet.length > 0 && (
+        <div className="mb-4 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
+          <p className="font-semibold text-cyan-50">Toplu ödemede bekleyen {topluBekleyenOzet.reduce((t, x) => t + (Array.isArray(x.odemeler) ? x.odemeler.length : 0), 0)} ödeme var</p>
+          <p className="mt-1 text-xs text-cyan-100/80">
+            {topluBekleyenOzet.map(x => {
+              const m = musteriById.get(String(x.clientId))
+              return `${m ? (m.company || m.name) : `Müşteri #${x.clientId}`} (${x.odemeler.length})`
+            }).join(', ')}
+            {" — ilgili müşterinin ödeme penceresinde “Şimdi Tek Mesajla Gönder”e basınca biriken ödemeler tek WhatsApp mesajıyla gider; ya da aynı müşteriye “Toplu ödeme” işaretsiz yeni ödeme girince otomatik gönderilir."}
+          </p>
         </div>
       )}
 
@@ -1215,7 +2360,7 @@ export default function OdemeTakip() {
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px]" style={{ left: 558 }}>Dönem Borcu</th>
                 <th className="lg:sticky z-10 bg-[#274a8f] px-3 py-3 text-right min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)]" style={{ left: 668 }}>Toplam Borç</th>
                 {AYLER.map((ay, i) => (
-                  <th key={ay} className={`px-2 py-3 text-center ${buAyVurgu && yil === nowY && i + 1 === nowM ? 'bg-yellow-500/10 text-yellow-400 ring-1 ring-inset ring-yellow-500/30' : ''}`}>{ay}</th>
+                  <th key={ay} className={`px-2 py-3 text-center min-w-[56px] ${buAyVurgu && yil === nowY && i + 1 === nowM ? 'bg-yellow-500/10 text-yellow-400 ring-1 ring-inset ring-yellow-500/30' : ''}`}>{ay}</th>
                 ))}
                 <th className="px-3 py-3 text-right">Ödenen</th>
                 <th className="px-3 py-3 text-right">Kalan</th>
@@ -1242,7 +2387,7 @@ export default function OdemeTakip() {
                       </div>
                     </td>
                     <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-gray-300 whitespace-nowrap min-w-[110px]" style={{ left: 228 }}>
-                      <button type="button" onClick={() => openFeeModal(r, 'aylik_ucret')} title="Aylık ücreti düzenle"
+                      <button type="button" onClick={() => openFeeModal(r, 'aylik_ucret')} title="Aylık ücret tarifesini düzenle (ödeme kaydı için ay hücresine tıklayın)"
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-blue-700/40 hover:text-white transition-colors">
                         {r.aylikUcret > 0 ? `₺ ${fmt(r.aylikUcret)}` : <span className="text-gray-600">-</span>}
                         <Pencil className="w-3 h-3 text-blue-300/70" />
@@ -1263,7 +2408,7 @@ export default function OdemeTakip() {
                         }
                         return <span className="text-gray-600">-</span>
                       })()}
-                      <button type="button" onClick={() => openFeeModal(r, 'defter_tasdik_ucreti')} title="Defter tasdik tutarını düzenle"
+                      <button type="button" onClick={() => openFeeModal(r, 'defter_tasdik_ucreti')} title="Defter tasdik tutarını düzenle (yıl bazlı borç ve ödeme için tutara tıklayın)"
                         className="inline-flex items-center p-1 rounded text-blue-300/70 hover:text-blue-300 hover:bg-blue-700/40 transition-colors">
                         <Pencil className="w-3 h-3" />
                       </button>
@@ -1273,7 +2418,7 @@ export default function OdemeTakip() {
                         className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 hover:bg-blue-700/40 rounded px-1.5 py-0.5 transition-colors">
                         ₺ {fmt(r.oncekiKalan)} <Plus className="w-3 h-3 text-green-400" />
                       </button>
-                      <button type="button" onClick={() => openFeeModal(r, 'onceki_donem_borc')} title="Önceki dönem borcu tutarını düzenle"
+                      <button type="button" onClick={() => openFeeModal(r, 'onceki_donem_borc')} title="Önceki dönem borcu tutarını düzenle (yıl bazlı borç ve ödeme için tutara tıklayın)"
                         className="inline-flex items-center p-1 rounded text-blue-300/70 hover:text-blue-300 hover:bg-blue-700/40 transition-colors">
                         <Pencil className="w-3 h-3" />
                       </button>
@@ -1296,7 +2441,7 @@ export default function OdemeTakip() {
                         <td key={m} className={`px-1 py-2 text-center ${buAyVurgu && yil === nowY && m === nowM ? 'bg-yellow-500/5' : ''}`}>
                           {durum === 'acilmadi' ? <span className="text-xs font-semibold text-gray-400" title="Şirket bu ayda açılmamış / açılış ayı — ücret tahakkuku yok">AÇILMADI</span> : durum === 'kapali' ? <span className="text-xs font-semibold text-gray-400" title="İşyeri kapanışından sonraki ay">KAPALI</span> : durum === 'yeni' ? <span className="text-[10px] font-semibold text-blue-300" title="Ücret başlangıcından önceki ay; başka muhasebeciden devralınmış">YENİ MÜŞTERİ</span> : <button
                             onClick={() => openOdemeModal(r, m)}
-                            title={`${AYLER[m - 1]} ${yil} - ${durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi görebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - ayrıntıları göster' : durum === 'tahsilat' ? 'Ödeme kaydı var; dönem ücreti belirlenmemiş' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}`}
+                            title={`${AYLER[m - 1]} ${yil} - ${durum === 'odendi' ? 'Ödendi - tıklayıp kayıtlı ödemeyi düzeltebilirsiniz' : durum === 'kismi' ? 'Kısmi ödeme yapıldı - tıklayıp kayıtlı ödemeleri düzeltebilirsiniz' : durum === 'tahsilat' ? 'Ödeme kaydı var - tıklayıp kayıtlı ödemeyi düzeltebilirsiniz' : durum === 'bekliyor' ? 'Bekliyor - tıklayıp ödeme kaydı girin' : durum === 'geciken' ? 'Geciken - tıklayıp ödeme kaydı girin' : 'Ödeme kaydı ekle'}`}
                             className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center transition-all ${hucreStil(durum)} hover:bg-blue-700/40 hover:scale-110 cursor-pointer`}
                           >
                             <HucreIkon durum={durum} />
@@ -1343,14 +2488,14 @@ export default function OdemeTakip() {
                 <td className={`px-3 py-2 text-right whitespace-nowrap font-bold ${altToplamlar.kalan > 0 ? 'text-red-400' : altToplamlar.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`}>
                   {altToplamlar.kalan !== 0 ? `₺ ${fmt(altToplamlar.kalan)}` : '-'}
                 </td>              </tr>
-              <tr className="bg-blue-900/50 border-t-2 border-blue-700/40 text-xs">
+              <tr className="bg-blue-900/50 border-t-2 border-blue-700/40 text-[10px] sm:text-xs">
                 <td colSpan="7" className="px-3 py-2 text-right text-gray-400 whitespace-nowrap">Aylık Tahsilat →</td>
                 {aylikTahsilatlar.map((toplam, mi) => (
-                  <td key={mi} className={`px-1 py-2 text-center whitespace-nowrap ${toplam > 0 ? 'text-green-400 font-semibold' : 'text-gray-600'} ${buAyVurgu && yil === nowY && mi + 1 === nowM ? 'bg-yellow-500/5' : ''}`}>
-                    {toplam > 0 ? fmt(toplam) : '-'}
+                  <td key={mi} className={`px-0.5 py-2 text-center whitespace-nowrap tabular-nums leading-tight ${toplam > 0 ? 'text-green-400 font-semibold' : 'text-gray-600'} ${buAyVurgu && yil === nowY && mi + 1 === nowM ? 'bg-yellow-500/5' : ''}`}>
+                    {toplam > 0 ? fmtKisa(toplam) : '-'}
                   </td>
                 ))}
-                <td className="px-3 py-2 text-right text-green-400 font-bold whitespace-nowrap">{fmt(aylikTahsilatToplam)}</td>
+                <td className="px-2 py-2 text-right text-green-400 font-bold whitespace-nowrap tabular-nums">{fmtKisa(aylikTahsilatToplam)}</td>
                 <td></td>
               </tr>
             </tfoot>
@@ -1394,16 +2539,16 @@ export default function OdemeTakip() {
           </div>
         </div>
       </div>
-      <p className="text-gray-500 text-xs mt-2">Ay hücresine tıklayarak o ay için ödeme kaydı girebilirsiniz. Müşteri adının yanındaki kart simgesi online ödeme linki gönderir.</p>
+      <p className="text-gray-500 text-xs mt-2">Ay hücresine tıklayarak o ay için ödeme kaydı girebilirsiniz. Açılan penceredeki <span className="text-blue-300">Bu dönem için kayıtlı ödemeler</span> listesinde satıra veya <span className="text-blue-300">Düzelt</span> düğmesine dokunarak mevcut ödemeyi düzeltebilirsiniz. Defter Tasdik ve Önceki Dönem pencerelerinde de her yılın altında kayıtlı ödemeler ve Düzelt düğmesi görünür. Müşteri adının yanındaki kart simgesi online ödeme linki gönderir.</p>
 
       {oncekiModalRow && !feeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setOncekiModalId(null)}>
-          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
               <div><h3 className="text-lg font-bold text-white">Önceki Dönem Borçları</h3><p className="text-sm text-gray-400">{oncekiModalRow.name || oncekiModalRow.company}</p></div>
               <button type="button" onClick={() => setOncekiModalId(null)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
             </div>
-            <div className="p-5 space-y-3">
+            <div className="p-5 space-y-3 overflow-y-auto">
               <div className="flex justify-between text-sm text-gray-300"><span>Yıl</span><span>Kalan borç</span></div>
               {oncekiModalRow.gecmisYillar.length === 0 && <p className="text-sm text-gray-400">Yıl bazında borç bulunmuyor.</p>}
               {oncekiModalRow.gecmisYillar.map(kayit => (
@@ -1415,8 +2560,32 @@ export default function OdemeTakip() {
                     {kayit.tasdikKalemleri?.map(tasdik => (
                       <p key={tasdik.donem} className="text-xs text-yellow-300">{tasdik.donem}: kalan ₺ {fmt(tasdik.kalan)}</p>
                     ))}
+                    {(() => {
+                      const odemeler = donemOdemeleri(oncekiModalRow.clientPayments, `Onceki Donem ${kayit.yil}`)
+                      if (!odemeler.length) return null
+                      return (
+                        <div className="mt-1.5 space-y-1 border-t border-blue-700/30 pt-1.5">
+                          {odemeler.map(mp => (
+                            <div key={mp.id} className="flex items-center gap-2 text-[11px] text-gray-400">
+                              <span className="truncate">{mp.odeme_tarihi || '-'} • ₺ {fmt(mp.tutar)}</span>
+                              <button type="button" onClick={() => openKayitDuzenle(oncekiModalRow, `Onceki Donem ${kayit.yil}`, mp)}
+                                className="inline-flex shrink-0 items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-200 hover:bg-blue-500/20">
+                                <Pencil className="w-3 h-3" /> Düzelt
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {kayit.manuel && (
+                      <button type="button" onClick={() => openFeeModal(oncekiModalRow, 'onceki_borc_yillari', { yil: kayit.yil })}
+                        title={`${kayit.yil} elle girilen borcu düzenle`} aria-label={`${kayit.yil} elle girilen borcu düzenle`}
+                        className="inline-flex items-center justify-center rounded-lg border border-blue-500/40 bg-blue-500/10 p-1.5 text-blue-200 hover:bg-blue-500/20">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>
                     <button type="button" onClick={() => openOdemeModal(oncekiModalRow, `Onceki Donem ${kayit.yil}`)}
                       className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
@@ -1447,12 +2616,12 @@ export default function OdemeTakip() {
       {/* Defter Tasdik borçları: yıl yıl listelenir, seçilen yıla ödeme girilir */}
       {tasdikModalRow && !feeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setTasdikModalId(null)}>
-          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
               <div><h3 className="text-lg font-bold text-white">Defter Tasdik Borçları</h3><p className="text-sm text-gray-400">{tasdikModalRow.name || tasdikModalRow.company}</p></div>
               <button type="button" onClick={() => setTasdikModalId(null)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
             </div>
-            <div className="p-5 space-y-3">
+            <div className="p-5 space-y-3 overflow-y-auto">
               <div className="flex justify-between text-sm text-gray-300"><span>Yıl</span><span>Kalan borç</span></div>
               {tasdikKayitlari(tasdikModalRow).length === 0 && <p className="text-sm text-gray-400">Defter tasdik kaydı bulunmuyor.</p>}
               {tasdikKayitlari(tasdikModalRow).map(kayit => (
@@ -1460,8 +2629,30 @@ export default function OdemeTakip() {
                   <div>
                     <span className="text-white">{kayit.yil}</span>
                     <p className="text-xs text-gray-400">Borç ₺ {fmt(kayit.borc)} • Ödenen ₺ {fmt(kayit.odenen)}</p>
+                    {(() => {
+                      const odemeler = donemOdemeleri(tasdikModalRow.clientPayments, kayit.donem)
+                      if (!odemeler.length) return null
+                      return (
+                        <div className="mt-1.5 space-y-1 border-t border-blue-700/30 pt-1.5">
+                          {odemeler.map(mp => (
+                            <div key={mp.id} className="flex items-center gap-2 text-[11px] text-gray-400">
+                              <span className="truncate">{mp.odeme_tarihi || '-'} • ₺ {fmt(mp.tutar)}</span>
+                              <button type="button" onClick={() => openKayitDuzenle(tasdikModalRow, kayit.donem, mp)}
+                                className="inline-flex shrink-0 items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-200 hover:bg-blue-500/20">
+                                <Pencil className="w-3 h-3" /> Düzelt
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button type="button" onClick={() => openFeeModal(tasdikModalRow, 'defter_tasdik_ucreti', { yil: kayit.yil })}
+                      title={`${kayit.yil} defter tasdik ücretini düzenle`} aria-label={`${kayit.yil} defter tasdik ücretini düzenle`}
+                      className="inline-flex items-center justify-center rounded-lg border border-blue-500/40 bg-blue-500/10 p-1.5 text-blue-200 hover:bg-blue-500/20">
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                     <span className="text-red-300">₺ {fmt(kayit.kalan)}</span>
                     <button type="button" onClick={() => { setTasdikModalId(null); openOdemeModal(tasdikModalRow, kayit.donem, { defterMesaji: tasdikMesaj }) }}
                       className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500">
@@ -1577,13 +2768,14 @@ export default function OdemeTakip() {
 
       {/* Odeme Kaydi Modal */}
       {odemeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setOdemeModal(null)}>
-          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-5 border-b border-blue-700/30">
-              <h3 className="text-lg font-bold text-white">Ödeme Kaydı - {kalemBaslik(odemeModal.kalem)}</h3>
-              <button onClick={() => setOdemeModal(null)} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={kapatOdemeModal}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
+              <h3 className="text-lg font-bold text-white">{duzenlenenOdeme ? 'Ödeme Düzelt' : 'Ödeme Kaydı'} - {kalemBaslik(odemeModal.kalem)}</h3>
+              <button onClick={kapatOdemeModal} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
             </div>
-            <form onSubmit={saveOdeme} className="p-5 space-y-4">
+            <form onSubmit={saveOdeme} className="flex min-h-0 flex-1 flex-col">
+              <div ref={odemeFormRef} className="p-5 space-y-4 overflow-y-auto">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs text-gray-400">Müşteri</p>
@@ -1596,6 +2788,44 @@ export default function OdemeTakip() {
                   </div>
                 )}
               </div>
+              {duzenlenenOdeme && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  <span className="font-semibold">Mevcut ödeme düzeltiliyor.</span> Güncelle'ye basınca yeni kayıt oluşmaz; bu ödeme güncellenir. Mesaj gönderimi varsayılan olarak kapalıdır.
+                  <button type="button" onClick={iptalOdemeDuzenle} className="ml-2 underline hover:text-amber-100">düzenlemeyi bırak</button>
+                </div>
+              )}
+              {odemeModal.mevcut?.length > 0 && (
+                <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 p-3">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-gray-300">Bu dönem için kayıtlı ödemeler</p>
+                    <span className="rounded-full bg-blue-700/40 px-2 py-0.5 text-[10px] font-semibold text-blue-200">{odemeModal.mevcut.length}</span>
+                  </div>
+                  <p className="mb-2 text-[11px] text-gray-500">Düzeltmek için satıra veya kalem simgesine dokunun.</p>
+                  <div className="space-y-1">
+                    {odemeModal.mevcut.map(mp => (
+                      <div key={mp.id} role="button" tabIndex={0}
+                        onClick={() => openOdemeDuzenle(mp)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openOdemeDuzenle(mp) } }}
+                        className={`flex items-center justify-between gap-2 text-sm rounded px-2 py-1 cursor-pointer hover:bg-blue-500/10 ${duzenlenenOdeme?.id === mp.id ? 'bg-amber-500/10 ring-1 ring-amber-500/30' : ''}`}>
+                        <span className="text-gray-300 truncate">
+                          {mp.odeme_tarihi || '-'} • {mp.odeme_tipi === 'eft' ? 'EFT/Havale' : mp.odeme_tipi === 'kredi_karti' ? 'Kredi Kartı' : 'Nakit'}
+                          {mp.aciklama ? <span className="text-gray-500"> • {mp.aciklama}</span> : null}
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          <span className="text-green-400 font-medium">{fmt(mp.tutar)} TL</span>
+                          <span className="inline-flex items-center gap-1 rounded bg-blue-500/10 px-1.5 py-1 text-[11px] font-medium text-blue-200">
+                            <Pencil className="w-3 h-3" /> Düzelt
+                          </span>
+                          <button type="button" onClick={(e) => { e.stopPropagation(); handleSilPayment(mp.id) }} title="Ödemeyi Sil"
+                            className="text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded p-1 transition-colors">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="text-xs text-gray-400 block mb-2">Ödeme Türü</label>
                 <div className="grid grid-cols-3 gap-2">
@@ -1615,7 +2845,7 @@ export default function OdemeTakip() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs text-gray-400">Tutar (TL)</span>
-                <input type="text" inputMode="decimal" value={odemeForm.tutar} required
+                <input ref={odemeTutarRef} type="text" inputMode="decimal" value={odemeForm.tutar} required
                   onChange={(e) => setOdemeForm(f => ({ ...f, tutar: hamTutarGirdisi(e.target.value) }))}
                   onBlur={(e) => { const h = hamTutarGirdisi(e.target.value); if (h && h !== ',') setOdemeForm(f => ({ ...f, tutar: formatTurkishInput(h) })) }}
                   placeholder="8.000,00"
@@ -1629,56 +2859,81 @@ export default function OdemeTakip() {
                   className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400" />
               </label>
               <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 p-3 space-y-2">
-                <p className="text-xs text-gray-300">Ödeme kaydedilince otomatik yapılacaklar</p>
+                <p className="text-xs text-gray-300">{duzenlenenOdeme ? 'Ödeme güncellenince otomatik yapılacaklar' : 'Ödeme kaydedilince otomatik yapılacaklar'}</p>
+                {!duzenlenenOdeme && (
+                  <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2.5 space-y-2">
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input type="checkbox" checked={!!odemeForm.topluOdeme}
+                        onChange={(e) => topluKutuDegistir(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-cyan-500" />
+                      <span className="text-xs text-gray-300">
+                        <span className="text-white font-medium flex items-center gap-1"><Layers className="w-3.5 h-3.5 text-cyan-400" /> Toplu ödeme (WhatsApp mesajını sonra tek seferde gönder)</span>
+                        İşaretliyken bu ödeme için WhatsApp mesajı hemen gönderilmez; aynı mükellefe girilen ödemeler biriktirilir ve kutu sonraki girişlerde işaretli gelir. Aynı mükellefe girilen son ödemede bu kutu işaretsiz bırakılınca biriken tüm ödemeler <b>tek WhatsApp mesajıyla</b> gönderilir (örn. “2026 Ekim, Kasım muhasebe ücreti … TL”, “2027 dijital katılım ücreti … TL”).
+                      </span>
+                    </label>
+                    {topluBekleyenListe.length > 0 && (
+                      <div className="rounded-md border border-cyan-500/30 bg-blue-950/40 p-2 space-y-1.5">
+                        <p className="text-[11px] text-cyan-200 font-medium">Bu mükellef için toplu mesajda bekleyen {topluBekleyenListe.length} ödeme:</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {topluBekleyenListe.map((k) => (
+                            <span key={k.id || `${k.donem}-${k.tutar}`} className="inline-flex items-center gap-1 rounded bg-blue-900/50 border border-blue-700/40 px-1.5 py-0.5 text-[10px] text-gray-200">
+                              {topluOdemeEtiketi(topluOdemeKalemi(k))} — {fmt(k.tutar)} TL
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <button type="button" onClick={topluBekleyenleriSimdiGonder} disabled={topluOdemeGonderiyor}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50">
+                            <MessageCircle className="w-3 h-3" /> {topluOdemeGonderiyor ? 'Gönderiliyor…' : 'Şimdi Tek Mesajla Gönder'}
+                          </button>
+                          <button type="button" onClick={topluBekleyenleriTemizle} disabled={topluOdemeGonderiyor}
+                            className="px-2.5 py-1 rounded-lg bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-[11px] disabled:opacity-50">
+                            Listeden Çıkar
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input type="checkbox" checked={odemeForm.mesajGonder}
                     onChange={(e) => setOdemeForm(f => ({ ...f, mesajGonder: e.target.checked }))}
                     className="mt-0.5 w-4 h-4 accent-green-500" />
                   <span className="text-xs text-gray-300">
-                    <span className="text-white font-medium flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5 text-green-400" /> WhatsApp ödeme bilgi mesajı gönder</span>
-                    Güncel borç dökümü (dönem / defter / önceki dönem) ile birlikte gönderilir.
+                    <span className="text-white font-medium flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5 text-green-400" /> {/^Defter Tasdik/.test(String(odemeModal.kalem)) ? 'WhatsApp makbuz mesajını gönder' : 'WhatsApp ödeme bilgi mesajı gönder'}</span>
+                    {/^Defter Tasdik/.test(String(odemeModal.kalem))
+                      ? 'Makbuz PDF\'i WhatsApp\'tan belge olarak gönderilir (PDF hazırlanamazsa bilgi mesajı).'
+                      : 'Güncel borç dökümü (dönem / defter / önceki dönem) ile birlikte gönderilir.'}
                   </span>
                 </label>
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input type="checkbox" checked={odemeForm.faturaTaslak}
                     onChange={(e) => setOdemeForm(f => ({ ...f, faturaTaslak: e.target.checked }))}
                     className="mt-0.5 w-4 h-4 accent-yellow-500" />
-                  <span className="text-xs text-gray-300">
-                    <span className="text-white font-medium flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-yellow-400" /> e-SMM fatura taslağı hazırla</span>
-                    Mal/hizmet: Muhasebe Hizmet Bedeli · G.V. stopajı %20 · KDV %20. e-SMM düzenleme ekranındaki Taslaklar listesine eklenir.
-                  </span>
+                  {/^Defter Tasdik/.test(String(odemeModal.kalem)) ? (
+                    <span className="text-xs text-gray-300">
+                      <span className="text-white font-medium flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-yellow-400" /> {duzenlenenOdeme ? 'PDF makbuzu yenile' : 'PDF makbuz hazırla'}</span>
+                      Dijital Dönüşüm Katkı Payı tahsilatı için A4 makbuz düzenlenir (SMMM künyesi + İSMMMO logosu). Makbuz e-posta ile ek olarak gönderilir; WhatsApp'a bilgi mesajı gider. Bu ödeme e-SMM faturasına <b>dahil edilmez</b>.
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-300">
+                      <span className="text-white font-medium flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-yellow-400" /> {duzenlenenOdeme ? 'e-SMM taslağını güncelle' : 'e-SMM fatura taslağı hazırla'}</span>
+                      Mal/hizmet: Muhasebe Hizmet Bedeli · G.V. stopajı %20 · KDV %20. Taslak, faturayı kesen SMM'nin (Aziz Koray Çilekci) e-Fatura İşlemleri → e-SMM → Taslaklar listesine eklenir; alıcı ödeme yapan müşteridir. Aynı gün aynı müşteriye ait ödemeler tek taslakta birleştirilir; aylar tek tek yazılır.
+                    </span>
+                  )}
                 </label>
                 {/^Defter Tasdik/.test(String(odemeModal.kalem)) && (
-                  <p className="text-[11px] text-blue-300">Defter tasdik ödemesi: mesaj "2026 yılı dijital dönüşüm katkı payı" olarak gönderilir.</p>
+                  <p className="text-[11px] text-blue-300">Defter tasdik ödemesi: e-SMM yerine <b>makbuz</b> düzenlenir; mesaj "dijital dönüşüm katkı payı tahsil edilmiştir" olarak gider.</p>
                 )}
               </div>
-              {odemeModal.mevcut?.length > 0 && (
-                <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 p-3">
-                  <p className="text-xs text-gray-400 mb-2">Bu dönem için kayıtlı ödemeler (yanlış işaretlemeyi silebilirsiniz):</p>
-                  <div className="space-y-1">
-                    {odemeModal.mevcut.map(mp => (
-                      <div key={mp.id} className="flex items-center justify-between gap-2 text-sm">
-                        <span className="text-gray-300 truncate">
-                          {mp.odeme_tarihi || '-'} • {mp.odeme_tipi === 'eft' ? 'EFT/Havale' : mp.odeme_tipi === 'kredi_karti' ? 'Kredi Kartı' : 'Nakit'}
-                          {mp.aciklama ? <span className="text-gray-500"> • {mp.aciklama}</span> : null}
-                        </span>
-                        <span className="flex items-center gap-2 shrink-0">
-                          <span className="text-green-400 font-medium">{fmt(mp.tutar)} TL</span>
-                          <button type="button" onClick={() => handleSilPayment(mp.id)} title="Ödemeyi Sil"
-                            className="text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded p-1 transition-colors">
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
               {formError && <p className="text-red-400 text-xs">{formError}</p>}
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setOdemeModal(null)} className="px-4 py-2 rounded-lg bg-blue-800/40 text-gray-300 text-sm hover:bg-blue-800/60">Vazgeç</button>
+              </div>
+              <div className="flex justify-end gap-2 px-5 py-4 border-t border-blue-700/30 shrink-0">
+                <button type="button" onClick={() => duzenlenenOdeme ? iptalOdemeDuzenle() : kapatOdemeModal()} className="px-4 py-2 rounded-lg bg-blue-800/40 text-gray-300 text-sm hover:bg-blue-800/60">
+                  {duzenlenenOdeme ? 'Düzenlemeyi İptal Et' : 'Vazgeç'}
+                </button>
                 <button type="submit" disabled={saving} className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-500 disabled:opacity-50">
-                  {saving ? 'Kaydediliyor...' : 'Kaydet'}
+                  {saving ? 'Kaydediliyor...' : duzenlenenOdeme ? 'Güncelle' : 'Kaydet'}
                 </button>
               </div>
             </form>
@@ -1838,30 +3093,55 @@ export default function OdemeTakip() {
                         <th className="py-2 pr-3 whitespace-nowrap">Kanal</th>
                         <th className="py-2 pr-3">Kime</th>
                         <th className="py-2 pr-3 whitespace-nowrap">Durum</th>
+                        <th className="py-2 pl-3 text-right whitespace-nowrap">İşlem</th>
                       </tr>
                     </thead>
                     <tbody>
                       {mesajListesi.map((kayit) => {
                         const musteri = musteriById.get(String(kayit.client_id))
+                        const makbuzMu = kayit.document_type === 'makbuz'
                         const kanal = kayit.channel === 'email' ? 'Mail'
-                          : kayit.channel === 'fatura' ? 'Fatura taslağı'
-                            : 'WhatsApp'
+                          : makbuzMu ? 'Makbuz (PDF)'
+                            : kayit.channel === 'fatura' ? 'Fatura taslağı'
+                              : 'WhatsApp'
                         const durum = kayit.status === 'sent' ? 'Gönderildi'
                           : kayit.status === 'pending' ? 'Onay bekliyor'
                             : kayit.status === 'failed' ? 'Hata'
                               : kayit.status === 'hazir' ? 'Taslak hazır' : kayit.status
                         const hedef = kayit.channel === 'email' ? kayit.email
-                          : kayit.channel === 'fatura' ? (musteri ? 'Taslaklar listesinde' : '')
+                          : kayit.channel === 'fatura' ? (makbuzMu ? 'Makbuz düzenlendi' : 'Taslaklar listesinde')
                             : kayit.phone
                         const tarih = kayit.sent_at ? new Date(kayit.sent_at).toLocaleString('tr-TR') : '-'
                         return (
                           <tr key={kayit.id} className="border-b border-blue-800/30 last:border-0 text-gray-300">
                             <td className="py-2 pr-3 whitespace-nowrap">{tarih}</td>
                             <td className="py-2 pr-3 text-white">{musteri ? (musteri.company || musteri.name) : `Müşteri ${kayit.client_id}`}</td>
-                            <td className={`py-2 pr-3 whitespace-nowrap ${kayit.channel === 'email' ? 'text-blue-300' : kanal === 'Fatura taslağı' ? 'text-yellow-300' : 'text-green-300'}`}>{kanal}</td>
+                            <td className={`py-2 pr-3 whitespace-nowrap ${kayit.channel === 'email' ? 'text-blue-300' : makbuzMu ? 'text-purple-300' : kanal === 'Fatura taslağı' ? 'text-yellow-300' : 'text-green-300'}`}>{kanal}</td>
                             <td className="py-2 pr-3">{hedef || '-'}</td>
                             <td className={`py-2 pr-3 whitespace-nowrap ${kayit.status === 'failed' ? 'text-red-300' : kayit.status === 'pending' ? 'text-yellow-300' : 'text-green-300'}`} title={kayit.error_message || ''}>
                               {durum}{kayit.error_message ? ' — ' + kayit.error_message : ''}
+                            </td>
+                            <td className="py-2 pl-3 text-right whitespace-nowrap">
+                              {/* Makbuz kaydında message_id alanı PDF bağlantısını taşır. */}
+                              {makbuzMu && /^https?:\/\//.test(String(kayit.message_id || '')) && (
+                                <a
+                                  href={kayit.message_id}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Makbuz PDF'ini aç"
+                                  className="mr-2 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-purple-500/40 text-purple-200 text-xs hover:bg-purple-600/60 hover:text-white transition-colors"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" /> PDF
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => mesajKaydiSil(kayit)}
+                                title="Bu mesaj kaydını sil"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-500/40 text-red-300 text-xs hover:bg-red-600/70 hover:text-white transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Sil
+                              </button>
                             </td>
                           </tr>
                         )
@@ -1872,6 +3152,210 @@ export default function OdemeTakip() {
               )}
               <div className="mt-4 flex justify-end">
                 <button type="button" onClick={mesajListesiniAc} disabled={mesajListesiYukleniyor} className="px-4 py-2 rounded-lg bg-blue-700 text-white text-sm hover:bg-blue-600 disabled:opacity-40">Yenile</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {yedekModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setYedekModal(false)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-[96vw] max-w-[1100px] max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="yedek-baslik">
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
+              <div>
+                <h3 id="yedek-baslik" className="text-lg font-bold text-white">Yedekler — Ödeme Takip</h3>
+                <p className="text-sm text-gray-400">Silinen veya değişen ödeme ve ücret kayıtları otomatik yedeklenir; buradan geri yükleyebilirsiniz.</p>
+              </div>
+              <button type="button" onClick={() => setYedekModal(false)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              {yedekHata && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">{yedekHata}</div>}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-gray-400">Son {yedekler.length} yedek kaydı gösteriliyor.</span>
+                <button type="button" onClick={yedekleriYukle} disabled={yedeklerYukleniyor}
+                  className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs hover:bg-blue-600 disabled:opacity-40">Yenile</button>
+              </div>
+              {yedeklerYukleniyor ? (
+                <p className="text-sm text-gray-400">Yükleniyor…</p>
+              ) : yedekler.length === 0 ? (
+                <p className="text-sm text-gray-400">Henüz yedek kaydı yok. Bir ödeme veya ücret kaydı silindiğinde/değiştiğinde burada görünür.</p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-blue-700/40">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-blue-950/50 text-gray-300 text-xs uppercase">
+                      <tr>
+                        <th className="px-3 py-2 whitespace-nowrap">Tarih</th>
+                        <th className="px-3 py-2 whitespace-nowrap">İşlem</th>
+                        <th className="px-3 py-2">Kayıt</th>
+                        <th className="px-3 py-2 text-right whitespace-nowrap">Geri Yükle</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-blue-700/30">
+                      {yedekler.map(y => (
+                        <tr key={y.id} className="hover:bg-blue-800/20">
+                          <td className="px-3 py-2 whitespace-nowrap text-gray-300">{yedekTarihi(y.olusturma)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span className={`rounded px-2 py-0.5 text-xs border ${y.islem === 'silme' ? 'bg-red-500/15 border-red-500/40 text-red-300' : 'bg-yellow-500/15 border-yellow-500/40 text-yellow-300'}`}>
+                              {y.islem === 'silme' ? 'Silme' : 'Değişiklik'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-gray-200">
+                            <span className="text-xs text-gray-500 mr-2">
+                              {y.tablo === 'payments' ? 'Ödeme' : y.tablo === 'accounting_fees' ? 'Ücret' : y.tablo}
+                            </span>
+                            {yedekOzeti(y, musteriById)}
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <button type="button" onClick={() => yedegiGeriYukle(y)} disabled={yedekGeriYukleniyor !== null}
+                              className="px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-medium hover:bg-green-500 disabled:opacity-40">
+                              {yedekGeriYukleniyor === y.id ? 'Yükleniyor…' : 'Geri Yükle'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="p-5 border-t border-blue-700/30 flex justify-end shrink-0">
+              <button type="button" onClick={() => setYedekModal(false)} className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-medium border border-blue-600/50 hover:bg-blue-700 transition-colors">Kapat</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {odemeTakipModal && !feeModal && !odemeModal && !mesajListesiAcik && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setOdemeTakipModal(false)}>
+          <div className="bg-blue-900 rounded-2xl border border-blue-700/50 shadow-2xl w-[96vw] max-w-[1500px] max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="odeme-takip-baslik">
+            <div className="flex items-center justify-between p-5 border-b border-blue-700/30 shrink-0">
+              <div>
+                <h3 id="odeme-takip-baslik" className="text-lg font-bold text-white">Ödeme Takip</h3>
+                <p className="text-sm text-gray-400">Alınan defter tasdik, muhasebe ve önceki dönem ücretleri</p>
+              </div>
+              <button type="button" onClick={() => setOdemeTakipModal(false)} className="text-gray-400 hover:text-white p-1" aria-label="Kapat"><X className="w-5 h-5" /></button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex flex-col gap-1 text-xs text-gray-400">
+                  Yıl
+                  <select value={odemeTakipYil} onChange={(e) => setOdemeTakipYil(Number(e.target.value))}
+                    className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400">
+                    {odemeTakipYillari.map(y => <option key={y} value={y}>{y}</option>)}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-gray-400">
+                  Ay
+                  <select value={odemeTakipAy} onChange={(e) => setOdemeTakipAy(e.target.value)}
+                    className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400 min-w-[140px]">
+                    <option value="">Tüm Yıl</option>
+                    {AYLER.map((ad, index) => <option key={ad} value={String(index + 1)}>{ad}</option>)}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-gray-400">
+                  Ücret Türü
+                  <select value={odemeTakipTur} onChange={(e) => setOdemeTakipTur(e.target.value)}
+                    className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-yellow-400 min-w-[170px]">
+                    <option value="tumu">Tümü</option>
+                    <option value="Önceki Dönem">Önceki Dönem</option>
+                    <option value="Defter Tasdik">Defter Tasdik</option>
+                    <option value="Muhasebe Ücreti">Muhasebe Ücreti</option>
+                  </select>
+                </label>
+                <div className="flex flex-wrap items-center gap-2 text-sm pb-2">
+                  <span className="rounded-lg bg-blue-800/50 border border-blue-700/50 px-3 py-1.5 text-gray-300">{odemeTakipDonemEtiketi}</span>
+                  <span className="rounded-lg bg-blue-800/50 border border-blue-700/50 px-3 py-1.5 text-gray-300">{odemeTakipKayitlari.length} kayıt</span>
+                  <span className="rounded-lg bg-green-500/15 border border-green-500/40 px-3 py-1.5 font-semibold text-green-300">Toplam ₺ {fmt(odemeTakipToplam)}</span>
+                </div>
+              </div>
+
+              <p className="text-xs text-gray-500">
+                Önceki dönemlere ait ödemeler de dahildir; listeleme ödemenin <span className="text-gray-400">tahsil edildiği tarihe</span> göre yapılır. Dönem sütunu ödemenin hangi borca karşılık alındığını gösterir.
+              </p>
+
+              <div className="overflow-x-auto rounded-lg border border-blue-700/40">
+                <table className="w-full min-w-[1180px] text-sm text-left table-fixed">
+                  <colgroup>
+                    <col className="w-12" />
+                    <col className="w-[105px]" />
+                    <col className="w-[300px]" />
+                    <col className="w-[190px]" />
+                    <col className="w-[150px]" />
+                    <col className="w-[130px]" />
+                    <col />
+                    <col className="w-[140px]" />
+                  </colgroup>
+                  <thead className="bg-blue-950/50 text-gray-300 text-xs uppercase">
+                    <tr>
+                      <th className="px-3 py-2">#</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Tarih</th>
+                      <th className="px-3 py-2">Müşteri</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Dönem</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Ücret Türü</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Ödeme Şekli</th>
+                      <th className="px-3 py-2">Açıklama</th>
+                      <th className="px-3 py-2 text-right whitespace-nowrap">Tutar</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-blue-700/30">
+                    {odemeTakipKayitlari.length === 0 ? (
+                      <tr><td colSpan={8} className="px-3 py-10 text-center text-gray-400">Seçilen dönemde tahsil edilmiş ödeme bulunmuyor.</td></tr>
+                    ) : odemeTakipKayitlari.map((k, index) => (
+                      <tr key={k.id ?? `${k.tarih?.etiket || '-'}-${index}`} className="hover:bg-blue-800/20">
+                        <td className="px-3 py-2 text-gray-500">{index + 1}</td>
+                        <td className="px-3 py-2 whitespace-nowrap text-gray-300">{k.tarih?.etiket || '-'}</td>
+                        <td className="px-3 py-2 font-medium text-white break-words">{k.musteri}</td>
+                        <td className="px-3 py-2 whitespace-nowrap text-gray-300">{k.donem || '-'}</td>
+                        <td className="px-3 py-2">
+                          <span className={`rounded px-2 py-0.5 text-xs border ${k.tur === 'Defter Tasdik' ? 'bg-yellow-500/15 border-yellow-500/40 text-yellow-300'
+                            : k.tur === 'Önceki Dönem' ? 'bg-purple-500/15 border-purple-500/40 text-purple-300'
+                              : 'bg-blue-500/15 border-blue-500/40 text-blue-300'}`}>{k.tur}</span>
+                        </td>
+                        <td className="px-3 py-2 text-gray-400 whitespace-nowrap">{k.sekil}</td>
+                        <td className="px-3 py-2 text-gray-400 break-words">{k.aciklama || '-'}</td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap font-semibold text-green-300">₺ {fmt(k.tutar)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  {odemeTakipKayitlari.length > 0 && (
+                    <tfoot className="bg-blue-950/40 font-semibold text-white">
+                      <tr>
+                        <td colSpan={7} className="px-3 py-2 text-right">GENEL TOPLAM</td>
+                        <td className="px-3 py-2 text-right text-yellow-300">₺ {fmt(odemeTakipToplam)}</td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 p-5 border-t border-blue-700/30 shrink-0">
+              <p className="text-xs text-gray-500">Döküm, ekranda görünen yıl/ay seçimini ve listeyi içerir.</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <button type="button" onClick={() => setOdemeTakipDokumAcik(v => !v)}
+                    aria-expanded={odemeTakipDokumAcik}
+                    className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-indigo-500 transition-colors">
+                    <Download className="w-4 h-4" /> Döküm
+                    <ChevronDown className={`w-4 h-4 transition-transform ${odemeTakipDokumAcik ? 'rotate-180' : ''}`} />
+                  </button>
+                  {odemeTakipDokumAcik && (
+                    <div className="absolute right-0 bottom-full mb-2 w-44 rounded-lg border border-blue-600/50 bg-blue-950 shadow-2xl overflow-hidden z-10">
+                      <button type="button" onClick={() => { setOdemeTakipDokumAcik(false); odemeTakipExcel() }}
+                        className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-white hover:bg-green-600/40 transition-colors text-left">
+                        <FileSpreadsheet className="w-4 h-4 text-green-400" /> Excel Döküm
+                      </button>
+                      <button type="button" onClick={() => { setOdemeTakipDokumAcik(false); odemeTakipPDF() }}
+                        className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-white hover:bg-red-600/40 transition-colors text-left border-t border-blue-700/40">
+                        <FileText className="w-4 h-4 text-red-400" /> PDF Döküm
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <button type="button" onClick={() => setOdemeTakipModal(false)} className="bg-blue-800/60 text-white px-4 py-2 rounded-lg text-sm font-medium border border-blue-600/50 hover:bg-blue-700 transition-colors">Kapat</button>
               </div>
             </div>
           </div>

@@ -47,6 +47,23 @@ async function captchaCoz(apiKey, imageB64) {
   throw new Error('2captcha zaman asimi')
 }
 
+const bekle = (ms) => new Promise(r => setTimeout(r, ms))
+// GİB sorgu servisi zaman zaman 503 / 429 döner (kısa kesinti veya hız
+// sınırı, 24.12.2026'da tüm hosts 503 verdi). Bu durumlarda kısa bekleyip
+// tekrar denenir; kalıcı hata (4xx) hemen döner.
+const geciciDurum = (status) => [429, 502, 503, 504].includes(Number(status))
+
+const istekBasliklari = (jar) => {
+  const cookie = cookieJarToHeader(jar)
+  return {
+    'User-Agent': UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+    Referer: `${BASE}/`,
+    ...(cookie ? { Cookie: cookie } : {})
+  }
+}
+
 async function gibYardimciIstegi(env, adim, jar, vkn, kod) {
   const target = new URL(String(env.YARDIMCI_URL || ''))
   if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash || !env.MUBIS_SUNUCU_ANAHTARI) throw new Error('Yardımcı sunucu yapılandırılmamış')
@@ -55,7 +72,7 @@ async function gibYardimciIstegi(env, adim, jar, vkn, kod) {
     headers: { 'Content-Type': 'application/json', 'x-mubis-key': env.MUBIS_SUNUCU_ANAHTARI },
     body: JSON.stringify({ adim, cookie: cookieJarToHeader(jar), vkn, kod }),
     redirect: 'manual',
-    signal: AbortSignal.timeout(25000)
+    signal: AbortSignal.timeout(6000)
   })
   if (!response.ok) throw new Error('Yardımcı sunucu GİB bağlantısı başarısız (HTTP ' + response.status + ')')
   const data = await response.json()
@@ -70,25 +87,81 @@ async function gibYardimciIstegi(env, adim, jar, vkn, kod) {
   return new Response([204, 205, 304].includes(data.status) ? null : content, { status: data.status })
 }
 
+async function dogrudanIstek(adim, jar, vkn, kod) {
+  const sinyal = AbortSignal.timeout(4000)
+  if (adim === 'resim') return fetch(`${BASE}/img.php`, { headers: istekBasliklari(jar), signal: sinyal })
+  if (adim === 'arama') {
+    return fetch(`${BASE}/xliste.php`, {
+      method: 'POST',
+      headers: {
+        ...istekBasliklari(jar),
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Referer: `${BASE}/xliste.php`
+      },
+      body: new URLSearchParams({ search_string: vkn, captcha_code: kod, submit: 'Ara' }).toString(),
+      signal: sinyal
+    })
+  }
+  return fetch(`${BASE}/xliste.php`, { headers: istekBasliklari(jar), signal: sinyal })
+}
+
+// Bir adımı (sayfa / resim / arama) önce yardımcı sunucu üzerinden dener.
+// 503/429 gibi geçici bir HTTP yanıtı hızlı geldiyse 600 ms bekleyip bir kez
+// daha dener. Yardımcıya hiç ulaşılamazsa doğrudan kısa bir deneme yapılır.
+// Toplam süre kısa tutulur; GİB yanıt vermediğinde Cloudflare'de asılı kalıp
+// ham 502 sayfası dönmek yerine anlamlı hata mesajı dönmesi hedeflenir.
+// Dönüş: { yanit, yardimci } veya { hata, durum }
+async function kaynakIstegi(env, adim, jar, vkn, kod) {
+  let son = null
+  for (let deneme = 0; deneme < 2; deneme++) {
+    if (deneme > 0) await bekle(600)
+    try {
+      const r = await gibYardimciIstegi(env, adim, jar, vkn, kod)
+      if (r.ok) return { yanit: r, yardimci: true }
+      son = { yanit: r, yardimci: true, durum: r.status }
+      if (!geciciDurum(r.status)) return son
+    } catch (e) {
+      if (!son) son = { hata: e }
+      break
+    }
+  }
+  if (!son?.yanit) {
+    try {
+      const r = await dogrudanIstek(adim, jar, vkn, kod)
+      if (r.ok) return { yanit: r, yardimci: false }
+      if (!son?.durum) son = { yanit: r, yardimci: false, durum: r.status }
+    } catch (e) {
+      if (!son) son = { hata: e }
+    }
+  }
+  return son || { hata: new Error('GİB bağlantısı kurulamadı') }
+}
+
+const baglantiHataMetni = (hata) => {
+  const ad = String(hata?.name || '')
+  const mesaj = String(hata?.message || '')
+  if (/timeout|abort/i.test(ad + ' ' + mesaj)) return 'GİB servisine ulaşılamadı (zaman aşımı)'
+  return mesaj || 'bilinmeyen hata'
+}
+
 async function sorgulaBirDeneme(apiKey, vkn, env) {
   const jar = {}
   console.info('e-Fatura mükellef sorgusu: GİB sayfası alınıyor')
-  let yardimci = true
-  let ana
-  try {
-    ana = await gibYardimciIstegi(env, 'sayfa', jar)
-    if (!ana.ok) throw new Error('GİB yardımcı sunucudan erişilemedi')
-  } catch {
-    yardimci = false
-    ana = await fetch(`${BASE}/xliste.php`, { headers: { 'User-Agent': UA, Cookie: cookieJarToHeader(jar) } })
+  const sayfa = await kaynakIstegi(env, 'sayfa', jar)
+  if (!sayfa.yanit) throw new Error('GİB sorgu sayfasına bağlanılamadı (' + baglantiHataMetni(sayfa.hata) + ')')
+  const yardimci = sayfa.yardimci
+  const ana = sayfa.yanit
+  if (!ana.ok) {
+    throw new Error(geciciDurum(ana.status)
+      ? `GİB e-Fatura sorgu servisi şu anda yanıt vermiyor (HTTP ${ana.status}); birkaç dakika sonra tekrar deneyin.`
+      : 'GİB sorgu sayfası alınamadı (HTTP ' + ana.status + ')')
   }
-  if (!ana.ok) throw new Error('GİB sorgu sayfası alınamadı (HTTP ' + ana.status + ')')
   collectCookies(jar, ana)
   await ana.text()
 
-  const img = yardimci
-    ? await gibYardimciIstegi(env, 'resim', jar)
-    : await fetch(`${BASE}/img.php`, { headers: { 'User-Agent': UA, Cookie: cookieJarToHeader(jar) } })
+  const resim = await kaynakIstegi(env, 'resim', jar)
+  if (!resim.yanit) throw new Error('GİB güvenlik kodu görüntüsüne bağlanılamadı (' + baglantiHataMetni(resim.hata) + ')')
+  const img = resim.yanit
   collectCookies(jar, img)
   if (!img.ok) throw new Error('GIB guvenlik kodu goruntusu alinamadi (HTTP ' + img.status + ')')
   const buf = Buffer.from(await img.arrayBuffer())
@@ -97,17 +170,14 @@ async function sorgulaBirDeneme(apiKey, vkn, env) {
   const kod = await captchaCoz(apiKey, b64)
 
   console.info('e-Fatura mükellef sorgusu: GİB araması gönderiliyor')
-  const ara = yardimci ? await gibYardimciIstegi(env, 'arama', jar, vkn, kod) : await fetch(`${BASE}/xliste.php`, {
-    method: 'POST',
-    headers: {
-      'User-Agent': UA,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Referer: `${BASE}/xliste.php`,
-      Cookie: cookieJarToHeader(jar)
-    },
-    body: new URLSearchParams({ search_string: vkn, captcha_code: kod, submit: 'Ara' }).toString()
-  })
-  if (!ara.ok) throw new Error('GİB sorgusu başarısız (HTTP ' + ara.status + ')')
+  const arama = await kaynakIstegi(env, 'arama', jar, vkn, kod)
+  if (!arama.yanit) throw new Error('GİB aramasına bağlanılamadı (' + baglantiHataMetni(arama.hata) + ')')
+  const ara = arama.yanit
+  if (!ara.ok) {
+    throw new Error(geciciDurum(ara.status)
+      ? `GİB e-Fatura sorgu servisi şu anda yanıt vermiyor (HTTP ${ara.status}); birkaç dakika sonra tekrar deneyin.`
+      : 'GİB sorgusu başarısız (HTTP ' + ara.status + ')')
+  }
   collectCookies(jar, ara)
   const html = await ara.text()
   const metin = decodeEntities(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '))

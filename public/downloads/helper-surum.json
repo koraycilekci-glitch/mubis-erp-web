@@ -1,14 +1,6 @@
 {
-  "surum": "2.8.360",
+  "surum": "2.8.482",
   "notlar": [
-    "VPS/yardımcı program kilitlenmesi giderildi: indirme klasöründe binlerce dosya birikince dosya listesi sunucusu dakikalarca yanıt vermiyordu; artık liste saniyeler içinde dönüyor.",
-    "Bu kilitlenme yüzünden POS/KDV döküm ve fatura sorguları yanlışlıkla ofis bilgisayarındaki yardımcıya düşüyordu; sorgular yine yalnızca İstanbul sunucusundan (VPS) çalışır.",
-    "e-SMM fatura taslağında faturayı kesen serbest meslek erbabı (SMM Aziz Koray Çilekci) bilgileri taslağa eklendi.",
-    "Şahıs işletmeleri TCKN ile, şirketler VKN ile sorgulanır/işlenir.",
-    "Alıcı ilçesi boşsa adresten otomatik belirlenir; ilçe artık elle yazılabilir.",
-    "Arşive kopyalama sırasında 'Belge boyutu kaynakla uyuşmuyor' hatasıyla atlanan belgeler düzeltildi.",
-    "Önceki sürümlerde 'Belge hâlâ yazılıyor' hatasıyla atlanan belgeler sabitlenene kadar beklenip kopyalanıyor.",
-    "Şubat ve Ağustos belgelerinin arşivde 'OCAK' klasörüne yazılmasına yol açan Türkçe karakter hatası düzeltildi.",
-    "Bilgisayar kapalıyken VPS'te indirilen fatura belgeleri, MUBiS açılıp yerel yardımcı çalıştığında doğrudan Google Drive (G:) arşivine yazılır."
+    "Mail gonderimi: gonderim kaydina SMTP Message-ID (Kayit No) yazilir; boylece mailin sunucuya teslim edildigi kayittan izlenir."
   ]
 }

@@ -6,15 +6,51 @@ export function odemeGonderimAdresleri(client, channel) {
     // WhatsApp bildirimi" izni (whatsapp_opt_out) burada DİKKATE ALINMAZ.
     // Bu izin yalnızca otomatik hatırlatma cron'larında (beyan/ödeme/e-Tebligat)
     // uygulanır.
+    // 2.8.434: ANA numara + iletişim kartındaki TÜM WhatsApp numaraları.
+    // WA işareti kaldırılmamış (isWhatsapp !== false) her numara gönderilir.
     const extra = client?.phoneNumbers || client?.phonenumbers
-    const numbers = [client?.phone, ...(Array.isArray(extra) ? extra : []).filter(item => item?.isWhatsapp).map(item => item.phone)]
-    return [...new Set(numbers.map(number => String(number || '').trim()).filter(number => number.replace(/\D/g, '').length >= 10))].slice(0, 1)
+    const adaylar = [
+      client?.phone || client?.whatsapp,
+      ...(Array.isArray(extra) ? extra : []).map((item) => {
+        if (!item) return ''
+        if (typeof item === 'string') return item
+        return item.isWhatsapp === false ? '' : (item.phone || item.number || '')
+      })
+    ]
+    const temiz = adaylar
+      .map((number) => String(number || '').trim())
+      .filter((number) => number.replace(/\D/g, '').length >= 10)
+    // Aynı numaranın 0532... / 90532... / +90 532... yazımları tekilleşsin.
+    const gorulen = new Set()
+    const sonuc = []
+    for (const numara of temiz) {
+      const anahtar = numara.replace(/\D/g, '').replace(/^0/, '').replace(/^90/, '')
+      if (anahtar.length < 10 || gorulen.has(anahtar)) continue
+      gorulen.add(anahtar)
+      sonuc.push(numara)
+    }
+    return sonuc
   }
-  const emails = Array.isArray(client?.emails) ? client.emails : []
-  return [...new Set([client?.email, ...emails.map(item => typeof item === 'string' ? item : item?.email)].map(email => String(email || '').trim()).filter(Boolean))]
+  const extras = Array.isArray(client?.emails) ? client.emails : []
+  const adaylar = [
+    client?.email,
+    ...extras.map((item) => (typeof item === 'string' ? item : item?.email))
+  ]
+  const gorulen = new Set()
+  const sonuc = []
+  for (const aday of adaylar) {
+    const adres = String(aday || '').trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adres)) continue
+    const anahtar = adres.toLowerCase()
+    if (gorulen.has(anahtar)) continue
+    gorulen.add(anahtar)
+    sonuc.push(adres)
+  }
+  return sonuc
 }
 
 export async function odemeGonderimKuyrugunuCalistir({ liste, otomatik, durduruldu, durumGuncelle, gonder }) {
+  const bekle = (ms) => new Promise((r) => setTimeout(r, ms))
   for (let index = 0; index < liste.length; index++) {
     if (durduruldu()) break
     const item = liste[index]
@@ -27,5 +63,11 @@ export async function odemeGonderimKuyrugunuCalistir({ liste, otomatik, durdurul
       durumGuncelle(index, { durum: 'hata', aciklama: error?.message || 'Gönderim doğrulanamadı' })
     }
     if (!otomatik) break
+    // 2.8.430: Ardisik gonderimler arasinda kisa bekleme. Sifir aralikla
+    // pes pese gonderim WhatsApp tarafinda reddedilebiliyor (ilk mesajlar
+    // "gonderilemedi" oluyordu).
+    if (index < liste.length - 1 && !durduruldu()) {
+      await bekle(2500 + Math.floor(Math.random() * 1500))
+    }
   }
 }

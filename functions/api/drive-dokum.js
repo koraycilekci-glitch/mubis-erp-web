@@ -38,6 +38,38 @@ async function findFolder(token, parent, names) {
   return null
 }
 
+// MÜŞTERİ KLASÖRÜ: tam ad yerine normalize/ön-ek eşleşmesi yapar.
+// Örn. kısa ad "COLORPLAZA" iken mevcut klasör "COLOR" olabilir.
+// Birden çok aday varsa EN ÇOK ÖĞE içeren (asıl) klasör seçilir; bu sayede
+// yanlışlıkla açılmış boş kopya klasörlere bakılmaz.
+const onekEslesir = (a, b) => {
+  const na = normalize(a)
+  const nb = normalize(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  const kisa = na.length <= nb.length ? na : nb
+  const uzun = na.length <= nb.length ? nb : na
+  return kisa.length >= 4 && uzun.startsWith(kisa)
+}
+
+async function findCustomerFolder(token, parent, names) {
+  const folders = await children(token, parent, true)
+  const istenenler = names.filter(Boolean).map(value => String(value).trim()).filter(Boolean)
+  const adaylar = folders.filter(folder => istenenler.some(name => onekEslesir(folder.name, name)))
+  if (!adaylar.length) return null
+  // Tam ad eşleşmesi öncelikli
+  const tamlar = adaylar.filter(folder => istenenler.some(name => normalize(folder.name) === normalize(name)))
+  const havuz = tamlar.length ? tamlar : adaylar
+  if (havuz.length === 1) return havuz[0].id
+  let enIyi = havuz[0]
+  let enIyiSayi = -1
+  for (const folder of havuz) {
+    const sayi = (await children(token, folder.id)).length
+    if (sayi > enIyiSayi) { enIyi = folder; enIyiSayi = sayi }
+  }
+  return enIyi.id
+}
+
 async function sourceRoot(auth, client, token) {
   const { data, error } = await auth.admin.from('app_settings').select('value').eq('office_id', client.office_id).eq('key', 'google_drive_edefter_folder_id').maybeSingle()
   if (error) throw new Error('EDEFTER klasör ayarı okunamadı.')
@@ -104,7 +136,7 @@ export async function onRequestPost({ request, env }) {
     if (!oauth.ok) return json({ ok: false, error: oauth.hata || 'Google Drive bağlantısı gerekli.' }, 503)
     if (capability) return await download(oauth.token, capability)
     const root = await sourceRoot(auth, access.client, oauth.token)
-    const customer = await findFolder(oauth.token, root, [access.client.short_name, access.client.name, access.client.company])
+    const customer = await findCustomerFolder(oauth.token, root, [access.client.short_name, access.client.name, access.client.company])
     const year = customer && await findFolder(oauth.token, customer, [String(Number(body.yil))])
     const month = year && await findFolder(oauth.token, year, [MONTHS[Number(body.ay) - 1], String(Number(body.ay)), String(body.ay).padStart(2, '0')])
     const files = []

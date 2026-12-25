@@ -76,12 +76,53 @@ function GonderimTablosu() {
   const [ilerleme, setIlerleme] = useState('')
   const [sorguHatasi, setSorguHatasi] = useState('')
   const [ozet, setOzet] = useState('')
+  const [aktariliyor, setAktariliyor] = useState(false)
   const iptalRef = useRef(false)
   const mountedRef = useRef(true)
   const sonuclarRef = useRef({})
+  const kaydirmaRef = useRef(null)
+  const surukleRef = useRef({ aktif: false, baslaX: 0, baslaScroll: 0, hareket: 0 })
+  const [surukleniyor, setSurukleniyor] = useState(false)
   const kayitZamanlayiciRef = useRef(null)
   const kayitZinciriRef = useRef(Promise.resolve())
   const ayAraligi = useMemo(() => edefterAyAraligi(aylar), [aylar])
+
+  // Tabloyu fareyle tutup sağa/sola kaydırma (sürükle-kaydır).
+  // Yalnızca fare için; dokunmatik cihazlarda tarayıcının kendi kaydırması kullanılır.
+  const suruklemeBaslat = olay => {
+    if (olay.pointerType !== 'mouse' || olay.button !== 0) return
+    if (olay.target.closest('input, button, a, select, textarea, label')) return
+    const kaydirici = kaydirmaRef.current
+    if (!kaydirici) return
+    surukleRef.current = { aktif: true, baslaX: olay.clientX, baslaScroll: kaydirici.scrollLeft, hareket: 0 }
+    setSurukleniyor(true)
+    kaydirici.setPointerCapture?.(olay.pointerId)
+  }
+  const suruklemeHareket = olay => {
+    const durum = surukleRef.current
+    if (!durum.aktif) return
+    const kaydirici = kaydirmaRef.current
+    if (!kaydirici) return
+    const fark = olay.clientX - durum.baslaX
+    durum.hareket = Math.max(durum.hareket, Math.abs(fark))
+    kaydirici.scrollLeft = durum.baslaScroll - fark
+  }
+  const suruklemeBitir = olay => {
+    const durum = surukleRef.current
+    if (!durum.aktif) return
+    durum.aktif = false
+    setSurukleniyor(false)
+    const kaydirici = kaydirmaRef.current
+    if (kaydirici?.hasPointerCapture?.(olay.pointerId)) kaydirici.releasePointerCapture(olay.pointerId)
+  }
+  // Sürükleme sonrası oluşan tıklamanın satır seçimini değiştirmesini engelle.
+  const suruklemeTiklamasi = olay => {
+    if (surukleRef.current.hareket > 5) {
+      olay.preventDefault()
+      olay.stopPropagation()
+      surukleRef.current.hareket = 0
+    }
+  }
   const liste = useMemo(() => (clients || [])
     .filter(musteri => musteri.id != null && edefterAktif(musteri, yil))
     .sort((sol, sag) => musteriAdi(sol).localeCompare(musteriAdi(sag), 'tr')), [clients, yil])
@@ -197,15 +238,21 @@ function GonderimTablosu() {
 
   // GİB'de "Gönderildi" görünen e-Defter dönemlerini Aylık Beyan Takip'te
   // "Yüklendi" olarak işaretler (clients.beyan_durumlari).
+  // zorla=true: kullanıcının açık talebi olduğundan elle işaretlenen
+  // "Hazır/Eksik" hücreler de GİB sonucuna göre "Yüklendi" yapılır.
   const beyanTakipeAktar = async (sessiz = false) => {
+    if (aktariliyor) return null
+    setAktariliyor(true)
     try {
-      const sonuc = await edefterKontrolSonuclariniUygula()
+      const sonuc = await edefterKontrolSonuclariniUygula({ zorla: true, yil })
       if (!sonuc?.ok) throw new Error(sonuc?.error || 'Aktarım başarısız')
       if (!sessiz) setOzet(sonuc.ayrinti || 'Aktarım tamamlandı.')
       return sonuc
     } catch (hata) {
       if (!sessiz) setSorguHatasi('Beyan takibe aktarılamadı: ' + (hata?.message || 'bilinmeyen hata'))
       return null
+    } finally {
+      setAktariliyor(false)
     }
   }
 
@@ -311,7 +358,7 @@ function GonderimTablosu() {
         return
       }
       const aktarim = await beyanTakipeAktar(true)
-      const aktarimNotu = !aktarim ? ' Beyan takibe aktarım doğrulanamadı.' : aktarim.guncellenen ? ` ${aktarim.ayrinti}` : ''
+      const aktarimNotu = !aktarim ? ' Beyan takibe aktarım doğrulanamadı.' : aktarim.ayrinti ? ` ${aktarim.ayrinti}` : ''
       setOzet((hataMesajlari.length ? `${temel} Hata: ${hataMesajlari.join(' | ')}` : temel) + aktarimNotu)
     }
   }
@@ -510,12 +557,13 @@ function GonderimTablosu() {
               </span>
               <button
                 type="button"
-                disabled={calisiyor || kayitYukleniyor}
+                disabled={calisiyor || kayitYukleniyor || aktariliyor}
                 onClick={() => beyanTakipeAktar(false)}
-                title="Bu sayfada 'Gönderildi' görünen e-Defter dönemlerini Aylık Beyan Takip'te 'Yüklendi' olarak işaretle"
+                title="Seçili yılda GİB'de 'Gönderildi' görünen e-Defter dönemlerini Aylık Beyan Takip'te 'Yüklendi' olarak işaretler (elle girilen Hazır/Eksik işaretleri de GİB sonucuna göre güncellenir)"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" /> Beyan takibe aktar
+                {aktariliyor ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                {aktariliyor ? 'Aktarılıyor…' : 'Beyan takibe aktar'}
               </button>
               <button
                 type="button"
@@ -569,16 +617,25 @@ function GonderimTablosu() {
           </div>
         ) : (
           <div className="mt-6 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-max border-collapse text-left text-sm">
+            <div
+              ref={kaydirmaRef}
+              onPointerDown={suruklemeBaslat}
+              onPointerMove={suruklemeHareket}
+              onPointerUp={suruklemeBitir}
+              onPointerCancel={suruklemeBitir}
+              onPointerLeave={suruklemeBitir}
+              onClickCapture={suruklemeTiklamasi}
+              className={`overflow-x-auto ${surukleniyor ? 'cursor-grabbing select-none' : 'cursor-grab'}`}
+            >
+              <table className="w-full min-w-max border-separate border-spacing-0 text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur">
-                  <tr className="border-b border-slate-800">
-                    <th scope="col" className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Mükellef</th>
-                    <th scope="col" className="px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Periyot</th>
+                  <tr>
+                    <th scope="col" className="sticky left-0 z-30 w-56 min-w-[14rem] max-w-[14rem] border-b border-r border-slate-800 bg-slate-900 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Mükellef</th>
+                    <th scope="col" className="sticky left-[14rem] z-30 w-24 min-w-[6rem] border-b border-r border-slate-800 bg-slate-900 px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400 shadow-[6px_0_10px_-6px_rgba(0,0,0,0.75)]">Periyot</th>
                     {EDEFTER_AYLAR.map(ay => (
-                      <th scope="col" key={ay} className="px-2 py-3 text-center text-xs font-semibold uppercase tracking-wide text-slate-400">{ay.slice(0, 3)}</th>
+                      <th scope="col" key={ay} className="border-b border-slate-800 px-2 py-3 text-center text-xs font-semibold uppercase tracking-wide text-slate-400">{ay.slice(0, 3)}</th>
                     ))}
-                    <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-400">Son sorgu</th>
+                    <th scope="col" className="border-b border-slate-800 px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-400">Son sorgu</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -589,19 +646,19 @@ function GonderimTablosu() {
                     return (
                       <tr
                         key={musteri.id}
-                        className={`border-b border-slate-800/60 transition ${secili ? 'bg-sky-500/5' : sira % 2 ? 'bg-slate-900/30' : ''} hover:bg-slate-800/40`}
+                        className={`group transition ${secili ? 'bg-sky-500/5' : sira % 2 ? 'bg-slate-900/30' : ''} hover:bg-slate-800/40`}
                       >
-                        <th scope="row" className="px-4 py-2.5 font-medium">
+                        <th scope="row" className={`sticky left-0 z-20 w-56 min-w-[14rem] max-w-[14rem] border-b border-r border-slate-800/60 px-4 py-2.5 font-medium ${secili ? 'bg-sky-950' : 'bg-slate-900'} group-hover:bg-slate-800`}>
                           <label className="flex cursor-pointer items-center gap-3">
                             <input
                               type="checkbox"
                               disabled={calisiyor}
                               checked={secili}
                               onChange={olay => secimiDegistir([musteri], olay.target.checked)}
-                              className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500 focus:ring-offset-slate-900"
+                              className="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500 focus:ring-offset-slate-900"
                             />
                             <span className="min-w-0">
-                              <span className="block whitespace-nowrap text-slate-100" title={musteriAdi(musteri)}>{musteriKisaAdi(musteri)}<EimzaMusavirYildizi client={musteri} /></span>
+                              <span className="block truncate text-slate-100" title={musteriAdi(musteri)}>{musteriKisaAdi(musteri)}<EimzaMusavirYildizi client={musteri} /></span>
                               <span className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500">
                                 {kimlikNo(musteri)}
                                 {sonuc?.atlandi && (
@@ -616,7 +673,7 @@ function GonderimTablosu() {
                             </span>
                           </label>
                         </th>
-                        <td className="px-3 py-2.5">
+                        <td className={`sticky left-[14rem] z-20 w-24 min-w-[6rem] border-b border-r border-slate-800/60 px-3 py-2.5 shadow-[6px_0_10px_-6px_rgba(0,0,0,0.75)] ${secili ? 'bg-sky-950' : 'bg-slate-900'} group-hover:bg-slate-800`}>
                           <span className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium ${
                             periyot === '3aylik'
                               ? 'border-violet-500/30 bg-violet-500/10 text-violet-300'
@@ -634,7 +691,7 @@ function GonderimTablosu() {
                           const seciliAy = ayAraligi.includes(indeks + 1)
                           const detay = sonuc?.hata || aySonucu?.aciklama || ''
                           return (
-                            <td key={ay} className={`px-1.5 py-2.5 text-center ${seciliAy ? 'bg-sky-500/[0.07]' : ''}`}>
+                            <td key={ay} className={`border-b border-slate-800/60 px-1.5 py-2.5 text-center ${seciliAy ? 'bg-sky-500/[0.07]' : ''}`}>
                               <span
                                 title={`${ay} ${yil}${detay ? ` — ${detay}` : ''}`}
                                 className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-medium ${durum.sinif}`}
@@ -646,7 +703,7 @@ function GonderimTablosu() {
                             </td>
                           )
                         })}
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-[11px] text-slate-500">
+                        <td className="whitespace-nowrap border-b border-slate-800/60 px-4 py-2.5 text-right text-[11px] text-slate-500">
                           {sonuc?.kaydedildi ? trTarih(sonuc.kaydedildi) : '—'}
                         </td>
                       </tr>

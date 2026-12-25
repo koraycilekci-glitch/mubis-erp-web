@@ -138,7 +138,8 @@ export default function ClientBeyanTakip() {
     bt.activeMonths.forEach(m => {
       totalBeyan++
       if (m.status === 'hazir') hazirCount++
-      else if (m.status === 'onaylandi') onaylandiCount++
+      // 2.8.481: Dilekçe de Onaylandı gibi tamamlanmış sayılır.
+      else if (m.status === 'onaylandi' || m.status === 'dilekce') onaylandiCount++
       else if (m.status === 'tahakkuk_gonderildi') tahakkukCount++
       else yapilamadi++
     })

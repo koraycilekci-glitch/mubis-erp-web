@@ -26,6 +26,11 @@ export async function okcBildirimGetir({ clientId, yil, ay, detay = false }) {
   }
   if (!detay) return res
   if (!Array.isArray(res.kayitlar)) throw new Error('ÖKC bildirim listesi doğrulanamadı.')
+  // GİB "görüntülenebilecek Yeni Nesil ÖKC cihazı bulunmamaktadır" diyorsa
+  // bu dönem için cihaz/bildirim yoktur; daha önce kaydedilmiş sonucu 0 ile ezmeyin.
+  if (res.bos && /cihaz bulunmam/i.test(String(res.mesaj || ''))) {
+    return { ...res, kaydedildi: false }
+  }
   const toplamTutar = okcBildirilenSatisToplami(res.kayitlar)
   if (toplamTutar === null || res.kayitlar.some(kayit => !kayit.raporNo || kayit.detayHatasi)) {
     return { ...res, kayitHatasi: 'Bazı bildirimlerin ayrıntısı doğrulanamadı. Kayıtlı sonuç değiştirilmedi.' }

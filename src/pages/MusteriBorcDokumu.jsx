@@ -196,6 +196,8 @@ function telefonlar(client) {
   if (client?.phone) liste.push(client.phone)
   if (Array.isArray(client?.phonenumbers)) {
     client.phonenumbers.forEach(pn => {
+      // WA işareti kaldırılmış (isWhatsapp === false) kişilere gönderilmez
+      if (pn && typeof pn === 'object' && pn.isWhatsapp === false) return
       const tel = typeof pn === 'string' ? pn : pn?.phone
       if (tel && !liste.includes(tel)) liste.push(tel)
     })
@@ -375,6 +377,22 @@ export default function MusteriBorcDokumu() {
   }, [kayitlar, hedefMusteriler, muhasebeBorc])
 
   const grupToplam = (g) => sayi(g.sgk?.toplam) + sayi(g.vergi?.toplam) + (muhasebeDahil ? sayi(muhasebeBorc[String(g.client.id)]?.kalanBorc) : 0)
+
+  // Ayni tutarin cok sayida musteride ayni gun okunmasi, tarayici seansi
+  // devralinmasinin (baska musterinin tablosu) klasik belirtisidir. Veri
+  // degistirilmez; yalnizca uyari gosterilir ki yanlis borç kimseye gitmesin.
+  const supheliTekrar = useMemo(() => {
+    const harita = new Map()
+    for (const k of kayitlar) {
+      const tutar = sayi(k.toplam)
+      if (tutar < 1000) continue
+      const gun = String(k.sorgu_ts || '').slice(0, 10)
+      const anahtar = `${k.tip}|${tutar.toFixed(2)}|${gun}`
+      if (!harita.has(anahtar)) harita.set(anahtar, [])
+      harita.get(anahtar).push(k)
+    }
+    return [...harita.values()].filter(list => list.length >= 3)
+  }, [kayitlar])
 
   const filtreliListe = useMemo(() => {
     const metin = arama.trim().toLocaleLowerCase('tr')
@@ -939,6 +957,27 @@ export default function MusteriBorcDokumu() {
       {hata && (
         <div className="flex items-center gap-2 text-sm text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
           <AlertTriangle className="w-4 h-4 shrink-0" /> {hata}
+        </div>
+      )}
+
+      {supheliTekrar.length > 0 && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            Şüpheli tekrar: aynı tutar birden fazla müşteride okundu
+          </div>
+          <div className="mt-1 space-y-0.5 text-[11px] text-red-200/85">
+            {supheliTekrar.map((grup) => (
+              <div key={`${grup[0].tip}-${grup[0].toplam}-${grup[0].sorgu_ts}`}>
+                {grup[0].tip === 'sgk' ? 'SGK' : 'Vergi'} · {paraYaz(grup[0].toplam)} TL · {grup.length} müşteride aynı ·{' '}
+                {grup.slice(0, 4).map(g => musteriAdi(hedefMusteriler.find(c => String(c.id) === String(g.client_id)) || { name: `#${g.client_id}` })).join(', ')}
+                {grup.length > 4 ? ` ve ${grup.length - 4} kişi daha` : ''}
+              </div>
+            ))}
+          </div>
+          <div className="mt-1 text-[11px] text-red-200/70">
+            Bu müşterileri tek tek yeniden sorgulayın; tutar değişmezse ilgili müşterinin SGK/GİB oturumunu kontrol edin.
+          </div>
         </div>
       )}
 

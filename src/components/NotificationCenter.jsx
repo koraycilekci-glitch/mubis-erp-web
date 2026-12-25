@@ -15,7 +15,19 @@ const notificationRoute = (notification) => {
       ? `/admin/client/${notification.client_id}?tab=kira`
       : '/admin/kira-stopaj'
   }
+  // e-Haciz bildirimi: doğrudan bildirimin sahibi müşterinin e-Haciz ekranı.
+  if (notification.type === 'ehaciz' && notification.client_id) {
+    return `/admin/sgk-vergi-sorgulamalar/ehaciz?clientId=${notification.client_id}`
+  }
   return '/admin/notifications'
+}
+
+// Uzun listeli uyarilar (e-Defter: musteri musteri satirlar) balon panelde
+// sismesin diye ilk satirlar gosterilir; tamami bildirimler sayfasinda.
+const kisaMesaj = (metin, satir = 4) => {
+  const satirlar = String(metin || '').split('\n')
+  if (satirlar.length <= satir) return satirlar.join('\n')
+  return satirlar.slice(0, satir).join('\n') + `\n… (+${satirlar.length - satir} satır)`
 }
 
 export default function NotificationCenter() {
@@ -95,7 +107,7 @@ export default function NotificationCenter() {
             className="block w-full px-4 py-3 text-left hover:bg-slate-800"
           >
             <span className="block font-medium text-white">{yeniBildirim.title}</span>
-            <span className="mt-1 block text-sm text-slate-300">{yeniBildirim.message}</span>
+            <span className="mt-1 block whitespace-pre-line text-sm text-slate-300">{kisaMesaj(yeniBildirim.message, 3)}</span>
             <span className="mt-2 block text-xs text-cyan-300">Açmak için tıklayın <ExternalLink size={12} className="ml-1 inline" /></span>
           </button>
         </div>
@@ -145,7 +157,7 @@ export default function NotificationCenter() {
                 <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${notification.read ? 'bg-slate-600' : 'bg-cyan-400'}`} />
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium text-white">{notification.title}</span>
-                  <span className="mt-1 block text-sm text-slate-300">{notification.message}</span>
+                  <span className="mt-1 block whitespace-pre-line text-sm text-slate-300">{kisaMesaj(notification.message, 4)}</span>
                   <span className="mt-2 block text-xs text-cyan-300">
                     Açmak için tıklayın <ExternalLink size={12} className="ml-1 inline" />
                   </span>

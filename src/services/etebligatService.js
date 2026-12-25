@@ -449,6 +449,74 @@ export async function gonderimKaydet(clientId, belgeNo, kanal) {
   return ts
 }
 
+// 2.8.461: DVS belgelerin KENDISINI de JasperReports ile uretiyor
+// (ornek: /Creator(JasperReports (VERGI_CEZA_IHBARNAMESI))). Eskiden
+// "jasperreports" gecen her PDF "liste ciktisi" sayilip reddediliyordu.
+// Artik rapor basligi liste/rapor/dokum ise liste ciktisi sayilir; belge
+// basligi varsa gercek belgedir. Baslik yoksa PDF metnindeki liste
+// sutunlarina bakilir.
+async function pdfListeCiktisiMi(buf) {
+  try {
+    const parcaBoy = 0x8000
+    const parcalar = []
+    for (let i = 0; i < buf.length; i += parcaBoy) parcalar.push(String.fromCharCode.apply(null, buf.subarray(i, i + parcaBoy)))
+    const latin = parcalar.join('')
+    const kucuk = latin.toLowerCase()
+    if (!kucuk.includes('jasperreports') && !kucuk.includes('jaspersoft')) return false
+    // 1) Rapor basligi: /Creator(JasperReports (BASLIK)) ve /Title(BASLIK)
+    const basliklar = []
+    const rx = /\/(Creator|Title)\s*\(((?:\\.|[^()\\])*)\)/g
+    let m
+    while ((m = rx.exec(latin))) {
+      const t = m[2].replace(/\\([()\\])/g, '$1').replace(/\s+/g, ' ').trim()
+      if (t) basliklar.push(t)
+    }
+    const baslik = basliklar.join(' ').toLocaleLowerCase('tr')
+    if (/liste|listesi|rapor|d[oö]k[uü]m|ekstre|yazd[iı]r|print/.test(baslik)) return true
+    if (/ihbarname|tebli|karar|bildirim|tutanak|makbuz|fatura|beyan|ceza|muhasebe|belge/.test(baslik)) return false
+    // 2) Baslik yok/belirsiz: akislari acip metindeki liste sutunlarina bak
+    try {
+      if (typeof DecompressionStream !== 'function') return false
+      const latinBytes = new Uint8Array(latin.length)
+      for (let i = 0; i < latin.length; i++) latinBytes[i] = latin.charCodeAt(i) & 0xff
+      const dec = new TextDecoder('latin1')
+      let metin = ''
+      const rxS = /stream\r?\n/g
+      let s
+      let sayac = 0
+      while ((s = rxS.exec(latin)) && sayac < 12) {
+        const bas = s.index + s[0].length
+        const bit = latin.indexOf('endstream', bas)
+        if (bit < 0) break
+        try {
+          const ds = new DecompressionStream('deflate')
+          const yaz = ds.writable.getWriter()
+          yaz.write(latinBytes.subarray(bas, bit))
+          yaz.close()
+          const ab = await new Response(ds.readable).arrayBuffer()
+          const t = dec.decode(new Uint8Array(ab))
+          if (!/BT\b/.test(t)) continue
+          sayac++
+          const rxT = /\(((?:\\.|[^()\\])*)\)\s*Tj|\[((?:[^\]\\]|\\.)*)\]\s*TJ/g
+          let mm
+          while ((mm = rxT.exec(t)) && metin.length < 20000) {
+            const h = mm[1] != null ? mm[1] : String(mm[2]).replace(/\)\s*-?\d+(\.\d+)?\s*\(/g, '')
+            metin += ' ' + h.replace(/[()]/g, '').replace(/\\(\d{3}|.)/g, ' ').replace(/\s+/g, ' ')
+          }
+        } catch { /* bu stream acilmadi */ }
+      }
+      const mk = metin.toLocaleLowerCase('tr').replace(/\s+/g, ' ')
+      if (!mk) return false
+      const sutunlar = ['belge no', 'gönderim tarihi', 'gonderim tarihi', 'tebliğ tarihi', 'teblig tarihi', 'okunma durumu', 'kurum']
+      const sutun = sutunlar.filter(x => mk.includes(x)).length
+      const belgeNoSayisi = (metin.match(/\b\d{10,16}[A-Z][A-Za-z0-9]{6,}\b/g) || []).length
+      if (sutun >= 3 && belgeNoSayisi >= 2) return true
+      if (/e-tebligat listesi|tebligat listesi|tebligatlar listesi/.test(mk)) return true
+    } catch { /* metin okunamadi: baslik karari gecerli */ }
+    return false
+  } catch { return false }
+}
+
 export async function tebligatPdfGetir(url) {
   if (!url) return { ok: false, reason: 'belge-yok' }
   const controller = new AbortController()
@@ -460,10 +528,7 @@ export async function tebligatPdfGetir(url) {
     if (buf.length < 500 || String.fromCharCode(...buf.subarray(0, 5)) !== '%PDF-') {
       return { ok: false, reason: 'gecersiz-pdf' }
     }
-    let metin = ''
-    for (let i = 0; i < buf.length; i += 0x8000) metin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000))
-    const kucuk = metin.toLowerCase()
-    if (kucuk.includes('jasperreports') || kucuk.includes('jaspersoft')) {
+    if (await pdfListeCiktisiMi(buf)) {
       return { ok: false, reason: 'liste-ciktisi' }
     }
     return { ok: true, blob: new Blob([buf], { type: 'application/pdf' }) }
@@ -531,12 +596,11 @@ export async function etebligatBelgesiAl(client, satir, giris = null) {
 
   // 2.7.242: yeni inen blob da kontrol edilir — yardimci eski sürümse veya
   // imza varyanti yakalanamadiysa liste ciktisi Storage'a yazilip acilmaz.
+  // 2.8.461: gercek belgeler de JasperReports ile uretiliyor; kontrol
+  // rapor basligina/metne gore yapilir (pdfListeCiktisiMi).
   try {
-    const buf2 = new Uint8Array(await blob.slice(0, blob.size).arrayBuffer())
-    let metin2 = ''
-    for (let i = 0; i < buf2.length; i += 0x8000) metin2 += String.fromCharCode.apply(null, buf2.subarray(i, i + 0x8000))
-    const kucuk2 = metin2.toLowerCase()
-    if (buf2.length > 500 && (kucuk2.includes('jasperreports') || kucuk2.includes('jaspersoft'))) {
+    const buf2 = new Uint8Array(await blob.arrayBuffer())
+    if (buf2.length > 500 && await pdfListeCiktisiMi(buf2)) {
       return { ok: false, reason: 'liste-ciktisi' }
     }
   } catch { /* kontrol edilemediysen akisa devam */ }

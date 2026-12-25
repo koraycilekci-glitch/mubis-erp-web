@@ -26,6 +26,61 @@ const AKSIYON_URL = {
   bilgi: '/portal'
 }
 
+// ---- Müşteri iletişim listeleri -------------------------------------------
+// Müşteri kartında birden fazla kişi/numara ve birden fazla e-posta olabilir.
+// WA işaretli (isWhatsapp !== false) TÜM numaralara, TÜM e-posta adreslerine
+// gönderim yapılır. Tekrarlar (ayni numara/adres) bir kez işlenir.
+
+function telefonAnahtari(deger) {
+  let temiz = String(deger || '').replace(/\D/g, '')
+  if (temiz.startsWith('0')) temiz = temiz.slice(1)
+  if (temiz && !temiz.startsWith('90')) temiz = '90' + temiz
+  return temiz
+}
+
+export function musteriWhatsAppNumaralari(client) {
+  if (!client) return []
+  const liste = Array.isArray(client.phoneNumbers) ? client.phoneNumbers : []
+  const gorulen = new Set()
+  const sonuc = []
+  const ekle = (phone, name = '') => {
+    const anahtar = telefonAnahtari(phone)
+    if (!anahtar || anahtar.length < 12 || gorulen.has(anahtar)) return
+    gorulen.add(anahtar)
+    sonuc.push({ phone: String(phone || '').trim(), name: String(name || '').trim(), anahtar })
+  }
+  for (const kisi of liste) {
+    if (!kisi || typeof kisi !== 'object') continue
+    // isWhatsapp false ise bu kişi WhatsApp'ta GÖNDERİLMEZ (WA işareti kapalı)
+    if (kisi.isWhatsapp === false) continue
+    ekle(kisi.phone, kisi.name)
+  }
+  // Kart alanında ayrı bir "phone" varsa ve listede yoksa ekle
+  if (client.phone) ekle(client.phone)
+  return sonuc
+}
+
+export function musteriEpostaAdresleri(client) {
+  if (!client) return []
+  const liste = Array.isArray(client.emails) ? client.emails : []
+  const gorulen = new Set()
+  const sonuc = []
+  const ekle = (adres) => {
+    const temiz = String(adres || '').trim()
+    if (!temiz || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(temiz)) return
+    const anahtar = temiz.toLowerCase()
+    if (gorulen.has(anahtar)) return
+    gorulen.add(anahtar)
+    sonuc.push(temiz)
+  }
+  for (const kayit of liste) {
+    if (typeof kayit === 'string') ekle(kayit)
+    else if (kayit && typeof kayit === 'object') ekle(kayit.email || kayit.adres)
+  }
+  if (client.email) ekle(client.email)
+  return sonuc
+}
+
 function tarihYaz(d) {
   if (!d) return ''
   try {
@@ -144,26 +199,41 @@ export async function sendMessageToClient({
     }
   }
 
-  // E-posta (opsiyonel)
+  // E-posta (opsiyonel) — müşteri kartındaki TÜM e-posta adreslerine gönderilir.
   if (channels.includes('email')) {
     try {
       const { sendEmail } = await import('./whatsappService')
       const { getClientById } = await import('./clientService')
       const client = await getClientById(clientId)
-      const adres = client?.email || client?.emails?.[0]?.email
-      if (adres) {
-        await sendEmail({
-          toEmail: adres,
-          subject: title || 'MUBİS Asistan - Yeni bildiriminiz var',
-          message: assistantMessage
-        })
-        sonuc.email = { gonderildi: true, adres }
+      const adresler = musteriEpostaAdresleri(client)
+      if (adresler.length) {
+        const gonderilen = []
+        const hatali = []
+        for (const adres of adresler) {
+          try {
+            await sendEmail({
+              toEmail: adres,
+              subject: title || 'MUBİS Asistan - Yeni bildiriminiz var',
+              message: assistantMessage
+            })
+            gonderilen.push(adres)
+          } catch (e) {
+            hatali.push({ adres, hata: e?.message || 'gönderilemedi' })
+          }
+        }
+        sonuc.email = {
+          gonderildi: gonderilen.length > 0,
+          adres: gonderilen[0] || null,
+          adresler: gonderilen,
+          hatali
+        }
+        if (!gonderilen.length && hatali.length) sonuc.email.hata = hatali[0].hata
       } else {
-        sonuc.email = { gonderildi: false, hata: 'E-posta adresi yok' }
+        sonuc.email = { gonderildi: false, adresler: [], hata: 'E-posta adresi yok' }
       }
     } catch (e) {
       console.warn('E-posta gönderilemedi:', e.message)
-      sonuc.email = { gonderildi: false, hata: e.message }
+      sonuc.email = { gonderildi: false, adresler: [], hata: e.message }
     }
   }
 

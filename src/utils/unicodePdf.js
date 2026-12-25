@@ -20,6 +20,23 @@ const toPixels = (value) => value * PX_PER_MM
 
 const canvasToPng = (canvas) => canvas.toDataURL('image/png')
 
+/**
+ * Görseli (logo/kaşe) çizime hazır hale getirir. jsPDF/canvas senkron çizdiği
+ * için görsel önce bu yardımcıyla yüklenip decode edilir; sonra pdf.image().
+ */
+export async function resimYukle(url) {
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.src = url
+  try {
+    if (typeof img.decode === 'function') await img.decode()
+    else await new Promise((coz, red) => { img.onload = coz; img.onerror = red })
+    return img
+  } catch {
+    return null
+  }
+}
+
 export function createUnicodePdf() {
   let page = createCanvas()
   const pages = []
@@ -112,6 +129,21 @@ export function createUnicodePdf() {
       context.rect(toPixels(x), toPixels(y), toPixels(width), toPixels(height))
       if (style.includes('F')) context.fill()
       if (style.includes('D')) context.stroke()
+    },
+    // Resim (logo/kaşe). Kaynak: önceden decode edilmiş HTMLImageElement.
+    // Çizim senkron olduğu için görsel önce yüklenmeli (bkz. resimYukle).
+    image(kaynak, x, y, width, height) {
+      if (!kaynak) return
+      page.context.drawImage(kaynak, toPixels(x), toPixels(y), toPixels(width), toPixels(height))
+    },
+    // Yatay çizgi (mm).
+    cizgi(x1, y1, x2, y2) {
+      const context = page.context
+      context.strokeStyle = strokeColor
+      context.beginPath()
+      context.moveTo(toPixels(x1), toPixels(y1))
+      context.lineTo(toPixels(x2), toPixels(y2))
+      context.stroke()
     },
     addPage,
     save(filename) {

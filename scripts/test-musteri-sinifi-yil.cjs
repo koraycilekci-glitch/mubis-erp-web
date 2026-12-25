@@ -35,7 +35,7 @@ async function main() {
   assert.equal(musteriSinifiYil(saved, 2026), 'Serbest Meslek')
   assert.equal(musteriSinifiYil(saved, 2027), '1. Sinif')
   assert.equal(vergiMukellefTuru(saved, 2027), 'gelir')
-  assert.equal((page.match(/value=\{musteriSinifiYil\(editData, sinifYili\)/g) || []).length, 2)
+  assert.equal((page.match(/value=\{sinifYilHaritasi\(editData\)\[sinifYili\]/g) || []).length, 2)
   assert.match(page, /setEditData\(\{ \.\.\.client \}\); setIsEditing\(true\)/)
   const beyan = fs.readFileSync('src/pages/BeyanHazirlama.jsx', 'utf8')
   assert.match(beyan, /\[isletmeMusterileri, secilen\]/)

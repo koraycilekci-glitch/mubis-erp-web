@@ -10,7 +10,7 @@ import { supabase } from '../lib/supabase'
 import { useClients } from '../hooks/useClients'
 import { clientDisplayName } from '../utils/clientDisplay'
 import { donemParcalari, yedekParcalari } from '../utils/faturaSorguDonemi'
-import { efaturaSorgula, dosyalariMubisYukle, edefterDokumleriniYukle, edefterTopluKopyala, faturaKopyalamaDosyalari, sorguYonleri, lucaDurumMetni, faturaIlerlemeMetni } from '../services/efaturaService'
+import { efaturaSorgula, lucaIptalItirazSorgula, dosyalariMubisYukle, edefterDokumleriniYukle, edefterTopluKopyala, faturaKopyalamaDosyalari, sorguYonleri, lucaDurumMetni, faturaIlerlemeMetni } from '../services/efaturaService'
 import { faturaAktarimAsamaMetni, faturaAktarimDurumlariniGetir, faturaAktarimBekleyenKilidiniAc, faturaAktariminiCalistir, lucaIslemiBelirsiz } from '../services/faturaAktarimService'
 import { yardimciIsSunucu, gibLucaSorguDurdur } from '../utils/gibOdemeHelper'
 import FaturaListesiKarti from '../components/FaturaListesiKarti'
@@ -147,6 +147,64 @@ export default function FaturaSorgulama() {
   const secili = siraliMusteriler.find(c => String(c.id) === String(seciliId)) || null
   const sorguYonleriniSec = (tur, client) => sorguYonleri(tur, yonFiltre === 'ALIS' ? ['alis'] : yonFiltre === 'SATIS' ? ['satis'] : null, client)
 
+  // Sorgu türlerini mükellef tipine göre seç:
+  // - e-Fatura mükellefi: e-Fatura + e-Arşiv(5000/10000 dahil) + e-SMM + UTTS
+  // - e-Arşiv mükellefi (veya sadece e-Arşiv): e-Arşiv + e-SMM + UTTS (e-Fatura yok)
+  // Belirli tür seçildiyse kullanıcı seçimine uyulur.
+  const efaturaMukellefiMi = (client) => client?.efatura === true || String(client?.efatura || '').toLowerCase() === 'true' || String(client?.efatura || '') === '1'
+  const earsivMukellefiMi = (client) => client?.earsiv === true || String(client?.earsiv || '').toLowerCase() === 'true' || String(client?.earsiv || '') === '1'
+  const sorguTurleriSec = (client, seciliTip) => {
+    if (seciliTip && seciliTip !== 'hepsi') return [seciliTip]
+    const ef = efaturaMukellefiMi(client)
+    const ea = earsivMukellefiMi(client)
+    const turler = []
+    if (ef) turler.push('efatura')
+    if (ea || !ef) turler.push('earsiv') // 5000/10000 e-Arşiv mükellefleri dahil; e-Fatura yoksa e-Arşiv denenir
+    turler.push('esmm', 'utts')
+    return [...new Set(turler)]
+  }
+  const handleIptalItiraz = async () => {
+    if (topluSorguluyor || tekSorguluyor) return
+    if (aktarimDurumuYukleniyor || aktarimDurumHatasi || bekleyenLucaIslemi) {
+      setTopluMesaj('Önceki Luca işleminin durumu doğrulanamadı. İşlem Takip penceresini ve aktarım durumunu kontrol etmeden yeni iptal/itiraz sorgusu başlatmayın.')
+      return
+    }
+    const hedefler = sorguKapsam === 'tek' ? (secili ? [secili] : []) : siraliMusteriler.filter(c => topluSecili.includes(String(c.id)))
+    const turler = !topluTip || topluTip === 'hepsi' ? ['efatura', 'earsiv', 'esmm'] : [topluTip]
+    if (!hedefler.length) { setTopluMesaj('İptal/itiraz sorgusu için müşteri seçin.'); return }
+    if (turler.some(tur => !['efatura', 'earsiv', 'esmm'].includes(tur))) { setTopluMesaj('İptal/itiraz için e-Fatura, e-Arşiv veya e-SMM seçin.'); return }
+    if (!window.confirm(`${hedefler.length} müşteri için ${topluAy}/${topluYil} döneminde Luca iptal/itiraz sorgusu başlatılsın mı? Bu işlem fatura indirmez.`)) return
+    durdurRef.current = false
+    setTopluSorguluyor(true)
+    let tamamlanan = 0
+    try {
+      for (const client of hedefler) {
+        for (const tur of turler) {
+          for (const yon of sorguYonleriniSec(tur, client).filter(yon => tur !== 'esmm' || yon === 'alis')) {
+            if (iptalKontrol()) throw new Error('Sorgulama durduruldu.')
+            const baslik = `${musteriAdi(client)} / ${tur} / ${yon}`
+            setTopluMesaj(`${baslik}: Luca iptal/itiraz sorgusu çalışıyor...`)
+            const sonuc = await lucaIptalItirazSorgula(client, topluYil, topluAy, tur, yon, {
+              iptalKontrol,
+              onDurum: asama => {
+                const metin = lucaDurumMetni(asama)
+                if (metin && !durdurRef.current) setTopluMesaj(`${baslik}: ${metin}`)
+              }
+            })
+            if (durdurRef.current) throw new Error('İzleme durduruldu; Luca işlemi devam ediyor olabilir. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.')
+            if (!sonuc.ok) throw new Error(`${baslik}: ${sonuc.reason}`)
+            tamamlanan++
+          }
+        }
+      }
+      setTopluMesaj(tamamlanan ? `${tamamlanan} kaynak için Luca iptal/itiraz işlemi tamamlandı. Fatura bazındaki sonuçları Luca’da kontrol edin; MUBİS kayıtları otomatik değiştirilmedi.` : 'Seçilen belge türü ve yönde desteklenen iptal/itiraz sorgusu yok.')
+    } catch (error) {
+      setTopluMesaj(`İptal/itiraz kontrolü tamamlanamadı (${tamamlanan} kaynak tamamlandı): ${error.message}`)
+    } finally {
+      setTopluSorguluyor(false)
+    }
+  }
+
   // 2.7.575: İşlem düğmelerine "basıldı" geri bildirimi — tıklamada 1.5 sn
   // beyaz halka + hafif küçülme; ayrıca aktifken scale/brightness efekti.
   const [sonBasilan, setSonBasilan] = useState('')
@@ -175,15 +233,18 @@ export default function FaturaSorgulama() {
   const FIS_TIPLERI = ['zrapor', 'giderfisi']
 
   const [kaliciAktarimlar, setKaliciAktarimlar] = useState([])
+  const [aktarimDurumuYukleniyor, setAktarimDurumuYukleniyor] = useState(true)
   const [aktarimDurumHatasi, setAktarimDurumHatasi] = useState(false)
   const bekleyenLucaIslemi = lucaIslemiBelirsiz(topluMesaj) || kaliciAktarimlar.some(kayit => kayit.durum?.sorun === 'bekliyor')
   useEffect(() => {
     let aktif = true
     setKaliciAktarimlar([])
+    setAktarimDurumuYukleniyor(true)
     setAktarimDurumHatasi(false)
     faturaAktarimDurumlariniGetir({ yil: topluYil, ay: topluAy, clientId: sorguKapsam === 'tek' ? seciliId : null })
       .then(kayitlar => { if (aktif) setKaliciAktarimlar(kayitlar) })
       .catch(() => { if (aktif) setAktarimDurumHatasi(true) })
+      .finally(() => { if (aktif) setAktarimDurumuYukleniyor(false) })
     return () => { aktif = false }
   }, [topluYil, topluAy, seciliId, sorguKapsam, topluSorguluyor])
 
@@ -212,7 +273,6 @@ export default function FaturaSorgulama() {
     if (!topluYil || !topluAy) { setTopluMesaj('Kalıcı fatura aktarımı için yıl ve ay seçin.'); return }
     setTopluSorguluyor(true)
     durdurRef.current = false
-    const turlar = !topluTip || topluTip === 'hepsi' ? ['efatura', 'earsiv', 'esmm', 'utts'] : [topluTip]
     const turAdlari = { efatura: 'e-Fatura', earsiv: 'e-Arşiv', esmm: 'e-SMM', utts: 'UTTS' }
     const parcalar = donemParcalari(topluYil, topluAy, topluPeriyod === '30gun' ? 30 : 7) || [null]
     const hatalar = []
@@ -226,6 +286,7 @@ export default function FaturaSorgulama() {
         if (!musteri) continue
         const client = { ...musteri, vkn: vergiKimligi(musteri) }
         const ad = musteriAdi(musteri)
+        const turlar = sorguTurleriSec(client, topluTip)
         if (!devam) {
           const dokumler = await edefterDokumleriniYukle({ client, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
           toplam += dokumler.sayi
@@ -281,11 +342,10 @@ export default function FaturaSorgulama() {
     if (FIS_TIPLERI.includes(topluTip)) { setTopluMesaj('Z Raporu ve Gider Fişi kayıtları Luca\u2019dan sorgulanmaz; Fişler kısmından eklenir.'); return }
     setTopluSorguluyor(true)
     durdurRef.current = false
-    const turlar = (!topluTip || topluTip === 'hepsi') ? ['efatura', 'earsiv', 'esmm', 'utts'] : [topluTip]
     const turAdlari = { efatura: 'e-Fatura', earsiv: 'e-Arşiv', esmm: 'e-SMM', utts: 'UTTS' }
     const gun = topluPeriyod === '30gun' ? 30 : 7
     const parcalar = donemParcalari(topluYil, topluAy, gun) || [null]
-    let toplamAdim = hedefler.length * turlar.length * 2 * parcalar.length
+    let toplamAdim = hedefler.length * 4 * 2 * parcalar.length
     let adim = 0
     let toplamSorgu = 0
     const hatalar = []
@@ -297,6 +357,7 @@ export default function FaturaSorgulama() {
         if (!musteri) continue
         const ad = musteriAdi(musteri)
         const clientArg = { ...musteri, id: musteri.id, vkn: vergiKimligi(musteri) }
+        const turlar = sorguTurleriSec(clientArg, topluTip)
         for (const tur of turlar) {
           if (durdur) break
           const turYonleri = sorguYonleriniSec(tur, clientArg)
@@ -374,7 +435,6 @@ export default function FaturaSorgulama() {
     if (!hedefler.length || topluSorguluyor) return
     setTopluSorguluyor(true)
     durdurRef.current = false
-    const turlar = FIS_TIPLERI.includes(topluTip) ? [] : (!topluTip || topluTip === 'hepsi') ? ['efatura', 'earsiv', 'esmm', 'utts'] : [topluTip]
     const turAdlari = { efatura: 'e-Fatura', earsiv: 'e-Arşiv', esmm: 'e-SMM', utts: 'UTTS' }
     let toplam = 0
     const boslar = []
@@ -388,6 +448,7 @@ export default function FaturaSorgulama() {
         if (!musteri) continue
         const ad = musteriAdi(musteri)
         const clientArg = { ...musteri, id: musteri.id, vkn: vergiKimligi(musteri) }
+        const turlar = FIS_TIPLERI.includes(topluTip) ? [] : sorguTurleriSec(clientArg, topluTip)
         const dokumler = await edefterDokumleriniYukle({ client: clientArg, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
         toplam += dokumler.sayi
         notlar.push(...dokumler.notlar.map(metin => `${ad}: ${metin}`))
@@ -795,7 +856,10 @@ if (hatalar.length) ozet.push('Hatalar: ' + hatalar.join(' | '))
             </div>
           </div>
         )}
-        <p className="text-[11px] text-gray-400 mt-2.5">İptal/itiraz sorgulama: e-Fatura, e-Arşiv ve alınan e-SMM belgeleri indirilmeden önce Luca’da kontrol edilir; iptal edilenler yüklenmez.</p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button type="button" onClick={handleIptalItiraz} disabled={topluSorguluyor || tekSorguluyor} className="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium disabled:opacity-50">İptal / İtiraz Sorgula</button>
+          <span className="text-[11px] text-gray-400">Seçilen müşteri, ay ve belge türü Luca’da ayrıca kontrol edilir. İndirirken görünen iptal durumları hariç tutulur; yeni GİB kontrolü yapılmaz.</span>
+        </div>
         {sorguSecimi !== 'yeni' && (
           <p className="text-[11px] text-gray-500 mt-2.5">
             {sorguSecimi === 'eksik' && 'Seçili yöntem: Yalnızca doğrulanmamış sorgular ve eksik aktarım adımları çalıştırılır.'}

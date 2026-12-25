@@ -6,10 +6,10 @@ import {
   Search, Filter, Calendar, FileText, RefreshCw,
   CheckCircle, XCircle, Clock, Phone, AtSign, Trash2, AlertTriangle
 } from 'lucide-react'
-import { getClientDocumentUrl } from '../services/documentService'
 import { sendEmail, sendDocumentViaWhatsAppChannel } from '../services/whatsappService'
 import { getSettings } from '../services/settingsService'
 import { createNotification } from '../services/notificationService'
+import { odemeGonderimAdresleri } from '../utils/odemeGonderimKuyrugu'
 import { formatDateTimeTR } from '../utils/dateUtils'
 
 const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
@@ -34,6 +34,8 @@ export default function GonderimMerkezi() {
   const { clients: allClients, loading: clientsLoading, refresh } = useClients()
   const [logs, setLogs] = useState([])
   const [logsLoading, setLogsLoading] = useState(false)
+  const [logChannel, setLogChannel] = useState('all') // all | email | whatsapp
+  const [logSearch, setLogSearch] = useState('')
   const [selectedItems, setSelectedItems] = useState(new Set())
   const [sending, setSending] = useState(false)
   const [settings, setSettings] = useState(null)
@@ -103,6 +105,11 @@ export default function GonderimMerkezi() {
           tahakkukTarihi,
           beyanUrlKey: `${key}_beyan_url`,
           tahakkukUrlKey: `${key}_tahakkuk_url`,
+          // Drive belge adresleri dogrudan beyan_durumlari'nda tutulur
+          // (/api/drive-dosya?id=...). Eski Supabase Storage yolu uretimi
+          // Drive belgelerinde "Dosya URL alinamadi" hatasi veriyordu.
+          beyanUrl: durumlar[`${key}_beyan_url`] || '',
+          tahakkukUrl: durumlar[`${key}_tahakkuk_url`] || '',
           hasBeyanUrl: !!durumlar[`${key}_beyan_url`],
           hasTahakkukUrl: !!durumlar[`${key}_tahakkuk_url`]
         })
@@ -133,7 +140,7 @@ export default function GonderimMerkezi() {
         .from('whatsapp_logs')
         .select('*')
         .order('sent_at', { ascending: false })
-        .limit(200)
+        .limit(500)
       if (error) throw error
       setLogs(data || [])
     } catch (err) {
@@ -141,6 +148,27 @@ export default function GonderimMerkezi() {
     }
     setLogsLoading(false)
   }, [])
+
+  const musteriAdi = useCallback((id) => {
+    if (!id) return '-'
+    const c = allClients.find(x => String(x.id) === String(id))
+    return c?.name || `#${id}`
+  }, [allClients])
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLocaleLowerCase('tr')
+    return logs.filter(l => {
+      const kanal = String(l.channel || '')
+      const mailMi = kanal === 'email'
+      if (logChannel === 'email' && !mailMi) return false
+      if (logChannel === 'whatsapp' && mailMi) return false
+      if (!q) return true
+      const ad = musteriAdi(l.client_id).toLocaleLowerCase('tr')
+      const hedef = String(l.email || l.phone || '').toLocaleLowerCase('tr')
+      const hata = String(l.error_message || '').toLocaleLowerCase('tr')
+      return ad.includes(q) || hedef.includes(q) || hata.includes(q)
+    })
+  }, [logs, logChannel, logSearch, musteriAdi])
 
   useEffect(() => {
     loadLogs()
@@ -203,40 +231,46 @@ export default function GonderimMerkezi() {
     }
     const client = allClients.find(c => c.id === item.clientId)
     if (!client) throw new Error('Musteri bulunamadi')
-    const phone = client.whatsapp || client.phone
-    if (!phone) throw new Error('Telefon numarasi yok')
+    // 2.8.434: ana numara + iletisim kartindaki TUM WhatsApp numaralari
+    const numaralar = odemeGonderimAdresleri(client, 'whatsapp')
+    if (!numaralar.length) throw new Error('Telefon numarasi yok')
 
     const hasUrl = documentType === 'tahakkuk' ? item.hasTahakkukUrl : item.hasBeyanUrl
     if (!hasUrl) throw new Error(`${documentType === 'tahakkuk' ? 'Tahakkuk' : 'Beyanname'} dosyasi yuklenmemis`)
 
-    const docUrl = await getClientDocumentUrl({
-      client,
-      year: item.year,
-      month: item.month,
-      beyanType: item.beyanType,
-      documentType
-    })
+    const docUrl = documentType === 'tahakkuk' ? item.tahakkukUrl : item.beyanUrl
     if (!docUrl) throw new Error('Dosya URL alinamadi')
 
     const label = `${item.year} ${MONTHS[item.month]} - ${item.beyanLabel} ${documentType === 'tahakkuk' ? 'Tahakkuk' : 'Beyanname'}`
     const caption = `Sayin ${client.name},\n${item.year} ${MONTHS[item.month]} donemine ait ${item.beyanLabel} ${documentType === 'tahakkuk' ? 'tahakkuk' : 'beyanname'} dosyaniz hazirdir.\n\nSaygilarimizla,\nMUBiS ERP`
     const documentName = `${item.beyanType}_${item.year}_${String(item.month).padStart(2, '0')}_${documentType}.pdf`
 
-    const waSonuc = await sendDocumentViaWhatsAppChannel({
-      phone,
-      documentUrl: docUrl,
-      documentName,
-      caption,
-      clientId: client.id,
-      beyanType: item.beyanType,
-      year: item.year,
-      month: item.month,
-      documentType,
-      settings
-    })
-    if (waSonuc?.ok === false) {
-      throw new Error(waSonuc?.not || waSonuc?.reason || 'WhatsApp gonderilemedi')
+    let basarili = 0
+    const hatalar = []
+    for (const phone of numaralar) {
+      try {
+        const waSonuc = await sendDocumentViaWhatsAppChannel({
+          phone,
+          documentUrl: docUrl,
+          documentName,
+          caption,
+          clientId: client.id,
+          beyanType: item.beyanType,
+          year: item.year,
+          month: item.month,
+          documentType,
+          settings
+        })
+        if (waSonuc?.ok === false) {
+          hatalar.push(`${phone}: ${waSonuc?.not || waSonuc?.reason || 'gonderilemedi'}`)
+          continue
+        }
+        basarili++
+      } catch (e) {
+        hatalar.push(`${phone}: ${e?.message || 'gonderilemedi'}`)
+      }
     }
+    if (!basarili) throw new Error(hatalar[0] || 'WhatsApp gonderilemedi')
 
     await markAsSent(item, 'whatsapp', documentType)
     await createNotification({
@@ -258,13 +292,8 @@ export default function GonderimMerkezi() {
     const hasUrl = documentType === 'tahakkuk' ? item.hasTahakkukUrl : item.hasBeyanUrl
     if (!hasUrl) throw new Error(`${documentType === 'tahakkuk' ? 'Tahakkuk' : 'Beyanname'} dosyasi yuklenmemis`)
 
-    const docUrl = await getClientDocumentUrl({
-      client,
-      year: item.year,
-      month: item.month,
-      beyanType: item.beyanType,
-      documentType
-    })
+    const docUrl = documentType === 'tahakkuk' ? item.tahakkukUrl : item.beyanUrl
+    if (!docUrl) throw new Error('Dosya URL alinamadi')
 
     await sendEmail({
       toEmail: client.email,
@@ -277,6 +306,8 @@ export default function GonderimMerkezi() {
       year: item.year,
       month: item.month,
       documentType,
+      // 2.8.434: müşteri kartındaki TÜM e-posta adreslerine gönderilir
+      tumAdresler: true,
       settings
     })
 
@@ -320,7 +351,7 @@ export default function GonderimMerkezi() {
     if (channel === 'whatsapp') {
       alert(`${success} adet WhatsApp mesaji gonderildi, ${failed} adet basarisiz.\n${errors.slice(0, 5).join('\n')}`)
     } else {
-      alert(`${success} adet basarili, ${failed} adet basarisiz.\n${errors.slice(0, 5).join('\n')}`)
+      alert(`${success} adet Mail gonderildi, ${failed} adet basarisiz.\n${errors.slice(0, 5).join('\n')}`)
     }
   }
 
@@ -365,7 +396,7 @@ export default function GonderimMerkezi() {
     if (channel === 'whatsapp') {
       alert(`${opened} adet WhatsApp mesaji gonderildi, ${failed} adet basarisiz, ${skipped} adet dosyasi eksik.\n${errors.slice(0, 5).join('\n')}`)
     } else {
-      alert(`${success} adet basarili, ${failed} adet basarisiz, ${skipped} adet dosyasi eksik.\n${errors.slice(0, 5).join('\n')}`)
+      alert(`${success} adet Mail gonderildi, ${failed} adet basarisiz, ${skipped} adet dosyasi eksik.\n${errors.slice(0, 5).join('\n')}`)
     }
   }
 
@@ -701,59 +732,89 @@ export default function GonderimMerkezi() {
 
       {/* Gonderim Loglari */}
       <div className="bg-blue-800/20 rounded-xl border border-blue-700/30 overflow-hidden">
-        <div className="px-6 py-4 border-b border-blue-700/30 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-blue-700/30 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-white flex items-center gap-2">
             <Filter className="w-5 h-5 text-yellow-400" />
             Son Gonderimler
+            <span className="text-xs font-normal text-gray-400">(Mail / WhatsApp — kim, ne zaman, hangi belge, basarili mi)</span>
           </h2>
-          <button onClick={loadLogs} className="text-gray-400 hover:text-white"><RefreshCw className="w-4 h-4" /></button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={logChannel} onChange={e => setLogChannel(e.target.value)}
+              className="bg-blue-900/40 border border-blue-700/50 rounded-lg py-1.5 px-2 text-white text-xs focus:outline-none">
+              <option value="all">Tum Kanallar</option>
+              <option value="email">Sadece Mail</option>
+              <option value="whatsapp">Sadece WhatsApp</option>
+            </select>
+            <div className="relative">
+              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
+              <input type="text" value={logSearch} onChange={e => setLogSearch(e.target.value)}
+                placeholder="Musteri / adres / hata ara..."
+                className="bg-blue-900/40 border border-blue-700/50 rounded-lg py-1.5 pl-7 pr-2 text-white text-xs w-56 focus:outline-none" />
+            </div>
+            <button onClick={loadLogs} className="text-gray-400 hover:text-white" title="Yenile"><RefreshCw className="w-4 h-4" /></button>
+          </div>
         </div>
         <div className="overflow-x-auto max-h-96 overflow-y-auto">
           <table className="w-full">
             <thead className="bg-blue-900/30 sticky top-0">
               <tr className="text-left text-gray-400 text-xs">
                 <th className="px-4 py-3">Tarih</th>
-                <th className="px-4 py-3">Musteri ID</th>
+                <th className="px-4 py-3">Musteri</th>
                 <th className="px-4 py-3">Beyan</th>
                 <th className="px-4 py-3">Donem</th>
                 <th className="px-4 py-3">Kanal</th>
                 <th className="px-4 py-3">Hedef</th>
                 <th className="px-4 py-3">Durum</th>
+                <th className="px-4 py-3">Hata / Kayit No</th>
               </tr>
             </thead>
             <tbody>
               {logsLoading ? (
-                <tr><td colSpan="7" className="text-center py-4 text-gray-400">Yukleniyor...</td></tr>
-              ) : logs.length === 0 ? (
-                <tr><td colSpan="7" className="text-center py-4 text-gray-400">Log kaydi bulunamadi</td></tr>
+                <tr><td colSpan="8" className="text-center py-4 text-gray-400">Yukleniyor...</td></tr>
+              ) : filteredLogs.length === 0 ? (
+                <tr><td colSpan="8" className="text-center py-4 text-gray-400">{logs.length === 0 ? 'Log kaydi bulunamadi' : 'Bu filtreye uygun log bulunamadi'}</td></tr>
               ) : (
-                logs.map(log => (
-                  <tr key={log.id} className="border-t border-blue-700/30 hover:bg-blue-800/20">
-                     <td className="px-4 py-3 text-gray-300 text-xs">{formatDateTimeTR(log.sent_at)}</td>
-                    <td className="px-4 py-3 text-gray-300 text-xs">{log.client_id}</td>
-                    <td className="px-4 py-3 text-gray-300 text-xs">{BEYAN_TIPLERI.find(b => b.id === log.beyan_type)?.label || log.beyan_type} ({log.document_type})</td>
-                    <td className="px-4 py-3 text-gray-300 text-xs">{log.year} {MONTHS[log.month]}</td>
-                    <td className="px-4 py-3 text-xs">
-                      {log.channel === 'whatsapp' ? (
-                        <span className="text-green-400 flex items-center gap-1"><MessageCircle className="w-3 h-3" /> WhatsApp</span>
-                      ) : (
-                        <span className="text-blue-400 flex items-center gap-1"><Mail className="w-3 h-3" /> Mail</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-gray-300 text-xs">{log.phone || log.email}</td>
-                    <td className="px-4 py-3 text-xs">
-                      {log.status === 'sent' ? (
-                        <span className="text-green-400 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> Basarili</span>
-                      ) : (
-                        <span className="text-red-400 flex items-center gap-1" title={log.error_message}><XCircle className="w-3 h-3" /> Basarisiz</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                filteredLogs.map(log => {
+                  const kanal = String(log.channel || '')
+                  const waMi = kanal.startsWith('whatsapp')
+                  return (
+                    <tr key={log.id} className="border-t border-blue-700/30 hover:bg-blue-800/20">
+                      <td className="px-4 py-3 text-gray-300 text-xs whitespace-nowrap">{formatDateTimeTR(log.sent_at)}</td>
+                      <td className="px-4 py-3 text-gray-300 text-xs">{musteriAdi(log.client_id)}</td>
+                      <td className="px-4 py-3 text-gray-300 text-xs">{BEYAN_TIPLERI.find(b => b.id === log.beyan_type)?.label || log.beyan_type} ({log.document_type})</td>
+                      <td className="px-4 py-3 text-gray-300 text-xs">{log.year && log.month !== null && log.month !== undefined ? `${log.year} ${MONTHS[log.month] || log.month}` : (log.year || '-')}</td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        {waMi ? (
+                          <span className="text-green-400 flex items-center gap-1"><MessageCircle className="w-3 h-3" /> WhatsApp{kanal === 'whatsapp_web' ? ' Web' : ''}</span>
+                        ) : kanal === 'email' ? (
+                          <span className="text-blue-400 flex items-center gap-1"><Mail className="w-3 h-3" /> Mail</span>
+                        ) : (
+                          <span className="text-gray-400">{kanal || '-'}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-gray-300 text-xs">{log.phone || log.email || '-'}</td>
+                      <td className="px-4 py-3 text-xs">
+                        {log.status === 'sent' ? (
+                          <span className="text-green-400 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> Basarili</span>
+                        ) : log.status === 'pending' ? (
+                          <span className="text-yellow-400 flex items-center gap-1" title={log.error_message}><Clock className="w-3 h-3" /> Bekliyor</span>
+                        ) : (
+                          <span className="text-red-400 flex items-center gap-1" title={log.error_message}><XCircle className="w-3 h-3" /> Basarisiz</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-400 max-w-[240px] break-words" title={log.error_message || log.message_id || ''}>
+                        {log.error_message ? <span className="text-red-400">{log.error_message}</span> : (log.message_id ? <span className="text-gray-500">{String(log.message_id).slice(0, 40)}</span> : '-')}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
         </div>
+        <p className="text-gray-500 text-xs px-4 py-2 border-t border-blue-700/30">
+          Son 500 gonderim. Mail kaydinda SMTP sunucusunun verdigi Message-ID (Kayit No) tutulur; "Basarili" = mail sunucuya teslim edildi, "Basarisiz" = gonderilemedi/hata satirinda nedeni yazili. Ekleme bu ekranda gorunmezse buyuk bir olasilikla ek indirilememis ve mail hic gonderilmemistir.
+        </p>
       </div>
     </div>
   )

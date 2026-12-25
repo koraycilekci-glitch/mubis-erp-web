@@ -38,8 +38,12 @@ async function adminOfficeContext() {
   }
 }
 
+// Ofise ozel admin bildirimleri: baska ofisin personeli gormemeli.
+// (e-Defter uyarilari musteri adi icerdigi icin ofis bazinda ayrilir.)
+const OFIS_BILDIRIM_TIPLERI = ['work_permit_expiry', 'edefter_hatirlatma', 'edefter_odeme_uyarisi']
+
 async function canAdminReadOfficeNotification(notification) {
-  if (notification?.type !== 'work_permit_expiry') return true
+  if (!OFIS_BILDIRIM_TIPLERI.includes(notification?.type)) return true
   const profile = await adminOfficeContext()
   if (profile?.role === 'super_admin') return true
   return profile?.office_id != null && Number(profile.office_id) === Number(notification.metadata?.office_id)
@@ -114,10 +118,10 @@ export async function getNotifications({ limit = 50, unreadOnly = false, audienc
   }
 
   let rows = notifications || []
-  if (audience === 'admin' && rows.some(notification => notification.type === 'work_permit_expiry')) {
+  if (audience === 'admin' && rows.some(notification => OFIS_BILDIRIM_TIPLERI.includes(notification.type))) {
     const profile = await adminOfficeContext()
     if (profile?.role !== 'super_admin') {
-      rows = rows.filter(notification => notification.type !== 'work_permit_expiry' || (
+      rows = rows.filter(notification => !OFIS_BILDIRIM_TIPLERI.includes(notification.type) || (
         profile?.office_id != null && Number(profile.office_id) === Number(notification.metadata?.office_id)
       ))
     }
@@ -195,6 +199,7 @@ export async function markAllClientNotificationsRead(clientId) {
     .from('notifications')
     .update({ is_read: true, okundu: true })
     .eq('client_id', clientId)
+    .eq('audience', 'client')
     .eq('is_read', false)
 
   if (error) {
@@ -202,6 +207,7 @@ export async function markAllClientNotificationsRead(clientId) {
       .from('notifications')
       .update({ is_read: true })
       .eq('client_id', clientId)
+      .eq('audience', 'client')
       .eq('is_read', false)
     if (fallback.error) throw fallback.error
   }
@@ -212,6 +218,7 @@ export async function getUnreadClientNotificationCount(clientId) {
     .from('notifications')
     .select('id', { count: 'exact', head: true })
     .eq('client_id', clientId)
+    .eq('audience', 'client')
     .eq('is_read', false)
 
   if (error) throw error
@@ -222,12 +229,14 @@ export async function markAllNotificationsRead() {
   let { error } = await supabase
     .from('notifications')
     .update({ is_read: true, okundu: true })
+    .eq('audience', 'admin')
     .eq('is_read', false)
 
   if (error) {
     const fallback = await supabase
       .from('notifications')
       .update({ is_read: true })
+      .eq('audience', 'admin')
       .eq('is_read', false)
     error = fallback.error
   }

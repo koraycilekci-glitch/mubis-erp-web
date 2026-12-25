@@ -8,7 +8,8 @@ import {
 } from 'lucide-react'
 import {
   ONCELIKLER, AKSIYONLAR, asistanMetniOlustur, sendMessageToClient,
-  getMessages, getMessageSummaryByClient, markAllAsRead
+  getMessages, getMessageSummaryByClient, markAllAsRead,
+  musteriWhatsAppNumaralari, musteriEpostaAdresleri
 } from '../services/messageService'
 import { efaturaSorgula } from '../services/efaturaService'
 import { openWhatsAppWeb } from '../services/whatsappService'
@@ -64,6 +65,180 @@ const ONCELIK_STIL = {
   acil: 'bg-red-500/15 text-red-300 border-red-500/30'
 }
 
+// Mesaj yazma formu — hem TEK müşteri hem SEÇİLİ TOPLU gönderim için kullanılır.
+// Tüm mesaj tipleri (aciliyet, aksiyon butonu, son tarih, kanallar) burada.
+function MesajFormu({
+  baslik = 'Yeni Mesaj',
+  aciklama = '',
+  metin, setMetin, oncelik, setOncelik, aksiyon, setAksiyon, sonTarih, setSonTarih,
+  kanallar, kanalDegistir, onizleme, sonuc, gonderiliyor, onGonder,
+  butonMetni = 'Asistan ile Gönder', ilerleme = null
+}) {
+  const sablonUygula = (s) => {
+    setMetin(s.metin)
+    setAksiyon(s.aksiyon)
+    setOncelik(s.oncelik)
+  }
+  const sonucStil = sonuc?.tip === 'ok'
+    ? 'bg-green-500/15 border border-green-500/40 text-green-300'
+    : sonuc?.tip === 'kismi'
+      ? 'bg-yellow-500/15 border border-yellow-500/40 text-yellow-200'
+      : 'bg-red-500/15 border border-red-500/40 text-red-300'
+  const SonucIkon = sonuc?.tip === 'ok' ? CheckCircle : AlertTriangle
+
+  return (
+    <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 p-5">
+      <h2 className="text-white font-semibold text-sm mb-1 flex items-center gap-2">
+        <Send className="w-4 h-4 text-yellow-400" />
+        {baslik}
+      </h2>
+      {aciklama && <p className="text-blue-200/70 text-xs mb-3">{aciklama}</p>}
+
+      {/* Hazir sablonlar */}
+      <div className="flex flex-wrap gap-2 mb-4 mt-3">
+        {HAZIR_SABLONLAR.map(s => (
+          <button
+            key={s.id}
+            onClick={() => sablonUygula(s)}
+            className="px-3 py-1.5 rounded-lg bg-blue-950/50 border border-blue-800/40 text-blue-200 text-xs hover:border-blue-600/60 hover:text-white transition-colors"
+          >
+            {s.baslik}
+          </button>
+        ))}
+      </div>
+
+      <textarea
+        value={metin}
+        onChange={e => setMetin(e.target.value)}
+        rows={4}
+        placeholder="Müşteriye iletmek istediğiniz mesajı yazın..."
+        className="w-full bg-blue-950/50 border border-blue-800/40 rounded-xl px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-600 resize-none mb-4"
+      />
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+        <div>
+          <label className="block text-gray-400 text-xs mb-1.5">Aciliyet</label>
+          <div className="flex gap-1.5">
+            {ONCELIKLER.map(o => (
+              <button
+                key={o.id}
+                onClick={() => setOncelik(o.id)}
+                className={`flex-1 px-2 py-2 rounded-lg text-xs font-medium border transition-all ${
+                  oncelik === o.id ? ONCELIK_STIL[o.id] : 'bg-blue-950/40 text-gray-400 border-blue-800/40'
+                }`}
+              >
+                {o.ikon} {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-gray-400 text-xs mb-1.5">Aksiyon Butonu</label>
+          <select
+            value={aksiyon}
+            onChange={e => setAksiyon(e.target.value)}
+            className="w-full bg-blue-950/50 border border-blue-800/40 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-600"
+          >
+            {AKSIYONLAR.map(a => (
+              <option key={a.id} value={a.id}>{a.label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-gray-400 text-xs mb-1.5">Son Tarih</label>
+          <input
+            type="date"
+            value={sonTarih}
+            onChange={e => setSonTarih(e.target.value)}
+            className="w-full bg-blue-950/50 border border-blue-800/40 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-600"
+          />
+        </div>
+      </div>
+
+      {/* Kanallar */}
+      <div className="mb-4">
+        <label className="block text-gray-400 text-xs mb-1.5">Gönderim Kanalları</label>
+        <div className="flex flex-wrap gap-2">
+          <span className="px-3 py-2 rounded-lg bg-blue-600/25 border border-blue-500/40 text-blue-200 text-xs font-medium flex items-center gap-1.5">
+            <Bot className="w-3.5 h-3.5" /> MUBİS Asistan (her zaman)
+          </span>
+          <button
+            onClick={() => kanalDegistir('whatsapp')}
+            className={`px-3 py-2 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-all ${
+              kanallar.includes('whatsapp')
+                ? 'bg-green-500/20 text-green-300 border-green-500/40'
+                : 'bg-blue-950/40 text-gray-400 border-blue-800/40'
+            }`}
+          >
+            <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+          </button>
+          <button
+            onClick={() => kanalDegistir('email')}
+            className={`px-3 py-2 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-all ${
+              kanallar.includes('email')
+                ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                : 'bg-blue-950/40 text-gray-400 border-blue-800/40'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" /> E-posta
+          </button>
+        </div>
+      </div>
+
+      {/* Onizleme */}
+      {onizleme && (
+        <div className="bg-blue-950/50 border border-blue-800/40 rounded-xl p-4 mb-4">
+          <div className="flex items-center gap-2 mb-2">
+            <Eye className="w-3.5 h-3.5 text-yellow-400" />
+            <span className="text-yellow-400 text-xs font-semibold">Müşteri bu şekilde görecek</span>
+          </div>
+          <pre className="text-gray-200 text-xs whitespace-pre-wrap font-sans leading-relaxed">{onizleme}</pre>
+          {aksiyon !== 'none' && (
+            <div className="mt-3 inline-flex items-center gap-1.5 bg-blue-600 text-white text-xs font-medium px-3 py-2 rounded-lg">
+              <Paperclip className="w-3.5 h-3.5" />
+              {AKSIYONLAR.find(a => a.id === aksiyon)?.buton}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Toplu gonderim ilerlemesi */}
+      {ilerleme && (
+        <div className="mb-4">
+          <div className="flex justify-between text-xs text-blue-200/80 mb-1.5">
+            <span className="truncate">{ilerleme.ad ? `Gönderiliyor: ${ilerleme.ad}` : 'Gönderiliyor...'}</span>
+            <span className="flex-shrink-0">{ilerleme.islenen}/{ilerleme.toplam}</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-blue-950/70 overflow-hidden">
+            <div
+              className="h-full bg-yellow-400 transition-all"
+              style={{ width: `${Math.round((ilerleme.islenen / Math.max(1, ilerleme.toplam)) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {sonuc && (
+        <div className={`rounded-xl p-3 mb-4 flex items-start gap-2 text-sm ${sonucStil}`}>
+          <SonucIkon className="w-4 h-4 mt-0.5 flex-shrink-0" />
+          <span>{sonuc.mesaj}</span>
+        </div>
+      )}
+
+      <button
+        onClick={onGonder}
+        disabled={gonderiliyor || !metin.trim()}
+        className="btn-gold px-6 py-3 flex items-center gap-2 disabled:opacity-50"
+      >
+        {gonderiliyor ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+        {butonMetni}
+      </button>
+    </div>
+  )
+}
+
 export default function MesajMerkezi() {
   const { clients, loading: clientsLoading } = useClients()
   const { user } = useAuth()
@@ -83,6 +258,12 @@ export default function MesajMerkezi() {
   const [kanallar, setKanallar] = useState(['portal'])
   const [gonderiliyor, setGonderiliyor] = useState(false)
   const [sonuc, setSonuc] = useState(null)
+
+  // Secimli TOPLU mesaj
+  const [seciliIdler, setSeciliIdler] = useState([])
+  const [topluGonderiliyor, setTopluGonderiliyor] = useState(false)
+  const [topluSonuc, setTopluSonuc] = useState(null)
+  const [topluIlerleme, setTopluIlerleme] = useState(null)
 
   // 2.7.575: Musteri "fatura güncelleme talebi" mesajlarina admin tarafi "Fatura Güncelle" düğmesi
   const [fgIslem, setFgIslem] = useState({ mesajId: null, calisiyor: false, metin: '' })
@@ -172,15 +353,27 @@ export default function MesajMerkezi() {
           String(c.vkn || '').includes(q) ||
           String(c.tc || '').includes(q))
       : clients
-    return [...liste].sort((a, b) => {
-      const ao = ozet[a.id]?.okunmamis || 0
-      const bo = ozet[b.id]?.okunmamis || 0
-      if (ao !== bo) return bo - ao
-      const at = ozet[a.id]?.sonMesaj?.created_at || ''
-      const bt = ozet[b.id]?.sonMesaj?.created_at || ''
-      return bt.localeCompare(at)
-    })
-  }, [clients, arama, ozet])
+    // Müşteri listesi ALFABETİK (Türkçe sıralama) gösterilir.
+    const ad = c => String(c?.name || c?.company || c?.shortName || '').trim()
+    return [...liste].sort((a, b) => ad(a).localeCompare(ad(b), 'tr', { sensitivity: 'base' }))
+  }, [clients, arama])
+
+  // ---- Secimli toplu gonderim yardimcilari ----
+  const seciliMi = (id) => seciliIdler.some(x => String(x) === String(id))
+  const secimDegistir = (id) => setSeciliIdler(prev =>
+    prev.some(x => String(x) === String(id))
+      ? prev.filter(x => String(x) !== String(id))
+      : [...prev, id]
+  )
+  const tumunuSec = () => setSeciliIdler(filtreliMusteriler.map(c => c.id))
+  const secimiTemizle = () => setSeciliIdler([])
+  const filtreHepSecili = filtreliMusteriler.length > 0 &&
+    filtreliMusteriler.every(c => seciliIdler.some(x => String(x) === String(c.id)))
+
+  const topluMusteriler = useMemo(
+    () => clients.filter(c => seciliIdler.some(x => String(x) === String(c.id))),
+    [clients, seciliIdler]
+  )
 
   const onizleme = useMemo(() => {
     if (!metin.trim()) return ''
@@ -189,10 +382,10 @@ export default function MesajMerkezi() {
       priority: oncelik,
       actionType: aksiyon,
       dueDate: sonTarih || null,
-      clientName: seciliMusteri?.name || '',
+      clientName: seciliMusteri?.name || topluMusteriler[0]?.name || '',
       senderName: `${kisaAd} (SMMM)`
     })
-  }, [metin, oncelik, aksiyon, sonTarih, seciliMusteri, kisaAd])
+  }, [metin, oncelik, aksiyon, sonTarih, seciliMusteri, topluMusteriler, kisaAd])
 
   const kanalDegistir = (k) => {
     setKanallar(prev => {
@@ -226,22 +419,28 @@ export default function MesajMerkezi() {
       })
 
       // WhatsApp secildiyse yardimci (VPS/yerel) uzerinden gonderilir.
-      // Basarisizlikta tarayicida wa.me ACILMAZ; sonuc mesajina hata yazilir.
+      // Müşteri kartındaki WA işaretli TÜM numaralara gönderilir.
       let bilgi = 'Mesaj asistan üzerinden müşteriye iletildi.'
       if (kanallar.includes('whatsapp')) {
-        const tel = seciliMusteri.phone || seciliMusteri.phonenumbers?.[0]?.phone
-        if (tel) {
-          const waSonuc = await openWhatsAppWeb({ phone: tel, message: r.message.assistant_message })
-          if (waSonuc?.ok === false) {
-            bilgi += ` (WhatsApp gönderilemedi: ${waSonuc?.not || waSonuc?.reason || 'bilinmeyen hata'})`
-          } else {
-            bilgi += waSonuc?.otomatik ? ' WhatsApp: gönderildi.' : ' WhatsApp: hazırlandı.'
+        const numaralar = musteriWhatsAppNumaralari(seciliMusteri)
+        if (!numaralar.length) {
+          bilgi += ' (WhatsApp: kayıtlı WA numarası yok)'
+        } else {
+          let gonderilen = 0
+          const sorunlu = []
+          for (const kisi of numaralar) {
+            const waSonuc = await openWhatsAppWeb({ phone: kisi.phone, message: r.message.assistant_message })
+            if (waSonuc?.ok === false) sorunlu.push(`${kisi.name || kisi.phone}: ${waSonuc?.not || waSonuc?.reason || 'gönderilemedi'}`)
+            else gonderilen++
           }
+          bilgi += ` WhatsApp: ${gonderilen}/${numaralar.length} numaraya gönderildi.`
+          if (sorunlu.length) bilgi += ` (Gönderilemeyen — ${sorunlu.join('; ')})`
         }
       }
 
-      if (r.email?.gonderildi) bilgi += ` E-posta: ${r.email.adres}`
-      if (r.email && !r.email.gonderildi) bilgi += ` (E-posta gönderilemedi: ${r.email.hata})`
+      if (r.email?.gonderildi) bilgi += ` E-posta: ${(r.email.adresler || [r.email.adres]).join(', ')}`
+      if (r.email && !r.email.gonderildi && r.email.hata) bilgi += ` (E-posta gönderilemedi: ${r.email.hata})`
+      if (r.email?.hatali?.length) bilgi += ` (E-posta gönderilemeyen: ${r.email.hatali.map(h => h.adres).join(', ')})`
       setSonuc({ tip: 'ok', mesaj: bilgi })
       setMetin('')
       setSonTarih('')
@@ -253,6 +452,73 @@ export default function MesajMerkezi() {
       setSonuc({ tip: 'hata', mesaj: e.message })
     }
     setGonderiliyor(false)
+  }
+
+  // Secili TUM musterilere ayni mesaji gonderir (tum mesaj tipleri desteklenir).
+  const topluGonder = async () => {
+    if (!topluMusteriler.length) { setTopluSonuc({ tip: 'hata', mesaj: 'Önce en az bir müşteri seçin' }); return }
+    if (!metin.trim()) { setTopluSonuc({ tip: 'hata', mesaj: 'Mesaj boş olamaz' }); return }
+
+    setTopluGonderiliyor(true)
+    setTopluSonuc(null)
+    const basarili = []
+    const hatali = []
+    const waSorunlu = []
+    const epostaYok = []
+
+    for (let i = 0; i < topluMusteriler.length; i++) {
+      const c = topluMusteriler[i]
+      setTopluIlerleme({ islenen: i, toplam: topluMusteriler.length, ad: c.name })
+      try {
+        const r = await sendMessageToClient({
+          clientId: c.id,
+          clientName: c.name,
+          message: metin,
+          priority: oncelik,
+          actionType: aksiyon,
+          dueDate: sonTarih || null,
+          channels: kanallar,
+          senderName: kisaAd
+        })
+
+        if (kanallar.includes('whatsapp')) {
+          const tel = c.phone || c.phonenumbers?.[0]?.phone
+          if (tel) {
+            try {
+              const wa = await openWhatsAppWeb({ phone: tel, message: r.message.assistant_message })
+              if (wa?.ok === false) waSorunlu.push(c.name)
+            } catch { waSorunlu.push(c.name) }
+          } else {
+            waSorunlu.push(c.name)
+          }
+        }
+        if (r.email && !r.email.gonderildi) epostaYok.push(c.name)
+        basarili.push(c.name)
+      } catch (e) {
+        hatali.push(`${c.name}: ${e.message}`)
+      }
+    }
+    setTopluIlerleme(null)
+    setTopluGonderiliyor(false)
+
+    const notlar = []
+    if (waSorunlu.length) notlar.push(`WhatsApp gönderilemeyen: ${waSorunlu.length}`)
+    if (epostaYok.length) notlar.push(`E-posta gönderilemeyen: ${epostaYok.length}`)
+    if (hatali.length) notlar.push(`Başarısız: ${hatali.slice(0, 3).join('; ')}${hatali.length > 3 ? '…' : ''}`)
+
+    setTopluSonuc({
+      tip: hatali.length === 0 ? 'ok' : (basarili.length ? 'kismi' : 'hata'),
+      mesaj: `${basarili.length}/${topluMusteriler.length} müşteriye mesaj gönderildi.${notlar.length ? ' ' + notlar.join(' · ') : ''}`
+    })
+
+    if (basarili.length) {
+      setMetin('')
+      setSonTarih('')
+      setAksiyon('none')
+      setOncelik('normal')
+      loadOzet()
+      if (seciliMusteri) loadMesajlar(seciliMusteri.id)
+    }
   }
 
   return (
@@ -282,6 +548,23 @@ export default function MesajMerkezi() {
                   className="w-full bg-blue-950/50 border border-blue-800/40 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-600"
                 />
               </div>
+              {/* Toplu secim kontrolleri */}
+              <div className="flex items-center justify-between mt-2.5 gap-2">
+                <label className="flex items-center gap-2 cursor-pointer select-none min-w-0">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4 rounded border-blue-700 bg-blue-950/60 accent-yellow-400 flex-shrink-0"
+                    checked={filtreHepSecili}
+                    onChange={() => (filtreHepSecili ? secimiTemizle() : tumunuSec())}
+                  />
+                  <span className="text-blue-200 text-xs truncate">
+                    {filtreHepSecili ? 'Seçimi temizle' : 'Tümünü seç'}
+                  </span>
+                </label>
+                <span className={`text-xs flex-shrink-0 ${seciliIdler.length ? 'text-yellow-300 font-semibold' : 'text-gray-500'}`}>
+                  {seciliIdler.length ? `${seciliIdler.length} seçili` : 'Seçim yok'}
+                </span>
+              </div>
             </div>
             <div className="max-h-[640px] overflow-y-auto">
               {clientsLoading && (
@@ -296,31 +579,43 @@ export default function MesajMerkezi() {
               {filtreliMusteriler.map(c => {
                 const o = ozet[c.id]
                 const aktif = String(c.id) === String(seciliId)
+                const secili = seciliMi(c.id)
                 return (
-                  <button
+                  <div
                     key={c.id}
-                    onClick={() => setSeciliId(c.id)}
-                    className={`w-full text-left px-4 py-3 border-b border-blue-800/20 transition-colors ${
-                      aktif ? 'bg-blue-600/25' : 'hover:bg-blue-800/25'
+                    className={`w-full flex items-start gap-2.5 px-3 py-3 border-b border-blue-800/20 transition-colors ${
+                      aktif ? 'bg-blue-600/25' : secili ? 'bg-yellow-400/5' : 'hover:bg-blue-800/25'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-blue-700/40 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
-                        {(c.name || '?').slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-white text-sm font-medium truncate">{c.name}</div>
-                        <div className="text-gray-400 text-xs truncate">
-                          {o?.sonMesaj ? (o.sonMesaj.sender === 'admin' ? 'Siz: ' : '') + o.sonMesaj.message : (c.company || 'Henüz mesaj yok')}
+                    <input
+                      type="checkbox"
+                      checked={secili}
+                      onChange={() => secimDegistir(c.id)}
+                      className="mt-1 w-4 h-4 rounded border-blue-700 bg-blue-950/60 accent-yellow-400 flex-shrink-0 cursor-pointer"
+                      title="Toplu mesaj için seç"
+                    />
+                    <button
+                      onClick={() => setSeciliId(c.id)}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-full bg-blue-700/40 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
+                          {(c.name || '?').slice(0, 2).toUpperCase()}
                         </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-white text-sm font-medium truncate">{c.name}</div>
+                          <div className="text-gray-400 text-xs truncate">
+                            {o?.sonMesaj ? (o.sonMesaj.sender === 'admin' ? 'Siz: ' : '') + o.sonMesaj.message : (c.company || 'Henüz mesaj yok')}
+                          </div>
+                        </div>
+                        {o?.okunmamis > 0 && (
+                          <span className="bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] px-1.5 flex items-center justify-center flex-shrink-0">
+                            {o.okunmamis}
+                          </span>
+                        )}
                       </div>
-                      {o?.okunmamis > 0 && (
-                        <span className="bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] px-1.5 flex items-center justify-center">
-                          {o.okunmamis}
-                        </span>
-                      )}
-                    </div>
-                  </button>
+                    </button>
+                  </div>
                 )
               })}
             </div>
@@ -329,13 +624,59 @@ export default function MesajMerkezi() {
 
         {/* ══ SOHBET + FORM ══ */}
         <div className="lg:col-span-8 xl:col-span-9 space-y-6">
-          {!seciliMusteri && (
+          {!seciliMusteri && topluMusteriler.length === 0 && (
             <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 p-12 text-center">
               <Bot className="w-12 h-12 text-blue-400/60 mx-auto mb-4" />
               <h2 className="text-white font-semibold mb-1">Mesaj göndermek için müşteri seçin</h2>
               <p className="text-gray-400 text-sm">
-                Yazdığınız mesaj MUBİS Asistan tarafından müşteriye iletilir.
+                Tek müşteri seçebilir veya soldaki onay kutularıyla birden fazla müşteri seçip
+                <span className="text-yellow-300"> toplu mesaj </span>
+                gönderebilirsiniz.
               </p>
+            </div>
+          )}
+
+          {/* ══ SECILEDEN TOPLU MESAJ ══ */}
+          {topluMusteriler.length > 0 && (
+            <div className="space-y-3">
+              <div className="bg-yellow-400/10 border border-yellow-400/30 rounded-xl px-4 py-3 flex items-start gap-2">
+                <User className="w-4 h-4 text-yellow-300 mt-0.5 flex-shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-yellow-200 text-sm font-semibold">
+                    {topluMusteriler.length} müşteri seçildi — toplu mesaj
+                  </div>
+                  <div className="text-yellow-100/70 text-xs truncate">
+                    {topluMusteriler.slice(0, 4).map(c => c.name).join(', ')}
+                    {topluMusteriler.length > 4 ? ` ve ${topluMusteriler.length - 4} müşteri daha` : ''}
+                  </div>
+                </div>
+                <button
+                  onClick={secimiTemizle}
+                  className="ml-auto text-xs text-yellow-200 hover:text-white underline flex-shrink-0"
+                >
+                  Seçimi temizle
+                </button>
+              </div>
+              <MesajFormu
+                baslik={`Toplu Mesaj (${topluMusteriler.length} müşteri)`}
+                aciklama="Aynı mesaj seçili tüm müşterilere gönderilir. Aciliyet, aksiyon butonu, son tarih ve kanallar tüm alıcılar için geçerlidir."
+                metin={metin}
+                setMetin={setMetin}
+                oncelik={oncelik}
+                setOncelik={setOncelik}
+                aksiyon={aksiyon}
+                setAksiyon={setAksiyon}
+                sonTarih={sonTarih}
+                setSonTarih={setSonTarih}
+                kanallar={kanallar}
+                kanalDegistir={kanalDegistir}
+                onizleme={onizleme}
+                sonuc={topluSonuc}
+                gonderiliyor={topluGonderiliyor}
+                onGonder={topluGonder}
+                ilerleme={topluIlerleme}
+                butonMetni={`${topluMusteriler.length} Müşteriye Gönder`}
+              />
             </div>
           )}
 

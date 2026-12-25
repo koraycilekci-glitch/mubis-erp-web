@@ -73,6 +73,10 @@ async function simulate({ cancelledStatus = 'İptal Kabul Edildi', tracker = log
   const actions = []
   let panel = stale ? 'İşlem Takip\nönceki işlem' : null
   let refreshed = false
+  const initial = [
+    { ...records[0], durum: 'Onaylandı' },
+    { ...records[1], durum: cancelledStatus }
+  ]
   const updated = [
     { ...records[0], key: 'a-updated', durum: 'Onaylandı' },
     { ...records[1], key: 'b-updated', durum: cancelledStatus }
@@ -95,7 +99,7 @@ async function simulate({ cancelledStatus = 'İptal Kabul Edildi', tracker = log
       if (request.eylem === 'sec') { actions.push([...request.kimlikler]); return { secili: request.kimlikler.length } }
       if (request.eylem === 'iptal-sorgula') { panel = `İşlem Takip\n${tracker}`; return { clicked: true } }
       if (request.eylem === 'refresh') { refreshed = true; return { clicked: true } }
-      return snapshot(refreshed ? updated : records)
+      return snapshot(refreshed ? updated : initial)
     }
   }
   const downloaded = []
@@ -108,28 +112,50 @@ async function simulate({ cancelledStatus = 'İptal Kabul Edildi', tracker = log
   const result = await success.run()
   assert.equal(result.downloaded, 1)
   assert.deepEqual(success.downloaded.map(item => item.no), [records[0].no])
-  assert.ok(success.actions.indexOf('iptal-sorgula') < success.actions.indexOf('refresh'))
-  assert.ok(success.actions.indexOf('refresh') < success.actions.lastIndexOf('sec'))
-  assert.deepEqual(success.actions[success.actions.lastIndexOf('sec') + 1], ['a-updated'])
-  const mismatch = await simulate({ cancelledStatus: 'Onaylandı' })
-  await assert.rejects(mismatch.run(), /iptal sonucu.*doğrulanamadı/)
-  assert.equal(mismatch.downloaded.length, 0)
-  const unknown = await simulate({ tracker: log.replace('Ticari fatura iptal (RED)', 'belirsiz') })
-  await assert.rejects(unknown.run(), /tanınmadı/)
+  assert.equal(success.actions.includes('iptal-sorgula'), false)
+  const valid = await simulate({ cancelledStatus: 'Onaylandı' })
+  assert.equal((await valid.run()).downloaded, 2)
+  const unknown = await simulate({ cancelledStatus: '' })
+  await assert.rejects(unknown.run(), /onay durumu doğrulanamadı/)
   assert.equal(unknown.downloaded.length, 0)
-  // GİB doğrulama servisi kalıcı parametre hatası: indirme bloke edilmez,
-  // Luca listesindeki onay durumu geçerliyse fatura indirilir.
-  const dogrulama = await simulate({ cancelledStatus: 'Onaylandı', tracker: log.replace('Ticari fatura iptal (RED)', 'GİB doğrulama servisi Parametre hatası döndü. (EARSVDOGRULAMA)') })
-  const dogrulamaSonuc = await dogrulama.run()
-  assert.equal(dogrulamaSonuc.downloaded, 2)
-  assert.equal(dogrulamaSonuc.bilinmeyenSayisi, 1)
-  // Doğrulama hatası olsa da Luca listesinde iptal görünen fatura yine indirilmez.
-  const dogrulamaIptal = await simulate({ tracker: log.replace('Ticari fatura iptal (RED)', 'GİB doğrulama servisi Parametre hatası döndü. (EARSVDOGRULAMA)') })
-  const dogrulamaIptalSonuc = await dogrulamaIptal.run()
-  assert.equal(dogrulamaIptalSonuc.downloaded, 1)
-  assert.deepEqual(dogrulamaIptal.downloaded.map(item => item.no), [records[0].no])
   const stale = await simulate({ stale: true })
-  await assert.rejects(stale.run(), /önceki işlemin/)
+  assert.equal((await stale.run()).downloaded, 1)
   assert.equal(stale.actions.includes('iptal-sorgula'), false)
-  console.log('PASS: Luca iptal/itiraz sorgusu indirmeden önce doğrulanır; iptal ve belirsiz sonuçlar yüklenmez.')
+  assert.deepEqual([...iptalTakipSonucunuOku(log.replace('Ticari fatura iptal (RED)', 'Fatura yok'), records).values()], ['gecerli', 'bulunamadi'])
+  const { runCancellation } = require('../gib-yardimci-sunucu/invoice-cancellation')
+  const calls = []
+  let pageNumber = 1
+  const adapter = {
+    log() {}, delay: async () => {},
+    sessionState: async () => ({ companyId: '1', period: '2026' }),
+    openInvoiceScreen: async () => true,
+    executeCurrentInvoiceJavaScript: async expression => {
+      const request = JSON.parse(expression.slice(expression.lastIndexOf(')(') + 2, -1))
+      calls.push(request.action)
+      if (request.action === 'filter') return { supported: true }
+      if (request.action === 'verify') { pageNumber = request.pageNumber; return { ready: true, empty: false, count: pageNumber === 1 ? 500 : 1 } }
+      if (request.action === 'inspect') return { identities: [`page-${pageNumber}`] }
+      if (request.action === 'start') return { started: true }
+      if (request.action === 'state') return { done: true }
+      if (request.action === 'close' || request.action === 'stop') return true
+      throw new Error('Beklenmeyen işlem')
+    }
+  }
+  const ortak = await runCancellation(adapter, { menu: 'ortak_fatura_alis', source: 'gib_efatura_alis', label: 'e-Fatura', mode: 'documents' }, { start: '01/10/2026', end: '31/10/2026' }, () => {})
+  assert.equal(ortak.complete, true)
+  assert.equal(ortak.steps.length, 2)
+  assert.equal(ortak.steps.reduce((sum, step) => sum + step.count, 0), 501)
+  assert.equal(calls.filter(action => action === 'start').length, 2)
+  const fs = require('node:fs')
+  const vm = require('node:vm')
+  const service = fs.readFileSync('src/services/efaturaService.js', 'utf8')
+  const start = service.indexOf('export async function lucaIptalItirazSorgula(')
+  const end = service.indexOf('export async function efaturaSorgula(', start)
+  let answer = { ok: true, girisOk: true, akisTamam: true }
+  const sandbox = { lucaBilgileriGetir: async () => ({ username: 'u', password: 'p', member: 'm' }), vergiKimligi: () => 'test', yardimciIsSunucu: async (is, params, timeout, onDurum, options) => { assert.equal(is, 'iptal-itiraz-sorgula'); assert.equal(options.yerelYedek, false); assert.equal(options.devralma, false); return answer } }
+  vm.runInNewContext(service.slice(start, end).replace('export async function', 'async function'), sandbox)
+  assert.equal((await sandbox.lucaIptalItirazSorgula({ name: 'test' }, 2026, 10, 'efatura', 'alis')).ok, false)
+  answer = { ...answer, iptalItirazDogrulandi: true, iptalItirazSonuclari: [{ sayi: 1 }] }
+  assert.equal((await sandbox.lucaIptalItirazSorgula({ name: 'test' }, 2026, 10, 'efatura', 'alis')).ok, true)
+  console.log('PASS: İndirme ayrı iptal sorgusu başlatmaz; Luca onay durumları doğrulanır.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -90,6 +90,17 @@ export async function getClient(id) {
   return data
 }
 
+// 2.8.482: whatsappService.musteriIletisim ve messageService bu fonksiyonu
+// cagiriyordu ama clientService'te TANIMLI DEGILDI; import undefined donuyor,
+// hata sessizce yutuluyor ve "tum e-posta / tum WhatsApp numarasi" gonderimi
+// tek adrese dusuyordu (ELEKTRO-AK: 4 e-postadan yalniz 1'ine gitmisti).
+// Frontend formatinda (emails, phoneNumbers, beyanDurumlari...) dondurur.
+export async function getClientById(id) {
+  if (!id) return null
+  const dbClient = await getClient(id)
+  return dbToFrontend(dbClient)
+}
+
 export async function addClient(clientData) {
   // owner_id = giris yapmis kullanici, office_id = kullanicinin ofisi
   const { data: { user } } = await supabase.auth.getUser()
@@ -130,6 +141,12 @@ export async function addClient(clientData) {
     open_date: clientData.openDate || '',
     close_date: clientData.closeDate || '',
     transfer_date: clientData.transferDate || null,
+    transfer_out_date: clientData.transferOutDate || null,
+    // Varsayılan: şirketler → Ticaret Odası, şahıslar/dernekler → Dernek.
+    // Kullanıcı farklı bir oda seçtiyse o kullanılır.
+    oda_dernek: clientData.odaDernek
+      || (['company', 'adi_ortaklik'].includes(String(clientData.type || '')) ? 'ticaret_odasi' : 'dernek'),
+    oda_hatirlatma: clientData.odaHatirlatma === true,
     musteri_sinifi: clientData.musteriSinifi || '',
     nace_code: clientData.naceCode || clientData.faaliyetKodu || '',
     nace_desc: clientData.naceDesc || clientData.activityField || clientData.faaliyetAlani || '',
@@ -249,6 +266,32 @@ export async function createPortalAccount(clientId, sifre = '123456') {
   return { email: authEmail, sifre }
 }
 
+/**
+ * Mevcut bir musteri portal hesabina GECICI SIFRE atar.
+ *
+ * Supabase client SDK baska kullaniciyi degistiremedigi icin islem
+ * /api/reset-client-password (service key) uzerinden yapilir; profil
+ * temp_password isaretlenir, musteri bir sonraki giriste sifresini
+ * degistirmek zorunda kalir.
+ *
+ * @param {number} clientId  clients.id
+ * @param {string} sifre     gecici sifre (en az 6 karakter)
+ */
+export async function geciciSifreAta(clientId, sifre) {
+  const cid = Number(clientId)
+  if (!Number.isInteger(cid) || cid <= 0) throw new Error('Musteri kimligi okunamadi (id eksik).')
+  if (!sifre || String(sifre).length < 6) throw new Error('Gecici sifre en az 6 karakter olmalidir.')
+
+  const resp = await fetch('/api/reset-client-password', {
+    method: 'POST',
+    headers: await portalHesabiBasliklari(),
+    body: JSON.stringify({ clientId: cid, password: String(sifre) })
+  })
+  const sonuc = await resp.json().catch(() => ({}))
+  if (!resp.ok) throw new Error(sonuc.error || 'Gecici sifre atanamadi')
+  return sonuc
+}
+
 export async function bulkAddClients(clientsList) {
   // owner_id = giris yapmis kullanici, office_id = kullanicinin ofisi
   const { data: { user } } = await supabase.auth.getUser()
@@ -287,6 +330,9 @@ export async function bulkAddClients(clientsList) {
       open_date: c.openDate || '',
       close_date: c.closeDate || '',
       transfer_date: c.transferDate || null,
+      transfer_out_date: c.transferOutDate || null,
+      oda_dernek: c.odaDernek || null,
+      oda_hatirlatma: c.odaHatirlatma === true,
       musteri_sinifi: c.musteriSinifi || '',
       short_name: c.shortName || c.kisaAd || '',
       nace_code: c.naceCode || c.faaliyetKodu || '',
@@ -425,7 +471,8 @@ export async function updateClient(id, updateData) {
     email: 'email', phone: 'phone', whatsapp: 'whatsapp',
     taxOffice: 'tax_office', address: 'address', city: 'city',
     type: 'type', companyType: 'company_type', taxType: 'tax_type',
-    capital: 'capital', openDate: 'open_date', closeDate: 'close_date', transferDate: 'transfer_date',
+    capital: 'capital', openDate: 'open_date', closeDate: 'close_date', transferDate: 'transfer_date', transferOutDate: 'transfer_out_date',
+    odaDernek: 'oda_dernek', odaHatirlatma: 'oda_hatirlatma',
     musteriSinifi: 'musteri_sinifi', shortName: 'short_name', kisaAd: 'short_name',
     naceCode: 'nace_code', naceDesc: 'nace_desc',
     faaliyetKodu: 'nace_code', activityField: 'nace_desc', faaliyetAlani: 'nace_desc',
@@ -449,6 +496,7 @@ export async function updateClient(id, updateData) {
     beyanProfile: 'beyan_profile',
     beyanDurumlari: 'beyan_durumlari',
     whatsappOptOut: 'whatsapp_opt_out',
+    emailOptOut: 'email_opt_out',
     status: 'status', username: 'username', password: 'password',
     tempPassword: 'temp_password',
     officials: 'officials',
@@ -490,7 +538,7 @@ export async function updateClient(id, updateData) {
     mapped.kira_bilgisi = JSON.stringify(mapped.kira_bilgisi)
   }
 
-  const tarihKolonlari = new Set(['open_date','close_date','transfer_date','eimza_start','eimza_end','kira_kontrat_bitis'])
+  const tarihKolonlari = new Set(['open_date','close_date','transfer_date','transfer_out_date','eimza_start','eimza_end','kira_kontrat_bitis'])
   for (const k of Object.keys(mapped)) {
     if (tarihKolonlari.has(k) && mapped[k] === '') mapped[k] = null
   }
@@ -1059,6 +1107,9 @@ export function dbToFrontend(dbClient) {
     openDate: dbClient.open_date,
     closeDate: dbClient.close_date,
     transferDate: dbClient.transfer_date,
+    transferOutDate: dbClient.transfer_out_date,
+    odaDernek: dbClient.oda_dernek || null,
+    odaHatirlatma: dbClient.oda_hatirlatma === true,
     musteriSinifi: dbClient.musteri_sinifi,
     shortName: dbClient.short_name || '',
     kisaAd: dbClient.short_name || '',
@@ -1101,6 +1152,7 @@ export function dbToFrontend(dbClient) {
     beyanProfile: dbClient.beyan_profile || {},
     beyanDurumlari: dbClient.beyan_durumlari || {},
     whatsappOptOut: !!dbClient.whatsapp_opt_out,
+    emailOptOut: !!dbClient.email_opt_out,
     status: dbClient.status,
     username: dbClient.username,
     password: dbClient.password,

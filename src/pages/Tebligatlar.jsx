@@ -31,6 +31,15 @@ function tarihCoz(metin) {
 // file_url → gerçek belge mi? (liste çıktısı değil) — oturum boyu önbellek
 const hazirKontrolOnbellek = new Map()
 
+async function cronFetch(url, options = {}) {
+  const { data, error } = await supabase.auth.getSession()
+  const token = data?.session?.access_token
+  if (error || !token) throw new Error('Oturum doğrulanamadı. Yeniden giriş yapın.')
+  const headers = new Headers(options.headers || {})
+  headers.set('Authorization', `Bearer ${token}`)
+  return fetch(url, { ...options, headers })
+}
+
 export default function Tebligatlar() {
   const { clients } = useClients()
   // 2.7.521: admin ana ekrandaki uyaridan gelinirse (?musteri=<id>&yeni=1)
@@ -38,6 +47,7 @@ export default function Tebligatlar() {
   const [aramaParams, setAramaParams] = useSearchParams()
   const uyariMusteriId = aramaParams.get('musteri') || ''
   const uyariYeni = aramaParams.get('yeni') === '1'
+  const uyariCron = aramaParams.get('cron') === '1'
   const musteriler = useMemo(
     () => [...(clients || [])].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'tr')),
     [clients]
@@ -424,18 +434,32 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
   // ===== Otomatik sorgu planlari =====
   const cronPlanlariYukle = useCallback(async () => {
     try {
-      const r = await fetch('/api/etebligat-cron?ui=1')
+      const r = await cronFetch('/api/etebligat-cron?ui=1')
       const j = await r.json()
-      if (j.ok) setCronPlanlar(j.planlar || [])
-    } catch { /* yoksay */ }
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Planlar alınamadı')
+      setCronPlanlar(j.planlar || [])
+    } catch (e) {
+      setCronPlanlar([])
+      setMesaj({ tip: 'hata', metin: 'Otomatik sorgu planları alınamadı: ' + (e?.message || e) })
+    }
   }, [])
   useEffect(() => { if (cronPanel) cronPlanlariYukle() }, [cronPanel, cronPlanlariYukle])
+
+  // Ayarlar > Otomatik Sorgular > e-Tebligat bolumunden ?cron=1 ile
+  // gelinirse planlama paneli otomatik acilir; parametre temizlenir.
+  useEffect(() => {
+    if (!uyariCron) return
+    setCronPanel(true)
+    const yeniParams = new URLSearchParams(aramaParams)
+    yeniParams.delete('cron')
+    setAramaParams(yeniParams, { replace: true })
+  }, [uyariCron, aramaParams, setAramaParams])
 
   // 2.8.1: TUM otomatik sorgu planlarini tek tusla iptal et
   const cronTumunuIptal = useCallback(async () => {
     if (!window.confirm('Tüm otomatik sorgu planları iptal edilecek. Emin misiniz?')) return
     try {
-      const r = await fetch('/api/etebligat-cron', { method: 'DELETE' })
+      const r = await cronFetch('/api/etebligat-cron', { method: 'DELETE' })
       const j = await r.json()
       if (j.ok) {
         setMesaj({ tip: 'ok', metin: 'Tüm otomatik sorgu planları iptal edildi. Artık otomatik sorgu yapılmayacak.' })
@@ -451,7 +475,7 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
   const cronPlanKaydet = useCallback(async () => {
     setCronKaydediliyor(true)
     try {
-      const r = await fetch('/api/etebligat-cron', {
+      const r = await cronFetch('/api/etebligat-cron', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_ids: [...cronSecim].map(Number), gunler: [...cronGunler], saat: cronSaat, tekrar: cronTekrar })
@@ -472,8 +496,14 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
   }, [cronSecim, cronGunler, cronSaat, cronTekrar, cronPlanlariYukle])
 
   const cronPlanSil = useCallback(async (id) => {
-    try { await fetch('/api/etebligat-cron?id=' + id, { method: 'DELETE' }) } catch { /* yoksay */ }
-    await cronPlanlariYukle()
+    try {
+      const r = await cronFetch('/api/etebligat-cron?id=' + encodeURIComponent(id), { method: 'DELETE' })
+      const j = await r.json()
+      if (!r.ok || !j.ok || j.silinen !== 1) throw new Error(j.error || 'Plan silinemedi')
+      await cronPlanlariYukle()
+    } catch (e) {
+      setMesaj({ tip: 'hata', metin: 'Silinemedi: ' + (e?.message || e) })
+    }
   }, [cronPlanlariYukle])
 
   // 2.8.2: Secili planlari toplu sil (checkbox ile isaretlenenler)
@@ -482,10 +512,10 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
     if (!ids.length) return
     if (!window.confirm(`${ids.length} plan silinecek. Emin misiniz?`)) return
     try {
-      const r = await fetch('/api/etebligat-cron?ids=' + ids.join(','), { method: 'DELETE' })
+      const r = await cronFetch('/api/etebligat-cron?ids=' + ids.join(','), { method: 'DELETE' })
       const j = await r.json()
       if (j.ok) {
-        setMesaj({ tip: 'ok', metin: `${ids.length} plan silindi.` })
+        setMesaj({ tip: 'ok', metin: `${j.silinen} plan silindi.` })
         setCronPlanSecim(new Set())
         await cronPlanlariYukle()
       } else {
@@ -616,6 +646,8 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         if (!telefon) return { ok: false, hata: 'Müşteri kaydında telefon numarası yok' }
         const waSonuc = await sendDocumentViaWhatsAppChannel({
           phone: telefon,
+          // 2.8.440: ana numara + karttaki TÜM WhatsApp numaraları
+          tumNumaralar: true,
           documentUrl: url,
           documentName: `etebligat_${satir.belge_no}.pdf`,
           caption: notMetni,
@@ -633,6 +665,8 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         if (!adres) return { ok: false, hata: 'Müşteri kaydında e-posta adresi yok' }
         await sendEmail({
           toEmail: adres,
+          // 2.8.440: karttaki TÜM e-posta adresleri
+          tumAdresler: true,
           subject: baslik,
           message: notMetni,
           documentUrl: url,
@@ -843,6 +877,9 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
           </div>
         )}
       </div>
+
+      {/* e-Haciz sorgusu SGK/Vergi Sorgulamalar sayfasına taşındı; burada
+          (E-Tebligatlar) tekrar gösterilmez. */}
 
       {/* 2.7.521: Yeni Gelen Tebligatlar — onceki sorgudan SONRA gelen tebligatlar.
           Admin ana ekrandaki uyarıya tıklayınca bu listeye gelinir. */}

@@ -65,6 +65,10 @@ gib-yardimci/test-evaluate.js
 gib-yardimci/config.json
 gib-yardimci/dist*/
 gib-yardimci-sunucu/*.yedek
+*.bak-*
+*.mojibake-yedek
+supabase/.temp/
+/gib-yardimci-sunucu/fix-idx.cjs
 /mubis-asistan/node_modules/
 /mubis-asistan/dist/
 /masaustu/build/

@@ -4,6 +4,15 @@ import App from './App'
 import './index.css'
 import { AuthProvider } from './context/AuthContext'
 import { Trash2 } from 'lucide-react'
+import { temaOnIsit } from './utils/temaDeposu'
+
+// 2.8.484: Surum damgasi (tani + destek icin). Entry parcasinin adini da
+// tazeler; boylece onbellekte bozuk kalmis eski entry parcalari devre disi kalir.
+window.MUBIS_SURUM = '2.8.484'
+try { document.documentElement.dataset.mubisSurum = window.MUBIS_SURUM } catch { /* yoksay */ }
+
+// Özel Günler Tema Sistemi: ayarı arka planda ısıt (tema kapalıysa hiçbir şey değişmez)
+temaOnIsit()
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', async () => {

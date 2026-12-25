@@ -29,6 +29,8 @@ import AnalyticsOzet from '../components/AnalyticsOzet'
 import TevkifatKdv2Uyarisi from '../components/TevkifatKdv2Uyarisi'
 import GoogleDriveUyari from '../components/GoogleDriveUyari'
 import EHacizOnayUyari from '../components/EHacizOnayUyari'
+import { useTema } from '../components/tema/TemaSarmalayici'
+import TemaBannerDekoru from '../components/tema/TemaBannerDekoru'
 
 // ── Beyan tipleri ve son tarih gunleri ──
 const BEYAN_TYPES = [
@@ -431,6 +433,8 @@ export default function AdminDashboard() {
   const { user, logout } = useAuth()
   const { clients, loading: clientsLoading, error: clientsError, refresh: refreshClients } = useClients()
   const navigate = useNavigate()
+  // Özel Günler Tema Sistemi: admin/personel ana ekranı (Ayarlar > Özel Günler Teması)
+  const tema = useTema()
   // 2.7.542: ana ekran asistani cinsiyeti (Ayarlar > Ana Ekran Asistani'ndan)
   const [adminCinsiyet, setAdminCinsiyet] = useState(() => localStorage.getItem('admin_cinsiyet_v1') || 'erkek')
   const [namazGoster, setNamazGoster] = useState(() => localStorage.getItem('admin_namaz_v1') === '1')
@@ -770,7 +774,10 @@ export default function AdminDashboard() {
       {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
       {/* KARSILAMA SERIDI + ASISTAN (2.7.542) */}
       {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
-      <div className="relative bg-gradient-to-r from-blue-950 via-blue-900 to-indigo-950 rounded-2xl border border-blue-700/30 px-6 md:px-8 pt-6 pb-8 mb-6">
+      <div
+        className={`relative bg-gradient-to-r from-blue-950 via-blue-900 to-indigo-950 rounded-2xl border border-blue-700/30 px-6 md:px-8 pt-6 pb-8 mb-6 ${tema.aktif ? 'tema-cerceve' : ''}`}
+        style={tema.aktif ? { background: tema.ton.banner, borderColor: tema.ton.cerceve } : undefined}
+      >
         {/* Filigran + dekorlar kendi kivrilma katmaninda — ustbandin kendisi acik
             (overflow-hidden) degil, cunku namaz/imsakiye acilir paneli banda tasmaali */}
         <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
@@ -788,22 +795,58 @@ export default function AdminDashboard() {
           />
           <div className="absolute top-0 right-0 w-64 h-64 bg-yellow-400/5 rounded-full -translate-y-1/2 translate-x-1/2" />
           <div className="absolute bottom-0 left-0 w-48 h-48 bg-blue-400/5 rounded-full translate-y-1/2 -translate-x-1/2" />
+          {tema.aktif && (
+            <TemaBannerDekoru tonAdi={tema.tonAdi} ton={tema.ton} efektler={tema.efektler} yil={tema.yil} />
+          )}
         </div>
         <div className="relative z-10 flex flex-col md:flex-row md:items-center gap-4">
           {/* Sol: karsilama */}
           <div className="flex-1 min-w-0">
-            <div className="text-gray-300 text-lg md:text-xl">{getGreeting()},</div>
+            {tema.aktif ? (
+              <div className="inline-flex items-center gap-2 text-[11px] md:text-xs font-bold uppercase tracking-[0.2em] mb-1.5" style={{ color: tema.ton.parlak }}>
+                <span aria-hidden="true" className="text-base leading-none">{tema.k.ikon}</span>
+                <span>{tema.k.kisa}</span>
+                {tema.yil != null && <span className="opacity-80">• {tema.yil}</span>}
+              </div>
+            ) : (
+              <div className="text-gray-300 text-lg md:text-xl">{getGreeting()},</div>
+            )}
             <h1 className="text-2xl md:text-3xl font-bold text-white flex items-center gap-3 flex-wrap">
-              <span>{user?.name || user?.username || 'Admin'}</span>
+              {tema.aktif ? (
+                <>
+                  <span>{tema.k.selamlama}</span>
+                  <span
+                    className={`tema-altin-yazi italic ${tema.tonAdi === 'altin' ? '' : 'tema-altin-notr'}`}
+                    style={tema.tonAdi === 'altin' ? undefined : { backgroundImage: `linear-gradient(100deg, ${tema.ton.vurgu}, ${tema.ton.parlak}, #ffffff, ${tema.ton.parlak}, ${tema.ton.vurgu})` }}
+                  >
+                    {user?.name || user?.username || 'Admin'}!
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>{user?.name || user?.username || 'Admin'}</span>
+                  <span aria-hidden="true">👋</span>
+                </>
+              )}
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
                 yardimciAdmin === null ? 'bg-gray-500/20 text-gray-400' : yardimciAdmin ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
               }`} title={yardimciAdmin === null ? 'MUBiS yardımcı programı bu bilgisayarda çalışmıyor' : yardimciAdmin ? 'Yardımcı program Yönetici olarak çalıştırılacak' : 'Yardımcı program yönetici olarak atanmadı — Ayarlar > Ana Ekran Asistanı'}>
                 <span className={`w-2 h-2 rounded-full ${yardimciAdmin ? 'bg-green-400' : 'bg-red-400'}`}></span>
                 {yardimciAdmin === null ? 'YARDIMCI KAPALI' : yardimciAdmin ? 'ADMIN AKTİF' : 'ADMIN KAPALI'}
               </span>
-              <span aria-hidden="true">👋</span>
             </h1>
-            {totalTasks > 0 ? (
+            {tema.aktif ? (
+              <>
+                <p className="text-blue-100/90 text-sm md:text-base leading-relaxed mt-2">
+                  {tema.id === 'yilbasi'
+                    ? 'Yeni yılda da doğru veri, sağlam gelecek için birlikte çalışmaya devam ediyoruz.'
+                    : tema.k.mesaj}
+                </p>
+                <p className="text-sm md:text-[15px] font-semibold mt-1.5" style={{ color: tema.ton.parlak }}>
+                  {tema.k.altYazi}
+                </p>
+              </>
+            ) : totalTasks > 0 ? (
               <p className="text-gray-300 text-sm md:text-base leading-relaxed mt-1.5">
                 Bugün yapmanız gereken <span className="text-yellow-400 font-semibold">{totalTasks} iş</span> var. Öncelik sırasına göre birlikte tamamlayalım.
               </p>
@@ -881,7 +924,7 @@ export default function AdminDashboard() {
         <button
           type="button"
           onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
-          className="group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
+          className={`group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}
         >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-red-500 rounded-lg flex items-center justify-center shadow-md shadow-red-500/30">
@@ -903,7 +946,7 @@ export default function AdminDashboard() {
         <button
           type="button"
           onClick={() => { setBeyanModalArama(''); setBeyanModal('tamamlanan') }}
-          className="group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
+          className={`group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}
         >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-green-500 rounded-lg flex items-center justify-center shadow-md shadow-green-500/30">
@@ -917,7 +960,7 @@ export default function AdminDashboard() {
         </button>
 
         {/* Mali Muhur Uyarlari */}
-        <div className="group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer">
+        <div className={`group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}>
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-amber-500 rounded-lg flex items-center justify-center shadow-md shadow-amber-500/30">
               <Shield className="w-4.5 h-4.5 text-white" />
@@ -937,7 +980,7 @@ export default function AdminDashboard() {
         {/* Musteri Sayisi */}
         <Link
           to="/admin/musteriler"
-          className="group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer"
+          className={`group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}
         >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-blue-500 rounded-lg flex items-center justify-center shadow-md shadow-blue-500/30">
@@ -951,7 +994,7 @@ export default function AdminDashboard() {
         </Link>
 
         {/* Toplam Is */}
-        <div className="col-span-2 lg:col-span-1 bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300">
+        <div className={`col-span-2 lg:col-span-1 bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}>
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-violet-500 rounded-lg flex items-center justify-center shadow-md shadow-violet-500/30">
               <Zap className="w-4.5 h-4.5 text-white" />

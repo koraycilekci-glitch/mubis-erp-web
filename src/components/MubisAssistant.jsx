@@ -10,6 +10,8 @@ import { getMessages, markAllAsRead, replyFromClient } from '../services/message
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { asistanHitapAdi, asistanKarsilama } from '../utils/assistantGreeting'
+import { useTema } from './tema/TemaSarmalayici'
+import YilbasiSapka from './tema/YilbasiSapka'
 
 const SES_CACHE_KEY = 'mubis_ai_voice_setting'
 
@@ -101,6 +103,8 @@ function MesajMetni({ text }) {
 
 export default function MubisAssistant() {
   const { user } = useAuth()
+  // Özel Günler Tema Sistemi: kalem karaktere şapka (tema efektlerinden)
+  const tema = useTema()
   // 2.7.575: personelMi ustte tanimli — asagida teblig rozet hesaplarinda kullaniliyor
   const personelMi = ['admin', 'super_admin', 'personel'].includes(user?.role)
   const [clientProfile, setClientProfile] = useState(null)
@@ -783,6 +787,13 @@ export default function MubisAssistant() {
               alt="MUBİS Asistan"
               className="absolute left-1/2 -translate-x-1/2 bottom-1 w-[95%] object-contain animate-mascot-idle group-hover:animate-mascot-wave drop-shadow-[0_6px_10px_rgba(0,0,0,0.35)]"
             />
+            {tema.efektler?.sapka && (
+              <YilbasiSapka
+                sallan={false}
+                className="absolute z-10"
+                style={{ left: '34%', top: '-20%', width: '38%' }}
+              />
+            )}
             <span className="absolute bottom-1.5 right-1.5 w-4 h-4 rounded-full bg-emerald-400 border-2 border-blue-900" />
             {tebligUyariAdet > 0 ? (
               <span className="absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1 rounded-full bg-amber-400 text-blue-950 text-[11px] font-bold flex items-center justify-center border-2 border-blue-950 animate-pulse">

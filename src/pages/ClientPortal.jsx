@@ -66,6 +66,9 @@ import FisModal from '../components/FisModal'
 import { gibBorcSorgula, sgkBorcSorgula, borcSonucuKaydet, borcSonucuGetir } from '../utils/gibOdemeHelper'
 import { sgkBorcKaydiDuzelt } from '../utils/sgkBorc'
 import { YARDIMCI_EXE_URL } from '../config/indirmeLinkleri'
+import { useTema } from '../components/tema/TemaSarmalayici'
+import TemaBannerDekoru from '../components/tema/TemaBannerDekoru'
+import YilbasiSapka from '../components/tema/YilbasiSapka'
 // YardimciSurumUyari App.jsx'te global render ediliyor; burada import gerekmez
 
 const AYLAR_TR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
@@ -88,6 +91,8 @@ const hazirOnbellek = new Map()
 export default function ClientPortal({ embedded = false, initialTab = null, ownerClientId = null }) {
   const [searchParams] = useSearchParams()
   const { user, office, logout, updatePassword } = useAuth()
+  // Özel Günler Tema Sistemi: müşteri paneli karşılama alanı (Ayarlar > Özel Günler Teması)
+  const tema = useTema()
   const [activeTab, setActiveTab] = useState(initialTab || searchParams.get('tab') || 'anasayfa')
   const [sidebarAcik, setSidebarAcik] = useState(false)
   const [menuHover, setMenuHover] = useState(false)
@@ -2076,34 +2081,70 @@ export default function ClientPortal({ embedded = false, initialTab = null, owne
       {/* YardimciSurumUyari App.jsx'te global render ediliyor; burada tekrar gereksiz */}
       {activeTab === 'anasayfa' ? (
         <div className="space-y-6">
-          {/* Hos geldin */}
-          <div className="relative bg-gradient-to-r from-blue-700 to-blue-900 rounded-2xl p-6 lg:p-8 border border-blue-600/40">
+          {/* Hos geldin (Özel Günler Tema Sistemi aktifken tema atmosferiyle) */}
+          <div
+            className={`relative bg-gradient-to-r from-blue-700 to-blue-900 rounded-2xl p-6 lg:p-8 border border-blue-600/40 ${tema.aktif ? 'tema-cerceve' : ''}`}
+            style={tema.aktif ? { background: tema.ton.banner, borderColor: tema.ton.cerceve } : undefined}
+          >
             {/* Filigran + dekor kendi kivrilma katmaninda — namaz/imsakiye paneli banda tasmaali */}
             <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
               <div className="absolute right-0 top-0 w-64 h-full opacity-20 bg-[radial-gradient(circle_at_70%_40%,white,transparent_65%)]" />
-              <img
-                src="/ustbar-ataturk.png"
-                alt=""
-                aria-hidden="true"
-                draggable="false"
-                className="hidden md:block absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[30%] max-w-[380px] h-[150%] object-cover select-none opacity-30"
-                style={{
-                  mixBlendMode: 'luminosity',
-                  WebkitMaskImage: 'radial-gradient(ellipse 75% 65% at 50% 50%, black 40%, transparent 98%)',
-                  maskImage: 'radial-gradient(ellipse 75% 65% at 50% 50%, black 40%, transparent 98%)'
-                }}
-              />
+              {!tema.aktif && (
+                <img
+                  src="/ustbar-ataturk.png"
+                  alt=""
+                  aria-hidden="true"
+                  draggable="false"
+                  className="hidden md:block absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[30%] max-w-[380px] h-[150%] object-cover select-none opacity-30"
+                  style={{
+                    mixBlendMode: 'luminosity',
+                    WebkitMaskImage: 'radial-gradient(ellipse 75% 65% at 50% 50%, black 40%, transparent 98%)',
+                    maskImage: 'radial-gradient(ellipse 75% 65% at 50% 50%, black 40%, transparent 98%)'
+                  }}
+                />
+              )}
+              {tema.aktif && (
+                <TemaBannerDekoru tonAdi={tema.tonAdi} ton={tema.ton} efektler={tema.efektler} yil={tema.yil} />
+              )}
             </div>
             <div className="relative flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <h1 className="text-2xl lg:text-3xl font-bold text-white">
-                  Hoş geldin, {displayName} 👋
-                </h1>
-                <p className="text-blue-200 mt-1.5">
-                  {user?.company ? `${user.company} · ` : ''}
-                  Bugün sizi bekleyen {(borcOzeti.kalanBorc > 0 ? 1 : 0) + (unreadCount || 0)} işlem var.
-                </p>
-              </div>
+              {tema.aktif ? (
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.2em] mb-1.5" style={{ color: tema.ton.parlak }}>
+                    <span aria-hidden="true" className="text-base leading-none">{tema.k.ikon}</span>
+                    <span>{tema.k.kisa}{tema.yil != null ? ` • ${tema.yil}` : ''}</span>
+                  </div>
+                  <h1 className="text-2xl lg:text-[32px] font-black text-white leading-tight flex items-center gap-x-3 gap-y-1 flex-wrap">
+                    <span>{tema.id === 'yilbasi' ? 'Hoş Geldiniz!' : tema.k.baslik}</span>
+                    {tema.id === 'yilbasi' && tema.yil != null && (
+                      <span className="tema-altin-yazi italic" style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}>{tema.yil}</span>
+                    )}
+                  </h1>
+                  <p className="text-blue-100/90 mt-2 text-sm md:text-base leading-relaxed max-w-xl">
+                    <span className="font-semibold text-white">{displayName}</span> • {tema.k.mesaj}
+                  </p>
+                  <p className="font-semibold mt-1.5 text-sm md:text-[15px]" style={{ color: tema.ton.parlak }}>
+                    {tema.k.altYazi}
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <h1 className="text-2xl lg:text-3xl font-bold text-white">
+                    Hoş geldin, {displayName} 👋
+                  </h1>
+                  <p className="text-blue-200 mt-1.5">
+                    {user?.company ? `${user.company} · ` : ''}
+                    Bugün sizi bekleyen {(borcOzeti.kalanBorc > 0 ? 1 : 0) + (unreadCount || 0)} işlem var.
+                  </p>
+                </div>
+              )}
+              {/* Özel Günler Teması: kalem maskotu + yılbaşı şapkası (geniş ekranda) */}
+              {tema.aktif && tema.efektler?.sapka && (
+                <span aria-hidden="true" className="relative hidden xl:block w-[104px] h-[104px] shrink-0 order-2 md:order-none">
+                  <img src="/mascot-kalem.png" alt="" draggable="false" className="absolute inset-0 w-full h-full object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.45)]" />
+                  <YilbasiSapka style={{ position: 'absolute', left: '36%', top: '-15%', width: '34%' }} />
+                </span>
+              )}
               {/* 2.7.543: saat + tarih + hava, altinda yan yana muzik rozetleri + namaz vakitleri (Ayarlar'dan acilir) */}
               <div className="flex flex-col items-center gap-3 order-3 md:order-none">
                 <HavaSaatKarti />

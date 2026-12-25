@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import { useEffect } from 'react'
 import { recordSiteVisit } from '../services/statsService'
+import { useTema } from '../components/tema/TemaSarmalayici'
+import { TemaDuyuruSeridi, TemaHeroOverlay, TemaHeroRozet } from '../components/tema/SiteTemasi'
 import {
   ArrowRight, Shield, Zap, Users, BarChart3, Clock, Star, Calculator,
   FileText, ClipboardCheck, UserCog, ShieldCheck, Headphones, Bot
@@ -95,6 +97,8 @@ function DashboardOnizleme() {
 }
 
 export default function Home() {
+  // Özel Günler Tema Sistemi: tema yalnızca ayarlardan açıldığında görünür
+  const tema = useTema()
   // Site ziyaretci sayaci: ana sayfa acildiginda oturum basina bir kez kaydedilir
   useEffect(() => { recordSiteVisit('/') }, [])
 
@@ -136,7 +140,10 @@ export default function Home() {
 
   return (
     <div>
+      {/* Özel Günler Tema Sistemi: üst duyuru şeridi (tema aktifken) */}
+      <TemaDuyuruSeridi />
       {/* Hero */}
+      <div className="relative">
       <section className="relative overflow-hidden bg-gradient-to-br from-[#0a1930] via-[#0d2a55] to-[#0a1930]">
         <div className="absolute inset-0 opacity-40 bg-[radial-gradient(ellipse_at_70%_35%,rgba(37,99,235,0.45),transparent_60%)]" />
         <div className="absolute -right-20 top-10 w-[520px] h-[520px] rounded-full bg-blue-600/10 blur-3xl" />
@@ -145,10 +152,14 @@ export default function Home() {
           <div className="grid lg:grid-cols-2 gap-10 lg:gap-8 items-center pt-12 lg:pt-16 pb-10">
             {/* Sol metin */}
             <div>
-              <div className="inline-flex items-center gap-2 bg-blue-900/60 rounded-full px-4 py-2 mb-7 border border-blue-600/50">
-                <span>🚀</span>
-                <span className="text-blue-100 text-sm">Yeni Nesil ERP Sistemi</span>
-              </div>
+              {tema.aktif ? (
+                <TemaHeroRozet />
+              ) : (
+                <div className="inline-flex items-center gap-2 bg-blue-900/60 rounded-full px-4 py-2 mb-7 border border-blue-600/50">
+                  <span>🚀</span>
+                  <span className="text-blue-100 text-sm">Yeni Nesil ERP Sistemi</span>
+                </div>
+              )}
 
               <h1 className="text-4xl sm:text-5xl xl:text-6xl font-black text-white mb-6 leading-[1.08]">
                 Mali Müşavirin
@@ -200,6 +211,9 @@ export default function Home() {
           </div>
         </div>
       </section>
+      {/* Özel Günler Tema Sistemi: hero üzerine bindirilen dekor katmanı (tema aktifken) */}
+      <TemaHeroOverlay />
+      </div>
 
       {/* Ozellikler Grid — hero'dan ayrisan ikinci bir yuzey katmani */}
       <section className="section-py surface-alt">

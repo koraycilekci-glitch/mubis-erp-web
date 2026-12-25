@@ -15,6 +15,7 @@ import SayfaKilavuzu from './components/SayfaKilavuzu'
 import Footer from './components/Footer'
 import MobileNav from './components/MobileNav'
 import MubisAssistant from './components/MubisAssistant'
+import TemaSarmalayici from './components/tema/TemaSarmalayici'
 import Home from './pages/Home'
 const Features = lazy(() => import('./pages/Features'))
 const HizmetSayfasi = lazy(() => import('./pages/HizmetSayfasi'))
@@ -249,6 +250,7 @@ function AppContent() {
     && location.pathname.startsWith('/admin')
 
   return (
+    <TemaSarmalayici>
     <div className="min-h-screen bg-gradient-to-br from-blue-950 via-blue-900 to-blue-950 flex flex-col">
       <LisansKapisi />
       {dbHatasi && (
@@ -367,6 +369,7 @@ function AppContent() {
       <Footer />
       <CerezBanneri />
     </div>
+    </TemaSarmalayici>
   )
 }
 

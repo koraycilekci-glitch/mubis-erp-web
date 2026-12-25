@@ -5,8 +5,9 @@ import { supabase } from '../lib/supabase'
 import { getSettings, saveSettings, getDefaultDocumentPermissions, parseDocumentPermissions, getDefaultDocumentFolders, parseDocumentFolders } from '../services/settingsService'
 import { getBankInfo, saveBankInfo, getBankAccounts, saveBankAccounts } from '../services/paymentService'
 import { yardimciFetch, yardimciIsYerel } from '../utils/gibOdemeHelper'
-import { Settings as SettingsIcon, Lock, Clock, Users, AlertTriangle, Inbox, Eye, EyeOff, CheckCircle, AlertCircle, Save, RefreshCw, MessageCircle, Mail, FolderOpen, FolderTree, Plus, Minus, Trash2, Pencil, Volume2, Play, CreditCard, Building2, Link2, Bot, Landmark, Shield, KeyRound, Receipt, Search, Bell, Send } from 'lucide-react'
+import { Settings as SettingsIcon, Lock, Clock, Users, AlertTriangle, Inbox, Eye, EyeOff, CheckCircle, AlertCircle, Save, RefreshCw, MessageCircle, Mail, FolderOpen, FolderTree, Plus, Minus, Trash2, Pencil, Volume2, Play, CreditCard, Building2, Link2, Bot, Landmark, Shield, KeyRound, Receipt, Search, Bell, Send, Palette } from 'lucide-react'
 import FolderStructureEditor from '../components/FolderStructureEditor'
+import TemaPaneli from '../components/TemaPaneli'
 import PlanDilimSatirlari from '../components/PlanDilimSatirlari'
 import LisansPaneli from '../components/LisansPaneli'
 import VpsWhatsAppPaneli from '../components/VpsWhatsAppPaneli'
@@ -1626,6 +1627,8 @@ export default function Settings() {
     ...(adminMi ? [{ id: 'vps-whatsapp', label: 'VPS WhatsApp', icon: MessageCircle }] : []),
     ...(adminMi ? [{ id: 'assistant', label: 'Asistan Sesi', icon: Volume2 }] : []),
     ...(adminMi ? [{ id: 'masaustu-asistan', label: 'Ana Ekran Asistanı', icon: Bot }] : []),
+    // Özel Günler Tema Sistemi: admin + personel açıp kapatabilir
+    ...(adminMi ? [{ id: 'tema', label: 'Özel Günler Teması', icon: Palette }] : []),
     ...(adminMi ? [{ id: 'users', label: 'Kullanici Yonetimi', icon: Users }] : [])
   ]
 
@@ -1677,6 +1680,10 @@ export default function Settings() {
         )}
 
         {/* 2.8.5: OTOMATIK BORC SORGULAMA — VPS cron plani */}
+        {/* ÖZEL GÜNLER TEMA SİSTEMİ (yılbaşı, 23 Nisan, 19 Mayıs, 30 Ağustos, 29 Ekim, 10 Kasım...) */}
+        {activeTab === 'tema' && adminMi && (
+          <TemaPaneli key="ozel-gun-temalari" />
+        )}
         {activeTab === 'lisans' && adminMi && (
           <div className="bg-blue-900/20 rounded-xl border border-blue-800/30 p-6">
             <LisansPaneli />

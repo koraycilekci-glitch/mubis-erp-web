@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useClients } from '../hooks/useClients'
+import OtomatikMesajSekmesi from '../components/OtomatikMesajSekmesi'
 import {
   Megaphone, Send, MessageCircle, Mail, CheckSquare, Square,
   Search, RefreshCw, CheckCircle, XCircle, Clock, Trash2,
-  ChevronDown, ChevronUp, Bell, FileText, AlertTriangle, X
+  ChevronDown, ChevronUp, Bell, FileText, AlertTriangle, X, Zap
 } from 'lucide-react'
 import {
   createAnnouncement, getAnnouncements, deleteAnnouncement,
@@ -16,7 +18,10 @@ import { clientDisplayName, sortClients } from '../utils/clientDisplay'
 
 export default function DuyuruMerkezi() {
   const { clients, loading: clientsLoading } = useClients()
-  const [activeTab, setActiveTab] = useState('yeni')
+  // Bildirimden gelindiginde (?sekme=otomatik) dogrudan Otomatik Mesaj sekmesi acilir
+  const [aramaParams] = useSearchParams()
+  const ilkSekme = ['yeni', 'gecmis', 'sablonlar', 'otomatik'].includes(aramaParams.get('sekme')) ? aramaParams.get('sekme') : 'yeni'
+  const [activeTab, setActiveTab] = useState(ilkSekme)
   const [settings, setSettings] = useState(null)
 
   // Yeni duyuru formu
@@ -453,7 +458,8 @@ export default function DuyuruMerkezi() {
         {[
           { id: 'yeni', label: 'Yeni Duyuru', icon: Bell },
           { id: 'gecmis', label: 'Duyuru Gecmisi', icon: FileText },
-          { id: 'sablonlar', label: 'Sablonlar', icon: FileText }
+          { id: 'sablonlar', label: 'Sablonlar', icon: FileText },
+          { id: 'otomatik', label: 'Otomatik Mesaj', icon: Zap }
         ].map(tab => (
           <button
             key={tab.id}
@@ -856,6 +862,9 @@ export default function DuyuruMerkezi() {
           </div>
         </div>
       )}
+
+      {/* 2.8.484: OTOMATIK MESAJ (vergi takvimi odeme hatirlatmasi) */}
+      {activeTab === 'otomatik' && <OtomatikMesajSekmesi />}
 
       {/* 2.8.484: CANLI GONDERIM TAKIP EKRANI (muhasebe odeme mesaji gonderimi gibi) */}
       {gonderim && (() => {

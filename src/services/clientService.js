@@ -1151,6 +1151,8 @@ export function dbToFrontend(dbClient) {
     lucaBilgileri: dbClient.luca_bilgileri || {},
     beyanProfile: dbClient.beyan_profile || {},
     beyanDurumlari: dbClient.beyan_durumlari || {},
+    // 2.8.484: BAĞKUR primi bilgisi beyan_durumlari._bagkur icinde saklanir (DDL gerektirmez)
+    bagkur: !!(dbClient.beyan_durumlari && dbClient.beyan_durumlari._bagkur === true),
     whatsappOptOut: !!dbClient.whatsapp_opt_out,
     emailOptOut: !!dbClient.email_opt_out,
     status: dbClient.status,

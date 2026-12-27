@@ -136,6 +136,8 @@ export default function ClientDetail() {
   const [waGrupDurum, setWaGrupDurum] = useState('')
   const [waOptOutKaydediyor, setWaOptOutKaydediyor] = useState(false)
   const [mailOptOutKaydediyor, setMailOptOutKaydediyor] = useState(false)
+  // 2.8.484: BAĞKUR primi (Bilgiler > BAĞKUR Var/Yok) — ay sonu hatırlatma mesajına eklenir
+  const [bagkurKaydediyor, setBagkurKaydediyor] = useState(false)
   // Oda/Dernek aidat hatırlatma deneme mesajı durumu
   const [odaDenemeDurum, setOdaDenemeDurum] = useState({ gonderiliyor: false, mesaj: '', hata: false })
   const [eimzaKullanimiKaydediyor, setEimzaKullanimiKaydediyor] = useState(false)
@@ -878,6 +880,25 @@ export default function ClientDetail() {
       alert('Tercih kaydedilemedi: ' + (e.message || 'Bilinmeyen hata'))
     } finally {
       setWaOptOutKaydediyor(false)
+    }
+  }
+
+  // 2.8.484: BAĞKUR primi var/yok. Değer beyan_durumlari._bagkur içinde saklanır
+  // (tablo değişikliği gerekmez); otomatik ödeme hatırlatmasında ay sonu
+  // mesajına "BAGKUR Primi" eklenmesini sağlar.
+  const bagkurVarMi = !!(client?.beyanDurumlari?._bagkur ?? client?.beyan_durumlari?._bagkur ?? client?.bagkur)
+  const handleBagkurDegistir = async (deger) => {
+    if (!client || bagkurKaydediyor) return
+    setBagkurKaydediyor(true)
+    try {
+      const yeniDurumlar = { ...(client.beyanDurumlari || client.beyan_durumlari || {}), _bagkur: !!deger }
+      await updateClientDb(client.id, { beyanDurumlari: yeniDurumlar })
+      setClient(prev => ({ ...prev, bagkur: !!deger, beyanDurumlari: yeniDurumlar, beyan_durumlari: yeniDurumlar }))
+    } catch (e) {
+      console.error('BAĞKUR bilgisi kaydedilemedi:', e)
+      alert('BAĞKUR bilgisi kaydedilemedi: ' + (e.message || 'Bilinmeyen hata'))
+    } finally {
+      setBagkurKaydediyor(false)
     }
   }
 
@@ -2999,6 +3020,23 @@ export default function ClientDetail() {
                     />
                     <span className="text-white text-sm">{client.whatsappOptOut ? 'Kapalı (istemiyor)' : 'Açık'}</span>
                   </label>
+                </div>
+              </div>
+
+              {/* 2.8.484: BAĞKUR var/yok — Var ise ay sonu ödeme hatırlatmasına BAGKUR Primi eklenir */}
+              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
+                <div>
+                  <span className="text-gray-400 text-sm block">BAĞKUR</span>
+                  <span className="text-gray-600 text-xs">Var seçili ise ay sonu ödeme hatırlatmasına &quot;BAGKUR Primi&quot; de eklenir (Duyuru Merkezi › Otomatik Mesaj).</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {bagkurKaydediyor && <span className="text-yellow-400 text-xs">kaydediliyor...</span>}
+                  <div className="inline-flex overflow-hidden rounded-lg border border-blue-700/50">
+                    <button type="button" onClick={() => handleBagkurDegistir(true)} disabled={bagkurKaydediyor}
+                      className={`px-3 py-1.5 text-xs font-medium transition ${bagkurVarMi ? 'bg-amber-500 text-blue-950' : 'bg-blue-900/30 text-gray-400 hover:text-white'}`}>Var</button>
+                    <button type="button" onClick={() => handleBagkurDegistir(false)} disabled={bagkurKaydediyor}
+                      className={`border-l border-blue-700/50 px-3 py-1.5 text-xs font-medium transition ${!bagkurVarMi ? 'bg-gray-300 text-blue-950' : 'bg-blue-900/30 text-gray-400 hover:text-white'}`}>Yok</button>
+                  </div>
                 </div>
               </div>
 

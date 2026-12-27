@@ -22,6 +22,7 @@
 import nodemailer from 'nodemailer'
 import { json, supabaseAdmin, normalizePhone, whatsappNumaralari, epostaAdresleri } from './_lib.js'
 import { planJsonOku, planJsonYaz, zamanlariNormalize } from './plan-store.js'
+import { duyuruOtomatikCalistir } from './_duyuru-otomatik.js'
 
 const PLAN_KEY = 'hatirlatma_cron_v1'
 const MUSTERI_KEY = 'hatirlatma_musteri_v1'
@@ -433,7 +434,21 @@ export async function onRequestPost({ env, request }) {
     if (!env?.MUBIS_SUNUCU_ANAHTARI || request.headers.get('x-mubis-key') !== env.MUBIS_SUNUCU_ANAHTARI) {
       return json({ ok: false, error: 'yetkisiz' }, 401)
     }
-    return calistir(env, supabase)
+    // Duyuru Merkezi > Otomatik Mesaj (son odeme gununden 1 gun once hatirlatma).
+    // Kendi ayari (duyuru_otomatik_v1) pasifse hemen atlanir; hatirlatma planindan bagimsizdir.
+    let duyuruSonuc = null
+    try {
+      duyuruSonuc = await duyuruOtomatikCalistir(env, supabase)
+    } catch (e) {
+      duyuruSonuc = { ok: false, error: e?.message || String(e) }
+    }
+    const anaYanit = await calistir(env, supabase)
+    try {
+      const govde = await anaYanit.clone().json()
+      return json({ ...govde, duyuru: duyuruSonuc })
+    } catch {
+      return anaYanit
+    }
   }
 
   // --- Admin UI ---

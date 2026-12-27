@@ -1,0 +1,546 @@
+// MUBIS - Duyuru Merkezi > Otomatik Mesaj (vergi takvimi odeme hatirlatmasi)
+//
+// Son odeme gununden BIR GUN ONCE, secili musterilere o gune ait odemeleri
+// hatirlatan WhatsApp mesaji gonderir. Kalemler aylik beyan takibindeki
+// (beyan_profile) mükellefiyetlere gore belirlenir:
+//   KDV (ayin 28'i), KDV2 (25'i), aylik Muhtasar (26'si), Poset (25'i),
+//   Gecici Vergi (17'si), SGK Sigorta Primi (ay sonu), BAGKUR Primi (ay sonu,
+//   musteri kartinda BAGKUR = Var ise; beyan_durumlari._bagkur === true).
+//
+// Ayarlar (app_settings, ofis 1): duyuru_otomatik_v1
+//   { aktif:boolean, secili:[clientId...], imza:'...', guncelleme:iso }
+// Gonderim kaydi: duyuru_otomatik_log_v1
+//   { gonderilen: { '<clientId>|<YYYY-MM-DD son gun>': iso }, kayitlar:[...], son_calisma, son_sonuc }
+//
+// VPS yardimcisi her dakika /api/hatirlatma-cron?calistir=1 cagirir; orada da
+// bu modulun duyuruOtomatikCalistir fonksiyonu tetiklenir. Boylece otomatik
+// gonderim icin MUBIS'in acik olmasi gerekmez.
+import { json, normalizePhone, whatsappNumaralari } from './_lib.js'
+import { planJsonOku, planJsonYaz } from './plan-store.js'
+
+export const DUYURU_AYAR_KEY = 'duyuru_otomatik_v1'
+export const DUYURU_LOG_KEY = 'duyuru_otomatik_log_v1'
+export const VARSAYILAN_IMZA = 'Smmm Aziz Koray Çilekci\nMUBiS ERP'
+
+const AY_ADLARI = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
+const GUN_ADLARI = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi']
+export const KALEM_ETIKETLERI = {
+  kdv: 'KDV',
+  kdv2: 'KDV2',
+  muhtasar: 'Muhtasar',
+  poset: 'Poşet',
+  gecici_vergi: 'Geçici Vergi',
+  sgk: 'Sigorta Primi',
+  bagkur: 'BAGKUR Primi'
+}
+const KALEM_SIRASI = ['kdv', 'kdv2', 'muhtasar', 'poset', 'gecici_vergi', 'sgk', 'bagkur']
+
+// ---- Tatil / is gunu yardimcilari (UTC uzerinden; sunucu saat diliminden bagimsiz) ----
+const RESMI_TATILLER = {
+  '2025-01-01': 1, '2025-03-30': 1, '2025-03-31': 1, '2025-04-01': 1, '2025-04-23': 1,
+  '2025-05-01': 1, '2025-05-19': 1, '2025-06-06': 1, '2025-06-07': 1, '2025-06-08': 1, '2025-06-09': 1,
+  '2025-07-15': 1, '2025-08-30': 1, '2025-10-29': 1,
+  '2026-01-01': 1, '2026-03-20': 1, '2026-03-21': 1, '2026-03-22': 1, '2026-04-23': 1,
+  '2026-05-01': 1, '2026-05-19': 1, '2026-05-27': 1, '2026-05-28': 1, '2026-05-29': 1, '2026-05-30': 1,
+  '2026-07-15': 1, '2026-08-30': 1, '2026-10-29': 1,
+  '2027-01-01': 1, '2027-03-10': 1, '2027-03-11': 1, '2027-03-12': 1, '2027-04-23': 1,
+  '2027-05-01': 1, '2027-05-16': 1, '2027-05-17': 1, '2027-05-18': 1, '2027-05-19': 1,
+  '2027-07-15': 1, '2027-08-30': 1, '2027-10-29': 1
+}
+const pad2 = (n) => String(n).padStart(2, '0')
+const utc = (y, m, d) => new Date(Date.UTC(y, m, d))
+const vergiHaftaSonu = (d) => d.getUTCDay() === 0 || d.getUTCDay() === 6
+const tatil = (d) => RESMI_TATILLER[`${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`] !== undefined
+const isoGun = (d) => `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
+// Beyan son gunu: hafta sonu / resmi tatile denk gelirse takip eden ilk is gunune ILERI erteleme
+const beyanSonGunu = (y, m, gun) => {
+  const d = utc(y, m, gun)
+  while (vergiHaftaSonu(d) || tatil(d)) d.setUTCDate(d.getUTCDate() + 1)
+  return d
+}
+// SGK / BAGKUR prim odeme gunu: ayin son gunu; hafta sonu / tatile denk gelirse ileri erteleme
+const sgkOdemeGunu = (y, m) => {
+  const d = utc(y, m + 1, 0)
+  while (vergiHaftaSonu(d) || tatil(d)) d.setUTCDate(d.getUTCDate() + 1)
+  return d
+}
+const gunEkle = (d, gun) => {
+  const y = utc(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + gun)
+  return y
+}
+export function trZaman() {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false
+  }).formatToParts(new Date())
+  const al = (t) => Number(parts.find(p => p.type === t).value)
+  const yil = al('year'), ay = al('month'), gun = al('day')
+  return {
+    yil, ay, gun, ayIdx: ay - 1,
+    saat: `${pad2(al('hour'))}:${pad2(al('minute'))}`,
+    anahtar: `${yil}-${pad2(ay)}-${pad2(gun)}`
+  }
+}
+
+const safeObj = (v) => {
+  if (v && typeof v === 'object') return v
+  if (typeof v === 'string' && v.trim()) {
+    try { const p = JSON.parse(v); return p && typeof p === 'object' ? p : {} } catch { return {} }
+  }
+  return {}
+}
+
+// ---- Mükellefiyet (aylik beyan takibi kurallariyla ayni) ----
+const profilAcik = (profile, tur, belongM) => {
+  const p = profile?.[tur]?.[belongM]
+  if (!p) return { active: true, period: 'aylik' }
+  return { active: p.active !== false && p.period !== 'yok', period: p.period || 'aylik' }
+}
+function muhtasarAylikMi(muhtasarProfil, month) {
+  const md = muhtasarProfil?.[month]
+  if (!md) return true
+  if (md.active === false) return false
+  const p = md.period || 'aylik'
+  return p === 'aylik' || p === 'ikisi'
+}
+function sgkAktifMi(client, M) {
+  const profile = safeObj(client.beyan_profile)
+  const anahtarlar = Object.keys(profile).filter(k => k === 'sgk' || k.startsWith('sgk_'))
+  if (!anahtarlar.length) return Object.keys(profile).length === 0 // profil yoksa eski davranis: aktif say
+  return anahtarlar.some(k => {
+    const tp = profile[k]
+    if (!tp || typeof tp !== 'object') return false
+    const md = tp[M]
+    if (!md) return true
+    return md.active !== false && md.period !== 'yok'
+  })
+}
+export function bagkurVar(client) {
+  const dm = safeObj(client?.beyan_durumlari ?? client?.beyanDurumlari)
+  return dm._bagkur === true || dm._bagkur === 'var' || dm._bagkur === 'true'
+}
+export function musteriAktifMi(client, zaman) {
+  const bugunIso = zaman.anahtar
+  const kapanis = String(client.close_date || '').slice(0, 10)
+  if (kapanis && kapanis <= bugunIso) return false
+  const devir = String(client.transfer_out_date || '').slice(0, 10)
+  if (devir && devir <= bugunIso) return false
+  return true
+}
+function donemAcilmadi(client, MY, M) {
+  const acilis = String(client.open_date || client.transfer_date || '').slice(0, 7)
+  const m = /^(\d{4})-(\d{2})$/.exec(acilis)
+  if (!m) return false
+  return Number(m[1]) * 12 + Number(m[2]) - 1 > MY * 12 + M
+}
+function donemKapandi(client, MY, M) {
+  const kapanis = String(client.close_date || client.transfer_out_date || '').slice(0, 7)
+  const m = /^(\d{4})-(\d{2})$/.exec(kapanis)
+  if (!m) return false
+  return Number(m[1]) * 12 + Number(m[2]) - 1 < MY * 12 + M
+}
+const donemGecerli = (client, MY, M) => !donemAcilmadi(client, MY, M) && !donemKapandi(client, MY, M)
+
+const GECICI_DONEMLER = {
+  1: { donem: 4, qMonths: [9, 10, 11], qEnd: 11, yilFarki: -1 },
+  4: { donem: 1, qMonths: [0, 1, 2], qEnd: 2, yilFarki: 0 },
+  7: { donem: 2, qMonths: [3, 4, 5], qEnd: 5, yilFarki: 0 },
+  10: { donem: 3, qMonths: [6, 7, 8], qEnd: 8, yilFarki: 0 }
+}
+
+// Verilen TAKVIM ayinda (Y, F 0-tabanli) son odeme gunu olan yukumlulukler.
+// Aylik beyanlarda M = bir onceki ay (F-1) donemi; SGK/BAGKUR ayin sonunda.
+export function ayinVadeleri(Y, F) {
+  const M = (F + 11) % 12
+  const MY = F === 0 ? Y - 1 : Y
+  const liste = []
+  const ekle = (tur, etiket, sonGun, dM, dMY, ek = {}) => liste.push({ tur, etiket, sonGun, M: dM, MY: dMY, ...ek })
+  ekle('kdv', KALEM_ETIKETLERI.kdv, beyanSonGunu(Y, F, 28), M, MY)
+  ekle('kdv2', KALEM_ETIKETLERI.kdv2, beyanSonGunu(Y, F, 25), M, MY)
+  ekle('muhtasar', KALEM_ETIKETLERI.muhtasar, beyanSonGunu(Y, F, 26), M, MY)
+  ekle('poset', KALEM_ETIKETLERI.poset, beyanSonGunu(Y, F, 25), M, MY)
+  if (GECICI_DONEMLER[F]) {
+    const gd = GECICI_DONEMLER[F]
+    ekle('gecici_vergi', KALEM_ETIKETLERI.gecici_vergi, beyanSonGunu(Y, F, 17), gd.qEnd, Y + gd.yilFarki, { geciciDonem: gd.donem })
+  }
+  ekle('sgk', KALEM_ETIKETLERI.sgk, sgkOdemeGunu(Y, F), M, MY, { aySonu: true })
+  return liste
+}
+
+// Bu mükellef icin vade gecerli mi? (aylik beyan takibindeki beyan profile gore)
+export function kalemGecerliMi(client, v) {
+  const profile = safeObj(client.beyan_profile)
+  if (v.tur === 'sgk') {
+    // SGK prim odemesi: aylik beyanname listesinde sigorta (aktif isyeri/ay) varsa
+    if (!donemGecerli(client, v.MY, v.M)) return false
+    return sgkAktifMi(client, v.M)
+  }
+  if (v.tur === 'gecici_vergi') {
+    if (v.geciciDonem && !Number.isInteger(v.geciciDonem)) return false
+    return profilAcik(profile, 'gecici_vergi', v.M).active
+  }
+  if (!donemGecerli(client, v.MY, v.M)) return false
+  if (v.tur === 'kdv') return profilAcik(profile, 'kdv', v.M).active
+  if (v.tur === 'kdv2') return profilAcik(profile, 'kdv2', v.M).active
+  if (v.tur === 'muhtasar') return muhtasarAylikMi(profile.muhtasar, v.M)
+  if (v.tur === 'poset') {
+    const md = profile.poset?.[v.M]
+    return !!(md && md.active !== false && md.period !== 'yok')
+  }
+  return false
+}
+
+// Mükellefin verilen SON ODEME GUNU (UTC Date) icin odeme kalemleri.
+// Ayni gune denk gelen kalemler tek satirda birlestirilir (or. KDV + Muhtasar,
+// Sigorta Primi + BAGKUR Primi).
+export function mukellefVadeKalemleri(client, sonGunDate) {
+  const Y = sonGunDate.getUTCFullYear(), F = sonGunDate.getUTCMonth()
+  const hedef = isoGun(sonGunDate)
+  const kalemler = []
+  for (const v of ayinVadeleri(Y, F)) {
+    if (isoGun(v.sonGun) !== hedef) continue
+    if (!kalemGecerliMi(client, v)) continue
+    kalemler.push({ tur: v.tur, etiket: v.etiket })
+  }
+  if (isoGun(sgkOdemeGunu(Y, F)) === hedef && bagkurVar(client)) {
+    kalemler.push({ tur: 'bagkur', etiket: KALEM_ETIKETLERI.bagkur })
+  }
+  kalemler.sort((a, b) => KALEM_SIRASI.indexOf(a.tur) - KALEM_SIRASI.indexOf(b.tur))
+  return kalemler
+}
+
+function birlestirVe(liste) {
+  const temiz = liste.filter(Boolean)
+  if (temiz.length <= 1) return temiz.join('')
+  if (temiz.length === 2) return `${temiz[0]} ve ${temiz[1]}`
+  return `${temiz.slice(0, -1).join(', ')} ve ${temiz[temiz.length - 1]}`
+}
+
+export function vadeSatiri(sonGunDate, kalemler) {
+  const tarih = `${sonGunDate.getUTCDate()} ${AY_ADLARI[sonGunDate.getUTCMonth()]} ${GUN_ADLARI[sonGunDate.getUTCDay()]}`
+  return `${tarih} ${birlestirVe(kalemler.map(k => k.etiket))} ödemesi son günüdür.`
+}
+
+export function hatirlatmaMesaji({ ad, satirlar, imza }) {
+  const imzaMetni = String(imza || VARSAYILAN_IMZA).trim()
+  return [
+    `Sayın ${ad},`,
+    '',
+    ...satirlar,
+    'Ödemelerinizi yapmayı unutmayınız.',
+    'Ödeme yaptıysanız bu mesajı dikkate almayın.',
+    '',
+    imzaMetni
+  ].join('\n')
+}
+
+const musteriAdi = (c) => c?.company || c?.name || c?.short_name || `Müşteri #${c?.id}`
+
+// ---- Ayar / log okuma-yazma (app_settings, ofis 1) ----
+export async function ayarOku(supabase) {
+  const ham = safeObj(await planJsonOku(supabase, DUYURU_AYAR_KEY))
+  const secili = Array.isArray(ham.secili) ? [...new Set(ham.secili.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))] : []
+  return {
+    aktif: ham.aktif === true,
+    secili,
+    imza: typeof ham.imza === 'string' && ham.imza.trim() ? ham.imza : VARSAYILAN_IMZA,
+    guncelleme: ham.guncelleme || null
+  }
+}
+export async function ayarYaz(supabase, ayar) {
+  const yazilacak = {
+    aktif: ayar.aktif === true,
+    secili: Array.isArray(ayar.secili) ? [...new Set(ayar.secili.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))] : [],
+    imza: String(ayar.imza || VARSAYILAN_IMZA),
+    guncelleme: new Date().toISOString()
+  }
+  const ok = await planJsonYaz(supabase, DUYURU_AYAR_KEY, yazilacak)
+  return ok ? yazilacak : null
+}
+async function logOku(supabase) {
+  const ham = safeObj(await planJsonOku(supabase, DUYURU_LOG_KEY))
+  return {
+    gonderilen: safeObj(ham.gonderilen),
+    kayitlar: Array.isArray(ham.kayitlar) ? ham.kayitlar : [],
+    son_calisma: ham.son_calisma || null,
+    son_sonuc: ham.son_sonuc || null
+  }
+}
+async function logYaz(supabase, log) {
+  // 60 gunden eski "gonderildi" isaretlerini temizle
+  const sinir = Date.now() - 60 * 86400000
+  const gonderilen = {}
+  for (const [k, v] of Object.entries(safeObj(log.gonderilen))) {
+    const t = Date.parse(v)
+    if (Number.isFinite(t) && t >= sinir) gonderilen[k] = v
+  }
+  await planJsonYaz(supabase, DUYURU_LOG_KEY, {
+    gonderilen,
+    kayitlar: (log.kayitlar || []).slice(0, 150),
+    son_calisma: new Date().toISOString(),
+    son_sonuc: log.son_sonuc || null
+  })
+}
+
+const MUSTERI_KOLONLARI = 'id, name, company, short_name, phone, whatsapp, phonenumbers, whatsapp_opt_out, close_date, transfer_out_date, open_date, transfer_date, beyan_profile, beyan_durumlari'
+
+// ---- WhatsApp gonderim (VPS yardimcisi / Meta API) ----
+async function ayarlariYukle(supabase) {
+  const ayar = {}
+  try {
+    const { data } = await supabase.from('app_settings').select('key, value')
+      .in('key', ['whatsapp_channel', 'whatsapp_phone_number_id', 'whatsapp_access_token'])
+      .eq('office_id', 1)
+    ;(data || []).forEach(r => { ayar[r.key] = r.value })
+  } catch { /* varsayilan: VPS yardimcisi */ }
+  return ayar
+}
+async function whatsappGonder(env, ayar, telefon, mesaj) {
+  const to = normalizePhone(telefon)
+  if (!to) return { ok: false, error: 'Geçersiz telefon numarası' }
+  if (ayar.whatsapp_channel !== 'web' && ayar.whatsapp_phone_number_id && ayar.whatsapp_access_token) {
+    try {
+      const r = await fetch(`https://graph.facebook.com/v18.0/${ayar.whatsapp_phone_number_id}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ayar.whatsapp_access_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { body: mesaj } })
+      })
+      const j = await r.json().catch(() => ({}))
+      if (r.ok && j?.messages?.[0]?.id) return { ok: true, yol: 'api' }
+      return { ok: false, error: j?.error?.message || `WhatsApp API hatası (${r.status})` }
+    } catch (e) {
+      return { ok: false, error: e?.message || 'WhatsApp API gönderilemedi' }
+    }
+  }
+  const hedef = String(env?.YARDIMCI_URL || '').replace(/\/+$/, '')
+  const anahtar = String(env?.MUBIS_SUNUCU_ANAHTARI || '')
+  if (!hedef || !anahtar) return { ok: false, error: 'VPS yardımcı adresi yapılandırılmamış' }
+  try {
+    const r = await fetch(`${hedef}/is`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-mubis-key': anahtar },
+      body: JSON.stringify({ is: 'whatsapp-web-gonder', telefon: to, mesaj }),
+      signal: AbortSignal.timeout(3 * 60 * 1000)
+    })
+    const j = await r.json().catch(() => ({}))
+    if (j?.success && j?.ok !== false) return { ok: true, yol: 'web', teslim: j.teslimDurumu || j.durum || '' }
+    return { ok: false, error: j?.error || j?.reason || j?.not || `WhatsApp hata (${r.status})` }
+  } catch (e) {
+    return { ok: false, error: e?.message || 'WhatsApp gönderilemedi' }
+  }
+}
+
+// ---- Otomatik calistirma (VPS tetikleyicisi her dakika cagirir) ----
+// secenekler: { zorla:boolean (bugun gonderildiyse tekrar gonder), sadeceIdler:[...] }
+export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, secenekler = {}) {
+  const zaman = zamanGirdi || trZaman()
+  const ayar = await ayarOku(supabase)
+  // manuel: elle "Simdi Gonder" — otomatik anahtar kapali olsa da calisir
+  if (!ayar.aktif && !secenekler.manuel) return { ok: true, atlandi: 'pasif' }
+  const secili = Array.isArray(secenekler.sadeceIdler) && secenekler.sadeceIdler.length
+    ? secenekler.sadeceIdler.map(Number).filter(n => Number.isSafeInteger(n) && n > 0)
+    : ayar.secili
+  if (!secili.length) return { ok: true, atlandi: 'musteri-secilmemis' }
+
+  const bugun = utc(zaman.yil, zaman.ayIdx, zaman.gun)
+  const yarin = gunEkle(bugun, 1)
+  const yarinKey = isoGun(yarin)
+
+  let clients
+  try {
+    const { data, error } = await supabase.from('clients').select(MUSTERI_KOLONLARI).in('id', secili)
+    if (error) throw error
+    clients = data || []
+  } catch (e) {
+    return { ok: false, error: e?.message || 'Mükellefler alınamadı' }
+  }
+
+  const log = await logOku(supabase)
+  const gonderilen = { ...log.gonderilen }
+  const yeniKayitlar = []
+  const hatalar = []
+  const atlananlar = []
+  let gonderilenAdet = 0
+  const ayarRows = await ayarlariYukle(supabase)
+
+  for (const c of clients) {
+    if (!musteriAktifMi(c, zaman)) continue
+    const kalemler = mukellefVadeKalemleri(c, yarin)
+    if (!kalemler.length) continue
+    const ad = musteriAdi(c)
+    const anahtar = `${c.id}|${yarinKey}`
+    if (gonderilen[anahtar] && !secenekler.zorla) { atlananlar.push({ clientId: c.id, ad, neden: 'zaten-gonderildi' }); continue }
+    if (c.whatsapp_opt_out) { atlananlar.push({ clientId: c.id, ad, neden: 'whatsapp-otomatik-bildirim-kapali' }); continue }
+    const telefonlar = whatsappNumaralari(c)
+    if (!telefonlar.length) { atlananlar.push({ clientId: c.id, ad, neden: 'telefon-yok' }); continue }
+    const mesaj = hatirlatmaMesaji({ ad, satirlar: [vadeSatiri(yarin, kalemler)], imza: ayar.imza })
+    const kalemAdlari = kalemler.map(k => k.etiket)
+    let basarili = 0
+    let sonHata = ''
+    for (const tel of telefonlar) {
+      const sonuc = await whatsappGonder(env, ayarRows, tel, mesaj)
+      if (sonuc.ok) basarili += 1
+      else sonHata = sonuc.error || 'WhatsApp gönderilemedi'
+      try {
+        await supabase.from('whatsapp_logs').insert({
+          client_id: c.id, beyan_type: 'hatirlatma', year: yarin.getUTCFullYear(), month: yarin.getUTCMonth() + 1,
+          document_type: 'hatirlatma_otomatik', phone: tel, email: '', channel: 'whatsapp',
+          message_id: '', status: sonuc.ok ? 'sent' : 'failed', error_message: sonuc.ok ? '' : (sonuc.error || ''),
+          sent_at: new Date().toISOString()
+        })
+      } catch { /* log yazilamazsa gonderimi bozma */ }
+    }
+    const durum = basarili ? 'gonderildi' : 'basarisiz'
+    if (basarili) { gonderilen[anahtar] = new Date().toISOString(); gonderilenAdet += 1 }
+    else hatalar.push(`${ad}: ${sonHata || 'gönderilemedi'}`)
+    yeniKayitlar.push({
+      ts: new Date().toISOString(), clientId: c.id, ad, sonGun: yarinKey,
+      kalemler: kalemAdlari, durum, hata: basarili ? '' : (sonHata || ''), mesaj, adet: basarili
+    })
+  }
+
+  const sonuc = {
+    ok: true, tarih: zaman.anahtar, yarin: yarinKey, saat: zaman.saat,
+    gonderilen: gonderilenAdet, hatalar: hatalar.slice(0, 20), atlananlar: atlananlar.slice(0, 40),
+    toplamSecili: secili.length
+  }
+  if (yeniKayitlar.length) {
+    await logYaz(supabase, {
+      gonderilen,
+      kayitlar: [...yeniKayitlar, ...log.kayitlar].slice(0, 150),
+      son_sonuc: sonuc
+    })
+  }
+  if (gonderilenAdet > 0) {
+    try {
+      await supabase.from('notifications').insert({
+        audience: 'admin',
+        type: 'duyuru_otomatik_mesaj',
+        title: 'Otomatik ödeme hatırlatması gönderildi',
+        message: `${zaman.anahtar}: ${gonderilenAdet} mükellefe ödeme hatırlatma mesajı gönderildi` + (hatalar.length ? `, ${hatalar.length} hata.` : '.'),
+        route: '/admin/duyuru-merkezi?sekme=otomatik'
+      })
+    } catch { /* bildirim kritik degil */ }
+  }
+  return sonuc
+}
+
+// ---- UI icin durum: ayar + bu ayin hatirlatma takvimi + son gonderimler ----
+export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
+  const zaman = zamanGirdi || trZaman()
+  const ayar = await ayarOku(supabase)
+  const bugun = utc(zaman.yil, zaman.ayIdx, zaman.gun)
+  const bugunKey = isoGun(bugun)
+  const yarin = gunEkle(bugun, 1)
+  const yarinKey = isoGun(yarin)
+  const Y = zaman.yil, F = zaman.ayIdx
+
+  let clients = []
+  try {
+    const { data, error } = await supabase.from('clients').select(MUSTERI_KOLONLARI).order('name', { ascending: true })
+    if (error) throw error
+    clients = data || []
+  } catch (e) {
+    return { ok: false, error: e?.message || 'Mükellefler alınamadı' }
+  }
+  const log = await logOku(supabase)
+  const seciliSet = new Set(ayar.secili.map(String))
+
+  // Bu takvim ayinda son odeme gunu olan TARIHler:
+  //  - bu ayin takvimi (Y, F)
+  //  - bir onceki ayin takviminden bu aya tasan (hafta sonu nedeniyle ileri atilan) gunler
+  // Ayni gune denk gelen kalemler (or. KDV + aylik Muhtasar) TEK grupta toplanir.
+  const oncekiY = F === 0 ? Y - 1 : Y
+  const oncekiF = (F + 11) % 12
+  const gunMap = new Map() // isoGun -> Date
+  const ekleGun = (d) => { const k = isoGun(d); if (!gunMap.has(k)) gunMap.set(k, d) }
+  for (const v of ayinVadeleri(Y, F)) ekleGun(v.sonGun)
+  for (const v of ayinVadeleri(oncekiY, oncekiF)) {
+    if (v.sonGun.getUTCFullYear() === Y && v.sonGun.getUTCMonth() === F) ekleGun(v.sonGun)
+  }
+
+  const gruplar = []
+  for (const [sonGunKey, sonGun] of gunMap.entries()) {
+    const hatirlatmaGunu = gunEkle(sonGun, -1)
+    const hatirlatmaKey = isoGun(hatirlatmaGunu)
+    const musteriler = []
+    const gunKalemleri = new Set()
+    for (const c of clients) {
+      if (!musteriAktifMi(c, zaman)) continue
+      const kalemler = mukellefVadeKalemleri(c, sonGun)
+      if (!kalemler.length) continue
+      kalemler.forEach(k => gunKalemleri.add(k.tur))
+      const anahtar = `${c.id}|${sonGunKey}`
+      const tels = whatsappNumaralari(c)
+      musteriler.push({
+        id: c.id,
+        ad: musteriAdi(c),
+        bagkur: bagkurVar(c),
+        whatsappOptOut: !!c.whatsapp_opt_out,
+        telefonlar: tels,
+        kalemler: kalemler.map(k => k.etiket),
+        mesaj: hatirlatmaMesaji({ ad: musteriAdi(c), satirlar: [vadeSatiri(sonGun, kalemler)], imza: ayar.imza }),
+        gonderildi: !!log.gonderilen[anahtar],
+        gonderimZamani: log.gonderilen[anahtar] || null
+      })
+    }
+    if (!musteriler.length) continue
+    musteriler.sort((a, b) => a.ad.localeCompare(b.ad, 'tr'))
+    const gunEtiketleri = [...gunKalemleri].sort((a, b) => KALEM_SIRASI.indexOf(a) - KALEM_SIRASI.indexOf(b)).map(t => KALEM_ETIKETLERI[t] || t)
+    gruplar.push({
+      sonGun: sonGunKey,
+      sonGunMetni: `${sonGun.getUTCDate()} ${AY_ADLARI[sonGun.getUTCMonth()]} ${GUN_ADLARI[sonGun.getUTCDay()]}`,
+      etiket: birlestirVe(gunEtiketleri),
+      hatirlatmaGunu: hatirlatmaKey,
+      hatirlatmaGunuMetni: `${hatirlatmaGunu.getUTCDate()} ${AY_ADLARI[hatirlatmaGunu.getUTCMonth()]} ${GUN_ADLARI[hatirlatmaGunu.getUTCDay()]}`,
+      bugunMu: hatirlatmaKey === bugunKey,
+      gectiMi: hatirlatmaKey < bugunKey,
+      yarinMi: hatirlatmaKey === yarinKey,
+      musteriler: musteriler.map(m => ({ ...m, secili: seciliSet.has(String(m.id)) }))
+    })
+  }
+  gruplar.sort((a, b) => a.sonGun.localeCompare(b.sonGun))
+
+  // Secili olup bu ay hicbir vade grubunda olmayanlar (bilgi amacli)
+  const gorulen = new Set(gruplar.flatMap(g => g.musteriler.map(m => String(m.id))))
+  const seciliBos = ayar.secili.filter(id => !gorulen.has(String(id)))
+
+  return {
+    ok: true,
+    bugun: bugunKey,
+    yarin: yarinKey,
+    ay: `${AY_ADLARI[F]} ${Y}`,
+    ayBasi: isoGun(utc(Y, F, 1)),
+    ayar: { aktif: ayar.aktif, secili: ayar.secili, imza: ayar.imza },
+    gruplar,
+    seciliBos,
+    kayitlar: log.kayitlar.slice(0, 60),
+    son_calisma: log.son_calisma,
+    son_sonuc: log.son_sonuc,
+    varsayilanImza: VARSAYILAN_IMZA
+  }
+}
+
+// Test / elle gonderim: bugunun hatirlatmasini (son gunu YARIN olan) secili
+// musterilere hemen gonderir. Ayar pasif olsa da calisir.
+export async function duyuruOtomatikSimdiGonder(env, supabase, secenekler = {}) {
+  const zaman = trZaman()
+  const ayar = await ayarOku(supabase)
+  const sadeceIdler = Array.isArray(secenekler.sadeceIdler) && secenekler.sadeceIdler.length
+    ? secenekler.sadeceIdler
+    : ayar.secili
+  return await duyuruOtomatikCalistir(env, supabase, zaman, { ...secenekler, manuel: true, sadeceIdler })
+}
+
+export async function duyuruOtomatikJwtProfili(supabase, request) {
+  const auth = request.headers.get('Authorization') || ''
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : ''
+  if (!token) return null
+  const { data } = await supabase.auth.getUser(token)
+  if (!data?.user) return null
+  const { data: prof } = await supabase.from('profiles').select('id, role, client_id, office_id').eq('id', data.user.id).maybeSingle()
+  return prof || null
+}
+export const duyuruAdminMi = (prof) => !!(prof && ['admin', 'personel', 'super_admin'].includes(String(prof.role || '')))
+
+export { json }

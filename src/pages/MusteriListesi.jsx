@@ -513,22 +513,26 @@ export default function MusteriListesi() {
       }
     })
 
-  const stats = {
-    total: clients.length,
-    active: clients.filter(c => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))).length,
-    companies: clients.filter(c => c.type === 'company').length,
-    individuals: clients.filter(c => c.type === 'individual').length,
-    kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
-    gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
-    serbest: clients.filter(c => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))).length,
-    apartmanDernek: clients.filter(c => {
-      // type alanı (içe aktarım: apartman_yonetimi/dernek) VEYA unvanda kök eşleşmesi
-      // ("APARTMANI", "DERNEĞİ" gibi ekli yazımlar dahil — kelime sınırı kullanılmaz)
+  const stats = (() => {
+    // Kartlar yalnizca AKIF musterileri sayar: aktif = kapali/devir giden degil.
+    const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
+    const serbestMi = (c) => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))
+    const dernekApartmanMi = (c) => {
       if (c.type === 'dernek' || c.type === 'apartman_yonetimi') return true
       const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`.toLocaleUpperCase('tr')
       return /APARTMAN|SİTE|SITE|DERNE/.test(ad)
-    }).length,
-  }
+    }
+    return {
+      total: clients.length,
+      active: clients.filter(aktifMi).length,
+      companies: clients.filter(c => c.type === 'company').length,
+      individuals: clients.filter(c => c.type === 'individual').length,
+      kurumlar: clients.filter(c => aktifMi(c) && c.taxType === 'Kurumlar Vergisi').length,
+      gelir: clients.filter(c => aktifMi(c) && c.taxType === 'Gelir Vergisi').length,
+      serbest: clients.filter(c => aktifMi(c) && serbestMi(c)).length,
+      apartmanDernek: clients.filter(c => aktifMi(c) && dernekApartmanMi(c)).length,
+    }
+  })()
 
   const istatistikBilinmiyor = !clients.length && (loading || !!error)
 

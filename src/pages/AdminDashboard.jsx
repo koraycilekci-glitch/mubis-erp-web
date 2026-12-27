@@ -719,9 +719,9 @@ export default function AdminDashboard() {
       maliMuhurUyari,
       maliMuhurList,
       clientStats: (() => {
-        // Müşteri Yönetimi listesiyle aynı kurallar: aktif = kapalı/devir giden değil.
-        // Apartman/Dernek: type alanı (içe aktarım işareti) VEYA unvanda APARTMAN/SİTE/DERNEK
-        // kökü ("APARTMANI", "DERNEĞİ" gibi ekli yazımlar dahil — \b sınırı kullanılmaz).
+        // Kartlar yalnizca AKIF musterileri sayar: aktif = kapali/devir giden degil.
+        // Apartman/Dernek: type alani (ice aktarim isareti) VEYA unvanda APARTMAN/SITE/DERNEK
+        // koku ("APARTMANI", "DERNEGİ" gibi ekli yazimlar dahil — kelime siniri kullanilmaz).
         const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
         const serbestMi = (c) => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))
         const dernekApartmanMi = (c) => {
@@ -732,10 +732,10 @@ export default function AdminDashboard() {
         return {
           total: clients.length,
           active: clients.filter(aktifMi).length,
-          kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
-          gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
-          serbest: clients.filter(serbestMi).length,
-          apartmanDernek: clients.filter(dernekApartmanMi).length,
+          kurumlar: clients.filter(c => aktifMi(c) && c.taxType === 'Kurumlar Vergisi').length,
+          gelir: clients.filter(c => aktifMi(c) && c.taxType === 'Gelir Vergisi').length,
+          serbest: clients.filter(c => aktifMi(c) && serbestMi(c)).length,
+          apartmanDernek: clients.filter(c => aktifMi(c) && dernekApartmanMi(c)).length,
         }
       })()
     }

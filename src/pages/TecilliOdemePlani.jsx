@@ -91,10 +91,11 @@ function GecenSure({ basladi }) {
 
 const paraTl = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const unvan = (c) => c.company || c.name || c.shortName || `#${c.id}`
-// Liste satirina sigan kisa ad: kisa ad varsa o, yoksa unvan kisaltilarak
+// Liste satirina sigan ad: her zaman tam ad/ünvan kullanilir (Luca kisa adi KULLANILMAZ),
+// uzunsa sonu kesilerek kisaltilir (tamami ipucunda gorunur)
 const kisaUnvan = (c) => {
-  const ad = String(c.shortName || c.short_name || unvan(c)).trim()
-  return ad.length > 32 ? ad.slice(0, 31).trimEnd() + '…' : ad
+  const ad = String(unvan(c)).trim()
+  return ad.length > 36 ? ad.slice(0, 35).trimEnd() + '…' : ad
 }
 const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
 // Plandaki ilk odenmemis taksit (liste sutunu icin)

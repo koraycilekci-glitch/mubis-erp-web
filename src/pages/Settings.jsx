@@ -3703,15 +3703,11 @@ export default function Settings() {
                   })}
                 </div>
 
-                <div className="rounded-xl border border-blue-700/50 bg-blue-900/20 p-4 mt-3">
-                  <p className="text-white font-medium text-sm">Tami — Linkli Ödeme</p>
-                  <p className="text-gray-400 text-xs mt-1">Tami portalında oluşturduğunuz bağlantıyı Ödeme Takip ekranından paylaşabilirsiniz. Otomatik bağlantı oluşturma ve sanal POS tahsilatı henüz etkin değildir.</p>
-                </div>
                 {(enabledProviders.includes('odeal') || activeProviderLocal === 'odeal') && (
                   <p className="text-yellow-300 text-xs mt-3">Eski Ödeal seçimi kayıtlı. Yeni Ödeal ödemeleri başlatılmaz; ayarları kaydettiğinizde bu seçim kaldırılır. PayTR seçili değilse müşteri portalında yalnızca EFT/Havale kullanılabilir.</p>
                 )}
                 <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-3 text-yellow-300 text-xs mt-4">
-                  <strong>Bilgi:</strong> PayTR için sunucuda <code>PAYTR_MERCHANT_ID, PAYTR_MERCHANT_KEY, PAYTR_MERCHANT_SALT</code> tanımlı olmalıdır. Tami sanal POS ancak başvuru onayı ve entegrasyon doğrulamasından sonra etkinleştirilebilir.
+                  <strong>Bilgi:</strong> PayTR için sunucuda <code>PAYTR_MERCHANT_ID, PAYTR_MERCHANT_KEY, PAYTR_MERCHANT_SALT</code> tanımlı olmalıdır. Ödeme linkleri PayTR Link API ile otomatik oluşturulur (Ödeme Takip → Online Ödeme Linki).
                 </div>
               </div>
 

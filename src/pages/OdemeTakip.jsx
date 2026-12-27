@@ -19,7 +19,6 @@ import { ODEME_TEST_MESAJI, odemeGonderimAdresleri, odemeGonderimKuyrugunuCalist
 import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretBaslangicOncesiAy, ucretTarifeleri } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
-import { validateTamiPaymentLink } from '../utils/tamiPaymentLink'
 import {
   esmmTaslakBirlestir,
   esmmGonderilmisOdemeIdleri,
@@ -356,8 +355,6 @@ export default function OdemeTakip() {
   const [linkProvider, setLinkProvider] = useState('paytr')
   const [linkLoading, setLinkLoading] = useState(false)
   const [linkUrl, setLinkUrl] = useState('')
-  const [manualTamiLink, setManualTamiLink] = useState('')
-  const [manualTamiSelected, setManualTamiSelected] = useState(false)
   const [linkError, setLinkError] = useState('')
   const [linkMessage, setLinkMessage] = useState('')
   const [linkSending, setLinkSending] = useState('') // 'mail' | 'whatsapp' | ''
@@ -1218,8 +1215,6 @@ const fmtKisa = (n) => {
     const tutar = ozet.kalanBorc > 0 ? Math.round(ozet.kalanBorc) : 0
     setLinkAmount(tutar > 0 ? String(tutar) : '')
     setLinkUrl('')
-    setManualTamiLink('')
-    setManualTamiSelected(false)
     setLinkError('')
     let bankInfo = null
     try { bankInfo = await getBankInfo() } catch { /* banka satiri atlanir */ }
@@ -1308,38 +1303,24 @@ const fmtKisa = (n) => {
     }
   }
 
-  const useManualTamiLink = () => {
-    try {
-      const url = validateTamiPaymentLink(manualTamiLink)
-      setLinkUrl(url)
-      setManualTamiSelected(true)
-      setLinkError('')
-    } catch (err) {
-      setLinkUrl('')
-      setManualTamiSelected(false)
-      setLinkError(err.message)
-    }
-  }
-
   const createPaymentLink = async (event) => {
     event.preventDefault()
     if (!selectedClient?.id) return
     setLinkUrl('')
-    setManualTamiSelected(false)
     const tutar = parseTurkishNumber(linkAmount)
     if (!tutar || tutar <= 0) {
       setLinkError('Gecerli bir tutar girin. Orn: 5.000,00')
       return
     }
     if (linkProvider === 'eft') {
-      setLinkError('Aktif odeme saglayicisi EFT/Havale olarak secilmis. Ayarlar > Odeme Ayarlari bolumunden PayTR veya Odeal secin.')
+      setLinkError('Aktif odeme saglayicisi EFT/Havale olarak secilmis. Ayarlar > Odeme Kurulusu bolumunden PayTR\'i secin.')
       return
     }
     setLinkLoading(true)
     setLinkError('')
     try {
-      const endpoint = linkProvider === 'odeal' ? '/api/odeal-payment' : '/api/paytr-payment'
-      const res = await fetch(endpoint, {
+      // Link ile tahsilat PayTR Link API uzerinden yapilir
+      const res = await fetch('/api/paytr-payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2968,22 +2949,13 @@ const fmtKisa = (n) => {
                   </button>
                 </div>
               </div>
-              <div className="rounded-lg bg-blue-900/40 border border-blue-700/50 p-3 space-y-2">
-                <label className="text-gray-300 text-xs block" htmlFor="tami-manual-link">Tami portalında oluşturulan Linkli Ödeme bağlantısı</label>
-                <div className="flex gap-2">
-                  <input id="tami-manual-link" type="url" value={manualTamiLink}
-                    onChange={(event) => { setManualTamiLink(event.target.value); if (manualTamiSelected) { setLinkUrl(''); setManualTamiSelected(false) } }}
-                    placeholder="https://...tami.com.tr/..."
-                    className="flex-1 min-w-0 bg-blue-950/50 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-xs" />
-                  <button type="button" onClick={useManualTamiLink} className="px-3 py-2 bg-blue-600 text-white rounded-lg text-xs font-medium">Bağlantıyı kullan</button>
-                </div>
-                <p className="text-yellow-300 text-xs">Göndermeden önce bağlantının kendi Tami hesabınıza ve bu müşteriye ait doğru tutara yönlendiğini kontrol edin. Bağlantıyı kullanmak ödeme kaydı oluşturmaz; tahsilatı Tami portalından kontrol edin. Bağlantı bu ekranda kalıcı olarak saklanmaz.</p>
-                <p className="text-gray-400 text-xs">Tami Linkli Ödeme için otomatik bağlantı oluşturma desteği doğrulanmadığından bu bağlantıyı Tami portalında oluşturun.</p>
+              <div className="rounded-lg bg-blue-900/40 border border-blue-700/50 p-3">
+                <p className="text-gray-300 text-xs">Ödeme linki <strong className="text-white">PayTR</strong> üzerinden oluşturulur: müşteri kredi kartı ile (taksit imkânıyla) öder, tahsilat tamamlandığında PayTR bildirimi ile ödeme kaydı otomatik oluşturulur ve size WhatsApp/panel bildirimi gider. Linke tıklamadan önce tutarı kontrol edin.</p>
               </div>
               {linkError && <p className="text-red-400 text-xs">{linkError}</p>}
               {linkUrl && (
                 <div className="rounded-lg bg-blue-900/40 border border-purple-500/30 p-3 space-y-3">
-                  <p className="text-green-400 text-xs font-medium">{manualTamiSelected ? 'Tami bağlantısı paylaşım için hazır:' : 'Link oluşturuldu:'}</p>
+                  <p className="text-green-400 text-xs font-medium">PayTR ödeme linki oluşturuldu:</p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input type="text" readOnly value={linkUrl} className="flex-1 min-w-[180px] bg-blue-950/50 border border-purple-500/30 rounded-lg px-3 py-2 text-white text-xs" />
                     <button type="button" onClick={() => { navigator.clipboard.writeText(linkUrl); alert('Link panoya kopyalandi.') }} className="px-3 py-2 bg-purple-500 text-white rounded-lg text-xs font-medium hover:bg-purple-400 flex items-center gap-1">

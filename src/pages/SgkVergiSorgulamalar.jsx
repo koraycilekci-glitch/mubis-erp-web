@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router-dom'
-import { Building2, Search, ShieldCheck } from 'lucide-react'
+import { Building2, KeyRound, Landmark, Search, ShieldCheck } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
 import EHacizPaneli from '../components/EHacizPaneli'
@@ -9,6 +9,7 @@ import BorcuYokIcerik from '../components/BorcuYokIcerik'
 import TecilDilekcesiPaneli from '../components/TecilDilekcesiPaneli'
 import ItoIslemPaneli from '../components/ItoIslemPaneli'
 import EYoklamaPaneli from '../components/EYoklamaPaneli'
+import CanliTarayiciPaneli from '../components/CanliTarayiciPaneli'
 
 const sayfaYolu = '/admin/sgk-vergi-sorgulamalar'
 const musteriAdi = m => m?.company || m?.name || m?.shortName || `Müşteri #${m?.id}`
@@ -21,6 +22,85 @@ const BASLIKLAR = {
   tecil: { baslik: 'Taksitlendirme / Tecil Dilekçesi', alt: 'Seri:B Sıra No:21 Tahsilat Tebliği kapsamında DVS tecil dilekçesi başvurusu.' },
   ito: { baslik: 'İTO İşlemleri', alt: 'İstanbul Ticaret Odası faaliyet belgesi ve aidat sorgulama/ödeme.' },
   eyoklama: { baslik: 'e-Yoklama', alt: 'Dijital Vergi Dairesi (Bilgilerim > e-Yoklamalarım) üzerinden e-Yoklama ve e-Denetim tutanakları sorgulanır, görüntülenir ve indirilir.' },
+  'vergi-sgk': { baslik: 'Vergi / SGK Girişleri', alt: 'Seçilen müşterinin Dijital Vergi Dairesi, e-Bildirge ve e-BildirgeV2 sayfaları MUBİS içinde canlı tarayıcı paneliyle açılır.' },
+}
+
+// 2.8.484: Vergi / SGK girisleri — MUBiS icindeki canli tarayici paneli.
+// Once bilgisayardaki yerel yardimci, olmazsa Istanbul sunucusu (VPS) kullanilir.
+const VERGI_SGK_PORTALLERI = [
+  {
+    portal: 'dvs',
+    baslik: 'Dijital Vergi Dairesi',
+    aciklama: 'Kullanıcı kodu ve parola otomatik doldurulur; güvenlik kodu çözülüp DVS sayfası açılır.',
+    Ikon: Landmark,
+    kart: 'from-blue-500/20 to-blue-600/5 border-blue-500/30',
+    buton: 'bg-blue-600 hover:bg-blue-500'
+  },
+  {
+    portal: 'ebildirge',
+    baslik: 'e-Bildirge',
+    aciklama: 'SGK e-Bildirge (WPEB) girişi: kullanıcı adı, işyeri kodu ve şifreler doldurulup giriş yapılır.',
+    Ikon: KeyRound,
+    kart: 'from-emerald-500/20 to-emerald-600/5 border-emerald-500/30',
+    buton: 'bg-emerald-600 hover:bg-emerald-500'
+  },
+  {
+    portal: 'ebildirgev2',
+    baslik: 'e-BildirgeV2',
+    aciklama: 'SGK e-BildirgeV2 girişi: kullanıcı bilgileri doldurulup güvenlik kodu çözülerek giriş yapılır.',
+    Ikon: ShieldCheck,
+    kart: 'from-violet-500/20 to-violet-600/5 border-violet-500/30',
+    buton: 'bg-violet-600 hover:bg-violet-500'
+  },
+]
+
+function VergiSgkPaneli({ client }) {
+  const [portal, setPortal] = useState(null)
+  return (
+    <div>
+      <div className="mb-3 rounded-2xl border border-blue-700/30 bg-blue-900/30 px-4 py-3">
+        <div className="flex items-center gap-2 text-white">
+          <Building2 className="h-5 w-5 text-blue-300" />
+          <span className="font-semibold">{musteriAdi(client)}</span>
+          {kimlikNo(client) && <span className="font-mono text-xs text-blue-300">{kimlikNo(client)}</span>}
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-blue-700/30 bg-blue-900/30 p-4 sm:p-5">
+        <div className="grid gap-3 md:grid-cols-3">
+          {VERGI_SGK_PORTALLERI.map(({ portal: p, baslik, aciklama, Ikon, kart, buton }) => (
+            <div key={p} className={`flex flex-col gap-3 rounded-2xl border bg-gradient-to-br p-4 ${kart}`}>
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg bg-blue-950/50 p-2 text-blue-200"><Ikon className="h-5 w-5" /></span>
+                <h2 className="font-semibold text-white">{baslik}</h2>
+              </div>
+              <p className="flex-1 text-xs leading-relaxed text-blue-200/80">{aciklama}</p>
+              <button
+                type="button"
+                onClick={() => setPortal(p)}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition ${buton}`}
+              >
+                <KeyRound className="h-4 w-4" /> {baslik} Girişi
+              </button>
+            </div>
+          ))}
+        </div>
+        <p className="mt-4 text-xs text-blue-300/70">
+          Girişler MUBİS içindeki canlı tarayıcı panelinde açılır. Önce bu bilgisayardaki MUBİS yardımcı programı kullanılır; yüklü veya güncel değilse İstanbul sunucusu üzerinden otomatik giriş yapılır.
+        </p>
+      </div>
+
+      {portal && (
+        <CanliTarayiciPaneli
+          key={`${client.id}-${portal}`}
+          clientId={client.id}
+          client={client}
+          portal={portal}
+          onKapat={() => setPortal(null)}
+        />
+      )}
+    </div>
+  )
 }
 
 export default function SgkVergiSorgulamalar({ mod = 'borcu-yok' }) {
@@ -31,6 +111,9 @@ export default function SgkVergiSorgulamalar({ mod = 'borcu-yok' }) {
   const [aramaParams] = useSearchParams()
   const hedefId = Number(aramaParams.get('clientId') || 0)
   const [secilenId, setSecilenId] = useState(Number.isSafeInteger(hedefId) && hedefId > 0 ? hedefId : null)
+  // 2.8.484: Musteri kartindan ?sekme=vergi|mukellefiyet|sgk ile dogrudan sekme acilir
+  const sekmeHam = String(aramaParams.get('sekme') || '').toLowerCase()
+  const hedefSekme = ['sgk', 'vergi', 'mukellefiyet'].includes(sekmeHam) ? sekmeHam : null
   // Aynı sayfa açıkken başka bir bildirimden gelinirse seçimi güncelle.
   useEffect(() => {
     if (Number.isSafeInteger(hedefId) && hedefId > 0) setSecilenId(hedefId)
@@ -152,12 +235,14 @@ export default function SgkVergiSorgulamalar({ mod = 'borcu-yok' }) {
                 </div>
                 <EYoklamaPaneli key={secilen.id} clientId={secilen.id} />
               </div>
+            ) : mod === 'vergi-sgk' ? (
+              <VergiSgkPaneli key={secilen.id} client={secilen} />
             ) : (
               <BorcuYokIcerik
                 key={secilen.id}
                 clientId={secilen.id}
                 client={secilen}
-                baslangicSekme={mod === 'mukellefiyet' ? 'mukellefiyet' : 'sgk'}
+                baslangicSekme={mod === 'mukellefiyet' ? 'mukellefiyet' : (hedefSekme || 'sgk')}
                 sadeceSekme={mod === 'mukellefiyet' ? 'mukellefiyet' : null}
               />
             )}

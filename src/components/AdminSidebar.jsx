@@ -55,6 +55,7 @@ export const MENU = [
   {
     id: 'sgk-vergi-sorgulamalar', icon: ShieldCheck, label: 'SGK / Vergi Sorgulamalar',
     children: [
+      { to: '/admin/sgk-vergi-sorgulamalar/vergi-sgk', icon: KeyRound, label: 'Vergi/SGK' },
       { to: '/admin/sgk-vergi-sorgulamalar/ehaciz', icon: Landmark, label: 'e-Haciz (Araç/Banka)' },
       { to: '/admin/sgk-vergi-sorgulamalar/borcu-yok', icon: ShieldCheck, label: 'Borcu Yok (SGK/Vergi)' },
       { to: '/admin/sgk-vergi-sorgulamalar/mukellefiyet', icon: FileCheck, label: 'Mükellefiyet (Vergi)' },

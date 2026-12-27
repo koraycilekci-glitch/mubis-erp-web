@@ -40,6 +40,7 @@ import KiraTalepOnay from '../components/KiraTalepOnay'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
 import PortalErisimKarti from '../components/PortalErisimKarti'
 import PortalOtomasyonKarti from '../components/PortalOtomasyonKarti'
+import CanliTarayiciPaneli from '../components/CanliTarayiciPaneli'
 // YardimciSurumUyari App.jsx'te global render ediliyor; burada import gerekmez
 
 // Musteri portalindaki sekmelere karsi gelen moduller. Varsayilan: ACIK
@@ -253,6 +254,8 @@ export default function ClientDetail() {
   // MUBiS Proxy durumu
   const [proxyReady, setProxyReady] = useState(false)
   const [proxyLoading, setProxyLoading] = useState(false)
+  // 2.8.484: MUBiS icinde canli tarayici paneli (dvs | ebildirge | ebildirgev2)
+  const [canliPortal, setCanliPortal] = useState(null)
 
   // ===== Cep Fatura (MFatura) Kurulumu =====
   const [faturaMail, setFaturaMail] = useState(null)
@@ -360,6 +363,11 @@ export default function ClientDetail() {
   const handleDVSLogin = async (portalType = 'dvs') => {
     if (portalType === 'dvs-etebligat') {
       navigate(`/admin/etebligatlar?musteri=${encodeURIComponent(client.id)}`)
+      return
+    }
+    // 2.8.484: DVS Giris -> MUBiS icindeki canli tarayici paneli
+    if (portalType === 'dvs') {
+      setCanliPortal('dvs')
       return
     }
     if (proxyReady && client?.dvsUsername && client?.dvsPassword) {
@@ -3857,18 +3865,19 @@ export default function ClientDetail() {
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               {[
-                { label: 'DVS Giris', portal: 'dvs', icon: '🔑', color: 'from-blue-500/20 to-blue-600/20 border-blue-500/30' },
-                { label: 'Vergi Borcu Sorgula', portal: 'dvs-borc-sorgula', icon: '💰', color: 'from-red-500/20 to-red-600/20 border-red-500/30' },
-                { label: 'Borcu Yok Kagidi', portal: 'dvs-borc-durum', icon: '📋', color: 'from-green-500/20 to-green-600/20 border-green-500/30' },
-                { label: 'Mukellefiyet Belgesi', portal: 'dvs-mukellefiyet', icon: '📑', color: 'from-teal-500/20 to-teal-600/20 border-teal-500/30' },
+                // 2.8.484: DVS Giris canli panelde acilir; digerleri ilgili MUBiS sayfasina yonlendirir.
+                { label: 'DVS Giris', canli: 'dvs', icon: '🔑', color: 'from-blue-500/20 to-blue-600/20 border-blue-500/30' },
+                { label: 'Vergi Borcu Sorgula', git: `/admin/musteri-borc-dokumu?clientId=${client.id}&tip=vergi`, icon: '💰', color: 'from-red-500/20 to-red-600/20 border-red-500/30' },
+                { label: 'Borcu Yok Kagidi', git: `/admin/sgk-vergi-sorgulamalar/borcu-yok?clientId=${client.id}&sekme=vergi`, icon: '📋', color: 'from-green-500/20 to-green-600/20 border-green-500/30' },
+                { label: 'Mukellefiyet Belgesi', git: `/admin/sgk-vergi-sorgulamalar/mukellefiyet?clientId=${client.id}`, icon: '📑', color: 'from-teal-500/20 to-teal-600/20 border-teal-500/30' },
 
-                { label: 'e-Tebligat', portal: 'dvs-etebligat', icon: '📨', color: 'from-cyan-500/20 to-cyan-600/20 border-cyan-500/30' },
+                { label: 'e-Tebligat', git: `/admin/etebligatlar?musteri=${encodeURIComponent(client.id)}`, icon: '📨', color: 'from-cyan-500/20 to-cyan-600/20 border-cyan-500/30' },
               ].map((item, i) => (
-                <button key={i} onClick={() => handleDVSLogin(item.portal)} disabled={proxyLoading}
-                  className={`flex flex-col items-center gap-2 p-4 rounded-xl border bg-gradient-to-br ${item.color} hover:scale-105 transition-all cursor-pointer text-center group disabled:opacity-50`}>
+                <button key={i} onClick={() => (item.canli ? setCanliPortal(item.canli) : navigate(item.git))}
+                  className={`flex flex-col items-center gap-2 p-4 rounded-xl border bg-gradient-to-br ${item.color} hover:scale-105 transition-all cursor-pointer text-center group`}>
                   <span className="text-2xl">{item.icon}</span>
                   <span className="text-white text-xs font-medium leading-tight">{item.label}</span>
-                  {proxyLoading ? <span className="text-xs animate-spin">⏳</span> : <ExternalLink className="w-3 h-3 text-gray-500 group-hover:text-yellow-400 transition-colors" />}
+                  <ExternalLink className="w-3 h-3 text-gray-500 group-hover:text-yellow-400 transition-colors" />
                 </button>
               ))}
             </div>
@@ -3879,23 +3888,22 @@ export default function ClientDetail() {
             <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
               <span className="text-lg">🏥</span> SGK / Sigorta Islemleri
             </h3>
-            {/* SGK Otomatik giris butonlari */}
-            {client.sgkUser && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                {[
-                  { label: 'e-Bildirge Giris', portal: 'sgk', icon: '🔑', color: 'from-blue-500/20 to-blue-600/20 border-blue-500/30' },
-                  { label: 'Borc Sorgula', portal: 'sgk-borc', icon: '💰', color: 'from-red-500/20 to-red-600/20 border-red-500/30' },
-                  { label: 'Borc Yoktur', portal: 'sgk-isveren', icon: '📋', color: 'from-green-500/20 to-green-600/20 border-green-500/30' },
-                ].map((item, i) => (
-                  <button key={i} onClick={() => handleSGKLogin(item.portal)} disabled={proxyLoading}
-                    className={`flex flex-col items-center gap-2 p-4 rounded-xl border bg-gradient-to-br ${item.color} hover:scale-105 transition-all cursor-pointer text-center group disabled:opacity-50`}>
-                    <span className="text-2xl">{item.icon}</span>
-                    <span className="text-white text-xs font-medium leading-tight">{item.label}</span>
-                    {proxyLoading ? <span className="text-xs animate-spin">⏳</span> : <ExternalLink className="w-3 h-3 text-gray-500 group-hover:text-yellow-400 transition-colors" />}
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* 2.8.484: e-Bildirge / e-BildirgeV2 canli panelde; Borc Sorgula / Borc Yoktur ilgili MUBiS sayfasina gider */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              {[
+                { label: 'e-Bildirge', canli: 'ebildirge', icon: '🔑', color: 'from-blue-500/20 to-blue-600/20 border-blue-500/30' },
+                { label: 'e-BildirgeV2', canli: 'ebildirgev2', icon: '🔐', color: 'from-indigo-500/20 to-indigo-600/20 border-indigo-500/30' },
+                { label: 'Borc Sorgula', git: `/admin/musteri-borc-dokumu?clientId=${client.id}&tip=sgk`, icon: '💰', color: 'from-red-500/20 to-red-600/20 border-red-500/30' },
+                { label: 'Borc Yoktur', git: `/admin/sgk-vergi-sorgulamalar/borcu-yok?clientId=${client.id}&sekme=sgk`, icon: '📋', color: 'from-green-500/20 to-green-600/20 border-green-500/30' },
+              ].map((item, i) => (
+                <button key={i} onClick={() => (item.canli ? setCanliPortal(item.canli) : navigate(item.git))}
+                  className={`flex flex-col items-center gap-2 p-4 rounded-xl border bg-gradient-to-br ${item.color} hover:scale-105 transition-all cursor-pointer text-center group`}>
+                  <span className="text-2xl">{item.icon}</span>
+                  <span className="text-white text-xs font-medium leading-tight">{item.label}</span>
+                  <ExternalLink className="w-3 h-3 text-gray-500 group-hover:text-yellow-400 transition-colors" />
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Ticaret Odasi + e-Devlet */}
@@ -4978,6 +4986,17 @@ export default function ClientDetail() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 2.8.484: Canli tarayici paneli (DVS / e-Bildirge / e-BildirgeV2) */}
+      {canliPortal && (
+        <CanliTarayiciPaneli
+          key={`${client.id}-${canliPortal}`}
+          clientId={client.id}
+          client={client}
+          portal={canliPortal}
+          onKapat={() => setCanliPortal(null)}
+        />
       )}
     </div>
   )

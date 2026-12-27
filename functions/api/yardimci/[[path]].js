@@ -152,6 +152,67 @@ export async function onRequest({ env, request }) {
     }
   }
 
+  // Admin/personel: canli tarayici (DVS / e-Bildirge / e-BildirgeV2).
+  // Kimlik bilgileri yalnizca burada, ayni ofisteki musterinin kaydindan
+  // okunup VPS yardimcisina enjekte edilir; istemci sifre gondermez.
+  // Musteri rolu canli-* uclarini kullanamaz.
+  const CANLI_YOLLARI = ['canli-ac', 'canli-durum', 'canli-girdi', 'canli-kapat']
+  if (CANLI_YOLLARI.includes(path)) {
+    if (musteri) return yanit('Sunucu yardımcısı için yetkiniz yok', 403)
+    const oturumGecerli = (deger) => /^[A-Za-z0-9_-]{8,80}$/.test(String(deger || ''))
+    if (path === 'canli-ac') {
+      if (request.method !== 'POST' || url.search) return yanit('Geçersiz istek', 400)
+      let body
+      try { body = await request.json() } catch { return yanit('Geçersiz istek', 400) }
+      const portal = String(body?.portal || '').toLowerCase()
+      if (!['dvs', 'ebildirge', 'ebildirgev2'].includes(portal)) return yanit('Geçersiz portal', 400)
+      const cid = Number(body?.clientId)
+      if (!Number.isSafeInteger(cid) || cid <= 0) return yanit('Geçersiz müşteri', 400)
+      let client, clientError
+      try {
+        ;({ data: client, error: clientError } = await supabase.from('clients')
+          .select('id,office_id,dvs_username,dvs_password,sgk_user,sgk_sistem_sifre,sgk_isyeri_sifre,sgk_isyeri_kodu')
+          .eq('id', cid).maybeSingle())
+      } catch { return yanit('Müşteri doğrulanamadı', 503) }
+      if (clientError) return yanit('Müşteri doğrulanamadı', 503)
+      if (!client) return yanit('Müşteri bulunamadı', 404)
+      if (profile.role !== 'super_admin' && String(client.office_id) !== String(profile.office_id)) {
+        return yanit('Bu müşteri için yetkiniz yok', 403)
+      }
+      let govde
+      if (portal === 'dvs') {
+        if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
+        govde = { portal: 'dvs', kullaniciKodu: String(client.dvs_username).trim(), parola: String(client.dvs_password) }
+      } else {
+        if (!client.sgk_user || !client.sgk_sistem_sifre || !client.sgk_isyeri_sifre) return yanit('Müşteri SGK bilgileri eksik (kullanıcı adı, sistem şifresi, işyeri şifresi)', 400)
+        let kullaniciAdi = String(client.sgk_user).trim()
+        let isyeriKodu = String(client.sgk_isyeri_kodu || '').trim()
+        const parcalar = kullaniciAdi.split(/[-\u2013\u2014]/)
+        if (parcalar.length > 1) {
+          kullaniciAdi = parcalar[0].trim()
+          if (!isyeriKodu) isyeriKodu = parcalar.slice(1).join('').trim()
+        }
+        if (!isyeriKodu) return yanit('Müşteri SGK işyeri kodu eksik (kullanıcı adına "-kod" ekleyin veya İşyeri Kodu alanını doldurun)', 400)
+        govde = { portal, kullaniciAdi, isyeriKodu, sistemSifre: String(client.sgk_sistem_sifre), isyeriSifre: String(client.sgk_isyeri_sifre) }
+      }
+      istekGovdesi = JSON.stringify(govde)
+    } else if (path === 'canli-durum') {
+      if (request.method !== 'GET') return yanit('Yöntem desteklenmiyor', 405)
+      const oturum = String(url.searchParams.get('oturum') || '')
+      if (!oturumGecerli(oturum)) return yanit('Geçersiz oturum', 400)
+      const seq = String(url.searchParams.get('seq') || '0')
+      if (!/^\d{1,9}$/.test(seq)) return yanit('Geçersiz istek', 400)
+      arama = '?oturum=' + encodeURIComponent(oturum) + '&seq=' + seq
+    } else {
+      if (request.method !== 'POST' || url.search) return yanit('Geçersiz istek', 400)
+      let body
+      try { body = await request.json() } catch { return yanit('Geçersiz istek', 400) }
+      const oturum = String(body?.oturum || '')
+      if (!oturumGecerli(oturum)) return yanit('Geçersiz oturum', 400)
+      istekGovdesi = JSON.stringify(body)
+    }
+  }
+
   if (musteri) {
     if (request.method === 'POST' && path === 'is' && !url.search) {
       let body

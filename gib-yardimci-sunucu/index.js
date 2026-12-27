@@ -1644,6 +1644,13 @@ async function tarayiciyiKapat() {
     console.log('[tarayici] kapatma atlandi (elle is suruyor / XML donusumu aktif)')
     return
   }
+  // 2.8.484: Canli tarayici oturumu acikken tarayici kapatilmaz.
+  try {
+    if (typeof CANLI_OTURUMLAR !== 'undefined' && CANLI_OTURUMLAR && Object.keys(CANLI_OTURUMLAR).some(function (id) { return CANLI_OTURUMLAR[id] && !CANLI_OTURUMLAR[id].kapandi })) {
+      console.log('[tarayici] kapatma atlandi (canli tarayici oturumu acik)')
+      return
+    }
+  } catch (e) { /* yoksay */ }
   try {
     const b = browser
     browser = null
@@ -18886,7 +18893,7 @@ const ISLER = {
         } catch { return ''; }
       };
       const bosDonemMesaji = (metin) => {
-        const norm = (m) => String(m || '').toLocaleLowerCase('tr').normalize('NFD').replace(/\\p{M}/gu, '').replace(/ı/g, 'i');
+        const norm = (m) => String(m || '').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i');
         const t = norm(metin);
         if (/goruntulenebilecek (?:yeni nesil )?odeme kaydedici cihaz bulunmamaktadir/.test(t)) {
           return 'GİB bu dönem için görüntülenebilecek Yeni Nesil ÖKC cihazı/bildirimi bulunmadığını bildirdi.';
@@ -37045,7 +37052,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.482";
+var SURUM = "2.8.484";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -37891,6 +37898,1330 @@ if (SUNUCU_MODU) {
     console.log("[harem-kurlar] başlatılamadı:", e && e.message);
   }
 }
+// ------------------------------------------------------------
+// CANLI TARAYICI (2.8.484)
+// MUBiS icinden DVS / e-Bildirge / e-BildirgeV2 sayfalarini canli
+// goruntuleyip yonetmek icin izole tarayici oturumlari.
+// ------------------------------------------------------------
+var CANLI_OTURUMLAR = Object.create(null);
+var CANLI_MAX_OTURUM = Math.max(1, Number(process.env.MUBIS_CANLI_MAX || (SUNUCU_MODU ? 2 : 3)));
+var CANLI_BOSTA_MS = Math.max(60000, Number(process.env.MUBIS_CANLI_BOSTA_MS || 180000));
+var CANLI_MAX_YAS_MS = Math.max(300000, Number(process.env.MUBIS_CANLI_MAX_YAS_MS || 1800000));
+var CANLI_KARE_ARALIK_MS = 120;
+var CANLI_BEKLEME_MS = 10000;
+var canliTemizlikTimer = setInterval(function () {
+  const simdi = Date.now();
+  for (const id of Object.keys(CANLI_OTURUMLAR)) {
+    const o = CANLI_OTURUMLAR[id];
+    if (!o) continue;
+    if (o.kapandi) { delete CANLI_OTURUMLAR[id]; continue; }
+    if (simdi - o.sonErisim > CANLI_BOSTA_MS || simdi - o.olusturma > CANLI_MAX_YAS_MS) {
+      canliOturumKapat(o, 'zaman-asimi').catch(function () {});
+    }
+  }
+}, 15000);
+try { if (canliTemizlikTimer.unref) canliTemizlikTimer.unref(); } catch (e) {}
+
+function canliYeniKimlik() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.randomBytes) return crypto.randomBytes(16).toString('hex');
+  } catch (e) {}
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+}
+
+function canliJsonCevap(res, kod, govde) {
+  if (!res || res.writableEnded) return;
+  try {
+    res.writeHead(kod, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(govde));
+  } catch (e) {}
+}
+
+async function canliGovdeOku(req, sinir) {
+  const limit = sinir || 1048576;
+  return await new Promise(function (coz, vaz) {
+    let d = "";
+    req.on("data", function (c) {
+      d += c;
+      if (d.length > limit) {
+        try { req.destroy(); } catch (e) {}
+        vaz(new Error("govde-buyuk"));
+      }
+    });
+    req.on("end", function () { coz(d); });
+    req.on("error", function (e) { vaz(e); });
+  });
+}
+
+function canliDurumYaz(oturum, alanlar, duyur) {
+  if (!oturum) return;
+  let degisti = false;
+  for (const k of Object.keys(alanlar || {})) {
+    if (oturum[k] !== alanlar[k]) { oturum[k] = alanlar[k]; degisti = true; }
+  }
+  if (degisti && duyur !== false) canliDuyur(oturum);
+}
+
+function canliDuyur(oturum) {
+  if (!oturum) return;
+  oturum.seq = (oturum.seq || 0) + 1;
+  const bekleyenler = Array.from(oturum.bekleyenler || []);
+  if (oturum.bekleyenler) oturum.bekleyenler.clear();
+  for (const b of bekleyenler) {
+    try { clearTimeout(b.zamanlayici); } catch (e) {}
+    try { b.coz(); } catch (e) {}
+  }
+}
+
+function canliBekle(oturum, gelenSeq, ms) {
+  if (!oturum || oturum.kapandi || oturum.seq !== gelenSeq) return Promise.resolve();
+  return new Promise(function (coz) {
+    const kayit = { coz: null, zamanlayici: null };
+    const bitir = function () {
+      try { clearTimeout(kayit.zamanlayici); } catch (e) {}
+      if (oturum.bekleyenler) oturum.bekleyenler.delete(kayit);
+      coz();
+    };
+    kayit.coz = bitir;
+    kayit.zamanlayici = setTimeout(bitir, ms);
+    if (!oturum.bekleyenler) oturum.bekleyenler = new Set();
+    oturum.bekleyenler.add(kayit);
+  });
+}
+
+function canliPaket(oturum) {
+  return {
+    ok: true,
+    oturum: oturum.id,
+    seq: oturum.seq || 0,
+    kare: oturum.kare || "",
+    kareEn: oturum.kareEn || 1280,
+    kareBoy: oturum.kareBoy || 720,
+    url: oturum.sonUrl || "",
+    baslik: oturum.sonBaslik || "",
+    durum: oturum.kapandi ? "kapandi" : (oturum.durum || "hazirlaniyor"),
+    adim: oturum.adim || "",
+    hata: oturum.hata || "",
+    portal: oturum.portal || "",
+    kaynak: SUNUCU_MODU ? "vps" : "yerel",
+    kapanmis: !!oturum.kapandi,
+    gecen: Math.round((Date.now() - (oturum.olusturma || Date.now())) / 1000)
+  };
+}
+
+function canliKareKoy(oturum, base64, en, boy, zorla) {
+  if (!oturum || oturum.kapandi || !base64) return;
+  const simdi = Date.now();
+  oturum.sonKareDenemeZaman = simdi;
+  if (oturum.kare && base64 === oturum.kare) {
+    oturum.sonKareYazma = simdi;
+    return;
+  }
+  if (!zorla && oturum.kare && simdi - (oturum.sonKareYazma || 0) < CANLI_KARE_ARALIK_MS) {
+    oturum.bekleyenKare = { base64: base64, en: en, boy: boy };
+    if (!oturum.kareZamanlayici) {
+      oturum.kareZamanlayici = setTimeout(function () {
+        oturum.kareZamanlayici = null;
+        const k = oturum.bekleyenKare;
+        oturum.bekleyenKare = null;
+        if (k && !oturum.kapandi) canliKareKoy(oturum, k.base64, k.en, k.boy, true);
+      }, CANLI_KARE_ARALIK_MS);
+      try { if (oturum.kareZamanlayici.unref) oturum.kareZamanlayici.unref(); } catch (e) {}
+    }
+    return;
+  }
+  oturum.kare = base64;
+  if (Number(en) > 0) oturum.kareEn = Math.round(Number(en));
+  if (Number(boy) > 0) oturum.kareBoy = Math.round(Number(boy));
+  oturum.sonKareYazma = simdi;
+  canliDuyur(oturum);
+}
+
+async function canliEkranFotograf(oturum) {
+  try {
+    const p = oturum && oturum.page;
+    if (!p || oturum.kapandi || (p.isClosed && p.isClosed())) return;
+    const b64 = await p.screenshot({ type: "jpeg", quality: 60, encoding: "base64" });
+    let en = oturum.kareEn || 1280;
+    let boy = oturum.kareBoy || 720;
+    try {
+      if (oturum.cdp) {
+        const lm = await oturum.cdp.send("Page.getLayoutMetrics");
+        const v = lm.cssLayoutViewport || lm.layoutViewport;
+        if (v && v.clientWidth > 0) { en = v.clientWidth; boy = v.clientHeight; }
+      }
+    } catch (e) {}
+    if (oturum.page === p && !oturum.kapandi) canliKareKoy(oturum, b64, en, boy, true);
+  } catch (e) {}
+}
+
+async function canliEkraniBagla(oturum, page) {
+  if (!oturum || oturum.kapandi || !page) return;
+  oturum.page = page;
+  oturum.sayfaGoruldu = true;
+  if (!oturum.sayfalar) oturum.sayfalar = new Set();
+  oturum.sayfalar.add(page);
+  if (!page.__mubisCanliDialog) {
+    page.__mubisCanliDialog = true;
+    try {
+      page.on("dialog", function (d) {
+        try { d.accept().catch(function () {}); } catch (e) {}
+      });
+    } catch (e) {}
+  }
+  const eskiCdp = oturum.cdp;
+  if (eskiCdp) {
+    try { if (eskiCdp.removeAllListeners) eskiCdp.removeAllListeners("Page.screencastFrame"); } catch (e) {}
+    try { await eskiCdp.send("Page.stopScreencast"); } catch (e) {}
+  }
+  try {
+    // 2.8.484: Puppeteer 19'da page.createCDPSession() YOK; target() uzerinden alinir.
+    const cdp = (typeof page.createCDPSession === "function")
+      ? await page.createCDPSession()
+      : await page.target().createCDPSession();
+    oturum.cdp = cdp;
+    try { await cdp.send("Page.enable"); } catch (e) {}
+    cdp.on("Page.screencastFrame", function (olay) {
+      try { cdp.send("Page.screencastFrameAck", { sessionId: olay.sessionId }).catch(function () {}); } catch (e) {}
+      if (oturum.kapandi || oturum.cdp !== cdp) return;
+      const meta = olay.metadata || {};
+      canliKareKoy(oturum, olay.data, meta.deviceWidth, meta.deviceHeight);
+    });
+    await cdp.send("Page.startScreencast", {
+      format: "jpeg",
+      quality: 60,
+      maxWidth: 1280,
+      maxHeight: 900,
+      everyNthFrame: 2
+    });
+    oturum.sonKareDenemeZaman = 0;
+    setTimeout(function () {
+      if (!oturum.kapandi && oturum.page === page && Date.now() - (oturum.sonKareDenemeZaman || 0) > 900) {
+        canliEkranFotograf(oturum).catch(function () {});
+      }
+    }, 1200);
+  } catch (e) {
+    console.log("[canli] ekran baglama hatasi:", e && e.message ? e.message : e);
+  }
+  let url = "";
+  try { url = String(page.url() || ""); } catch (e) {}
+  if (url) canliDurumYaz(oturum, { sonUrl: url }, true);
+}
+
+async function canliSayfaDegistir(oturum, yeni) {
+  if (!oturum || oturum.kapandi || !yeni || yeni === oturum.page) return;
+  if (yeni.isClosed && yeni.isClosed()) return;
+  console.log("[canli] yeni sayfa devralindi:", oturum.id, (function () { try { return String(yeni.url() || "").slice(0, 100); } catch (e) { return ""; } })());
+  await canliEkraniBagla(oturum, yeni);
+  canliDuyur(oturum);
+}
+
+function canliGozlemciBaslat(oturum) {
+  if (!oturum || oturum.gozlemci) return;
+  oturum.gozlemci = setInterval(async function () {
+    if (!oturum || oturum.kapandi || oturum.gozlemciCalisiyor) return;
+    oturum.gozlemciCalisiyor = true;
+    try {
+      const sayfalar = (oturum.context ? oturum.context.pages() : []).filter(function (s) {
+        return s && !(s.isClosed && s.isClosed());
+      });
+      if (!sayfalar.length) {
+        // Henuz ilk sayfa acilmadiysa oturumu kapatma (hazirlik asamasi)
+        if (oturum.sayfaGoruldu) await canliOturumKapat(oturum, "tum-sayfalar-kapandi");
+        return;
+      }
+      oturum.sayfaGoruldu = true;
+      if (!oturum.page || (oturum.page.isClosed && oturum.page.isClosed())) {
+        await canliSayfaDegistir(oturum, sayfalar[sayfalar.length - 1]);
+        return;
+      }
+      for (const s of sayfalar) {
+        if (oturum.sayfalar.has(s)) continue;
+        let url = "";
+        try { url = String(s.url() || ""); } catch (e) {}
+        if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+        await canliSayfaDegistir(oturum, s);
+        return;
+      }
+      let url = "";
+      try { url = String(oturum.page.url() || ""); } catch (e) {}
+      if (url && url !== oturum.sonUrl) canliDurumYaz(oturum, { sonUrl: url }, true);
+      let baslik = "";
+      try { baslik = await oturum.page.title(); } catch (e) {}
+      if (baslik !== oturum.sonBaslik) canliDurumYaz(oturum, { sonBaslik: baslik || "" }, true);
+      const simdi = Date.now();
+      if (simdi - (oturum.sonKareDenemeZaman || 0) > 2500 && simdi - (oturum.sonFotograf || 0) > 2500) {
+        oturum.sonFotograf = simdi;
+        canliEkranFotograf(oturum).catch(function () {});
+      }
+    } catch (e) {
+    } finally {
+      oturum.gozlemciCalisiyor = false;
+    }
+  }, 650);
+  try { if (oturum.gozlemci.unref) oturum.gozlemci.unref(); } catch (e) {}
+}
+
+async function canliOturumKapat(oturum, neden) {
+  if (!oturum || oturum.kapaniyor) return;
+  oturum.kapaniyor = true;
+  oturum.kapandi = true;
+  oturum.durum = "kapandi";
+  oturum.adim = neden === "zaman-asimi" ? "Oturum zaman aşımıyla kapatıldı" : "";
+  try { if (oturum.gozlemci) clearInterval(oturum.gozlemci); } catch (e) {}
+  try { if (oturum.izlemeTimer) clearInterval(oturum.izlemeTimer); } catch (e) {}
+  oturum.izlemeTimer = null;
+  try { if (oturum.kareZamanlayici) clearTimeout(oturum.kareZamanlayici); } catch (e) {}
+  try {
+    if (oturum.cdp) {
+      if (oturum.cdp.removeAllListeners) oturum.cdp.removeAllListeners("Page.screencastFrame");
+      await oturum.cdp.send("Page.stopScreencast").catch(function () {});
+    }
+  } catch (e) {}
+  canliDuyur(oturum);
+  try { if (oturum.context) await oturum.context.close(); } catch (e) {}
+  try { if (oturum.page && !oturum.page.isClosed()) await oturum.page.close().catch(function () {}); } catch (e) {}
+  delete CANLI_OTURUMLAR[oturum.id];
+  const kalan = Object.keys(CANLI_OTURUMLAR).filter(function (id) { return CANLI_OTURUMLAR[id] && !CANLI_OTURUMLAR[id].kapandi; }).length;
+  if (!kalan) {
+    try { if (typeof bostaKapatZamanla === "function") bostaKapatZamanla(); } catch (e) {}
+  }
+  console.log("[canli] oturum kapatildi:", oturum.id, neden || "");
+}
+
+function canliHata(oturum, hata) {
+  if (!oturum || oturum.kapandi) return;
+  const mesaj = String(hata && hata.message ? hata.message : (hata || "Bilinmeyen hata")).slice(0, 300);
+  console.log("[canli] hata:", oturum.id, mesaj);
+  canliDurumYaz(oturum, {
+    durum: "hata",
+    adim: "Giriş otomasyonu tamamlanamadı",
+    hata: mesaj + " — Sayfada elle devam edebilirsiniz."
+  }, true);
+}
+
+function canliKimlikDogrula(portal, body) {
+  const s = function (v) { return String(v == null ? "" : v).trim(); };
+  if (portal === "dvs") {
+    const kullaniciKodu = s(body.kullaniciKodu || body.kullaniciAdi || body.dvsKullanici);
+    const parola = s(body.parola || body.sifre || body.password);
+    if (!kullaniciKodu || !parola) return { ok: false, error: "Müşteri DVS kullanıcı adı/şifresi kayıtlı değil" };
+    return { ok: true, bilgi: { portal: "dvs", kullaniciKodu: kullaniciKodu, parola: parola } };
+  }
+  let kullaniciAdi = s(body.kullaniciAdi || body.kullaniciKodu);
+  let isyeriKodu = s(body.isyeriKodu || body.isyeri_kodu || body.isyeriKod);
+  const sistemSifre = s(body.sistemSifre || body.sistem_sifre || body.sifre);
+  const isyeriSifre = s(body.isyeriSifre || body.isyeri_sifre || body.isyeriSifresi);
+  if (!kullaniciAdi || !sistemSifre || !isyeriSifre) {
+    return { ok: false, error: "Müşteri SGK bilgileri eksik (kullanıcı adı, sistem şifresi, işyeri şifresi)" };
+  }
+  const parcalar = kullaniciAdi.split(/[-\u2013\u2014]/);
+  if (parcalar.length > 1) {
+    kullaniciAdi = parcalar[0].trim();
+    if (!isyeriKodu) isyeriKodu = parcalar.slice(1).join("").trim();
+  }
+  if (!isyeriKodu) {
+    return { ok: false, error: 'Müşteri SGK işyeri kodu eksik (kullanıcı adına "-kod" ekleyin veya İşyeri Kodu alanını doldurun)' };
+  }
+  return { ok: true, bilgi: { portal: portal, kullaniciAdi: kullaniciAdi.trim(), isyeriKodu: isyeriKodu.trim(), sistemSifre: sistemSifre, isyeriSifre: isyeriSifre } };
+}
+
+async function canliAcIstek(req, res) {
+  let body;
+  try { body = JSON.parse((await canliGovdeOku(req)) || "{}"); } catch (e) {
+    return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz istek" });
+  }
+  const portal = String(body && body.portal || "").toLowerCase();
+  if (["dvs", "ebildirge", "ebildirgev2"].indexOf(portal) < 0) {
+    return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz portal" });
+  }
+  const kimlik = canliKimlikDogrula(portal, body || {});
+  if (!kimlik.ok) return canliJsonCevap(res, 400, { ok: false, error: kimlik.error });
+  const aktifler = Object.values(CANLI_OTURUMLAR).filter(function (o) { return o && !o.kapandi; }).sort(function (a, b) { return (a.sonErisim || 0) - (b.sonErisim || 0); });
+  while (aktifler.length >= CANLI_MAX_OTURUM) {
+    const eski = aktifler.shift();
+    if (!eski) break;
+    await canliOturumKapat(eski, "yeni-oturum-icin-kapatildi").catch(function () {});
+  }
+  const oturum = {
+    id: canliYeniKimlik(),
+    portal: portal,
+    olusturma: Date.now(),
+    sonErisim: Date.now(),
+    durum: "hazirlaniyor",
+    adim: "Tarayıcı hazırlanıyor...",
+    hata: "",
+    seq: 0,
+    kare: "",
+    kareEn: 1280,
+    kareBoy: 720,
+    sonUrl: "",
+    sonBaslik: "",
+    sayfalar: new Set(),
+    bekleyenler: new Set(),
+    girdiKuyruk: Promise.resolve(),
+    kapandi: false,
+    kapaniyor: false
+  };
+  CANLI_OTURUMLAR[oturum.id] = oturum;
+  try { if (typeof bostaKapatIptal === "function") bostaKapatIptal(); } catch (e) {}
+  canliJsonCevap(res, 200, { ok: true, oturum: oturum.id, portal: portal, kaynak: SUNUCU_MODU ? "vps" : "yerel" });
+  setImmediate(function () {
+    canliOturumCalistir(oturum, kimlik.bilgi).catch(function (e) {
+      canliHata(oturum, e);
+    });
+  });
+}
+
+async function canliDurumIstek(req, res) {
+  let u;
+  try { u = new URL(req.url, "http://localhost"); } catch (e) {
+    return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz istek" });
+  }
+  const id = String(u.searchParams.get("oturum") || "");
+  const gelenSeqHam = Number(u.searchParams.get("seq") || 0);
+  const gelenSeq = Number.isFinite(gelenSeqHam) ? gelenSeqHam : 0;
+  const oturum = CANLI_OTURUMLAR[id];
+  if (!oturum) return canliJsonCevap(res, 404, { ok: false, kapanmis: true, error: "oturum-yok" });
+  oturum.sonErisim = Date.now();
+  if (!oturum.kapandi && oturum.seq === gelenSeq) {
+    await canliBekle(oturum, gelenSeq, CANLI_BEKLEME_MS);
+  }
+  oturum.sonErisim = Date.now();
+  canliJsonCevap(res, 200, canliPaket(oturum));
+}
+
+async function canliKapatIstek(req, res) {
+  let body;
+  try { body = JSON.parse((await canliGovdeOku(req)) || "{}"); } catch (e) {
+    return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz istek" });
+  }
+  const oturum = CANLI_OTURUMLAR[String(body && body.oturum || "")];
+  if (!oturum) return canliJsonCevap(res, 200, { ok: true, kapanmis: true });
+  oturum.sonErisim = Date.now();
+  await canliOturumKapat(oturum, "kullanici-kapatti");
+  canliJsonCevap(res, 200, { ok: true, kapanmis: true });
+}
+
+function canliTusKodu(ch) {
+  if (ch === " ") return { key: " ", code: "Space", vk: 32 };
+  if (/[a-zA-Z]/.test(ch)) {
+    const buyuk = ch.toUpperCase();
+    return { key: buyuk, code: "Key" + buyuk, vk: buyuk.charCodeAt(0) };
+  }
+  if (/[0-9]/.test(ch)) return { key: ch, code: "Digit" + ch, vk: ch.charCodeAt(0) };
+  const noktalama = {
+    ";": 186, ":": 186, "=": 187, "+": 187, ",": 188, "<": 188, "-": 189, "_": 189,
+    ".": 190, ">": 190, "/": 191, "?": 191, "`": 192, "~": 192,
+    "[": 219, "{": 219, "\\": 220, "|": 220, "]": 221, "}": 221, "'": 222, '"': 222
+  };
+  if (noktalama[ch]) return { key: ch, vk: noktalama[ch] };
+  return { key: ch, vk: 0 };
+}
+
+function canliTusBilgisi(tus) {
+  const adlar = {
+    Enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+    Tab: { key: "Tab", code: "Tab", vk: 9 },
+    Escape: { key: "Escape", code: "Escape", vk: 27 },
+    Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+    Delete: { key: "Delete", code: "Delete", vk: 46 },
+    ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+    ArrowUp: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+    ArrowRight: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+    ArrowDown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+    Home: { key: "Home", code: "Home", vk: 36 },
+    End: { key: "End", code: "End", vk: 35 },
+    PageUp: { key: "PageUp", code: "PageUp", vk: 33 },
+    PageDown: { key: "PageDown", code: "PageDown", vk: 34 },
+    Insert: { key: "Insert", code: "Insert", vk: 45 },
+    F5: { key: "F5", code: "F5", vk: 116 },
+    " ": { key: " ", code: "Space", vk: 32, text: " " }
+  };
+  if (adlar[tus]) return Object.assign({}, adlar[tus]);
+  if (typeof tus === "string" && Array.from(tus).length === 1) {
+    const ch = tus;
+    const k = canliTusKodu(ch);
+    const kod = k.vk >= 32 && k.vk <= 126 ? ch : "";
+    return { key: k.key, code: k.code, vk: k.vk, text: kod };
+  }
+  return null;
+}
+
+async function canliTusGonder(cdp, bilgi, modifiers) {
+  const mod = modifiers || 0;
+  const parametre = {
+    key: bilgi.key,
+    code: bilgi.code,
+    windowsVirtualKeyCode: bilgi.vk,
+    nativeVirtualKeyCode: bilgi.vk,
+    modifiers: mod
+  };
+  const asil = Object.assign({ type: "keyDown" }, parametre);
+  if (bilgi.text && !(mod & 7)) asil.text = bilgi.text;
+  await cdp.send("Input.dispatchKeyEvent", asil);
+  await cdp.send("Input.dispatchKeyEvent", Object.assign({ type: "keyUp" }, parametre));
+}
+
+async function canliYaziGonder(cdp, metin) {
+  for (const ch of Array.from(String(metin || ""))) {
+    if (ch === "\n" || ch === "\r") { await canliTusGonder(cdp, canliTusBilgisi("Enter"), 0); continue; }
+    if (ch === "\t") { await canliTusGonder(cdp, canliTusBilgisi("Tab"), 0); continue; }
+    const kod = ch.codePointAt(0);
+    if (kod >= 32 && kod <= 126) {
+      const k = canliTusKodu(ch);
+      const parametre = {
+        key: ch,
+        code: k.code,
+        text: ch,
+        unmodifiedText: ch,
+        windowsVirtualKeyCode: k.vk,
+        nativeVirtualKeyCode: k.vk
+      };
+      await cdp.send("Input.dispatchKeyEvent", Object.assign({ type: "keyDown" }, parametre));
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: ch,
+        code: k.code,
+        windowsVirtualKeyCode: k.vk,
+        nativeVirtualKeyCode: k.vk
+      });
+    } else {
+      await cdp.send("Input.insertText", { text: ch });
+    }
+  }
+}
+
+async function canliGirdiUygula(oturum, olay) {
+  const p = oturum.page;
+  if (!p || (p.isClosed && p.isClosed())) return { ok: false, error: "sayfa-yok" };
+  const cdp = oturum.cdp;
+  const tur = String(olay && olay.tur || "").toLowerCase();
+  const mod = Math.max(0, Math.min(15, Number(olay && olay.modifiers) || 0));
+  const xHam = Number(olay && olay.x);
+  const yHam = Number(olay && olay.y);
+  const x = Number.isFinite(xHam) ? Math.max(0, Math.round(xHam)) : 0;
+  const y = Number.isFinite(yHam) ? Math.max(0, Math.round(yHam)) : 0;
+  if (tur === "geri") {
+    await p.goBack({ waitUntil: "domcontentloaded", timeout: 30000 }).catch(function () {});
+    return { ok: true };
+  }
+  if (tur === "ileri") {
+    await p.goForward({ waitUntil: "domcontentloaded", timeout: 30000 }).catch(function () {});
+    return { ok: true };
+  }
+  if (tur === "yenile") {
+    await p.reload({ waitUntil: "domcontentloaded", timeout: 60000 }).catch(function () {});
+    return { ok: true };
+  }
+  if (tur === "git") {
+    const url = String(olay && olay.url || "").trim();
+    if (!/^https?:\/\//i.test(url)) return { ok: false, error: "geçersiz-adres" };
+    p.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 }).catch(function () {});
+    return { ok: true };
+  }
+  if (!cdp) return { ok: false, error: "ekran-hazir-degil" };
+  if (tur === "tikla" || tur === "tiklama") {
+    const button = olay && olay.button === "right" ? "right" : "left";
+    const clickCount = Math.max(1, Math.min(3, Number(olay && olay.clickCount) || 1));
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x, y: y });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: x, y: y, button: button, clickCount: clickCount, modifiers: mod });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x, y: y, button: button, clickCount: clickCount, modifiers: mod });
+    return { ok: true };
+  }
+  if (tur === "hareket") {
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x, y: y, modifiers: mod });
+    return { ok: true };
+  }
+  if (tur === "tekerlek") {
+    const dx = Number(olay && olay.deltaX) || 0;
+    const dy = Number(olay && olay.deltaY) || 0;
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: x, y: y, deltaX: dx, deltaY: dy, modifiers: mod });
+    return { ok: true };
+  }
+  if (tur === "tus") {
+    const bilgi = canliTusBilgisi(String(olay && olay.tus || ""));
+    if (!bilgi) return { ok: false, error: "bilinmeyen-tus" };
+    await canliTusGonder(cdp, bilgi, mod);
+    return { ok: true };
+  }
+  if (tur === "yazi") {
+    const metin = String(olay && olay.metin != null ? olay.metin : "");
+    if (!metin) return { ok: true };
+    await canliYaziGonder(cdp, metin);
+    return { ok: true };
+  }
+  if (tur === "yapistir") {
+    const metin = String(olay && olay.metin != null ? olay.metin : "");
+    if (metin) await cdp.send("Input.insertText", { text: metin });
+    return { ok: true };
+  }
+  return { ok: false, error: "bilinmeyen-girdi" };
+}
+
+async function canliGirdiIstek(req, res) {
+  let body;
+  try { body = JSON.parse((await canliGovdeOku(req, 262144)) || "{}"); } catch (e) {
+    return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz istek" });
+  }
+  const oturum = CANLI_OTURUMLAR[String(body && body.oturum || "")];
+  if (!oturum || oturum.kapandi) return canliJsonCevap(res, 404, { ok: false, kapanmis: true, error: "oturum-yok" });
+  oturum.sonErisim = Date.now();
+  const islem = oturum.girdiKuyruk.then(async function () {
+    if (oturum.kapandi) return { ok: false, kapanmis: true, error: "oturum-kapali" };
+    return await canliGirdiUygula(oturum, body).catch(function (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    });
+  });
+  oturum.girdiKuyruk = islem.then(function () {}, function () {});
+  const sonuc = await islem;
+  if (oturum.sonErisim) oturum.sonErisim = Date.now();
+  canliJsonCevap(res, sonuc && sonuc.ok ? 200 : 400, sonuc || { ok: false, error: "girdi-uygulanamadi" });
+}
+
+function canliUyu(ms) {
+  return new Promise(function (coz) { setTimeout(coz, Math.max(0, Number(ms) || 0)); });
+}
+
+function canliSayfalariListele(oturum) {
+  try {
+    return (oturum && oturum.context ? oturum.context.pages() : []).filter(function (s) {
+      return s && !(s.isClosed && s.isClosed());
+    });
+  } catch (e) { return []; }
+}
+
+function canliSayfaUrl(sayfa) {
+  try { return String(sayfa && sayfa.url ? sayfa.url() : ""); } catch (e) { return ""; }
+}
+
+async function canliSayfaHazirBekle(page, ms) {
+  const bitis = Date.now() + (ms || 10000);
+  let son = null;
+  while (Date.now() < bitis) {
+    if (!page || (page.isClosed && page.isClosed())) return null;
+    son = await page.evaluate(function () {
+      return {
+        hazir: document.readyState,
+        metin: !!(document.body && document.body.innerText && document.body.innerText.trim().length > 10)
+      };
+    }).catch(function () { return null; });
+    if (son && son.metin && (son.hazir === "complete" || son.hazir === "interactive")) return son;
+    await canliUyu(300);
+  }
+  return son;
+}
+
+async function canliGorunurBekle(page, secici, ms) {
+  const bitis = Date.now() + (ms || 15000);
+  while (Date.now() < bitis) {
+    if (!page || (page.isClosed && page.isClosed())) return false;
+    try {
+      const varMi = await page.evaluate(function (sel) {
+        const el = document.querySelector(sel);
+        if (!el) return false;
+        return el.offsetParent !== null || el.getClientRects().length > 0;
+      }, secici);
+      if (varMi) return true;
+    } catch (e) {}
+    await canliUyu(300);
+  }
+  return false;
+}
+
+// Form alanini gercek degerle doldurur: once yerel setter + input/change
+// olaylari (Angular/React formlari icin), deger tutmadiysa gercek tus
+// vuruslariyla yazar.
+async function canliAlanYaz(page, secici, deger) {
+  const hedef = String(deger == null ? "" : deger);
+  try {
+    const sonuc = await page.evaluate(function (sel, v) {
+      const el = document.querySelector(sel);
+      if (!el) return { ok: false };
+      try { el.focus(); } catch (e) {}
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      if (setter) setter.call(el, v); else el.value = v;
+      el.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true }));
+      el.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+      return { ok: String(el.value || "") === v };
+    }, secici, hedef);
+    if (sonuc && sonuc.ok) return true;
+  } catch (e) {}
+  if (!page || (page.isClosed && page.isClosed())) return false;
+  try {
+    const el = await page.$(secici);
+    if (!el) return false;
+    await el.click({ clickCount: 3 }).catch(function () {});
+    await page.keyboard.down("Control");
+    await page.keyboard.press("KeyA");
+    await page.keyboard.up("Control").catch(function () {});
+    await page.keyboard.press("Backspace").catch(function () {});
+    await el.type(hedef, { delay: 35 });
+    const okunan = await el.evaluate(function (n) { return String(n.value || ""); }).catch(function () { return ""; });
+    return okunan === hedef;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function canliCaptchaResmi(page, srcKismi, secici) {
+  let b64 = null;
+  try { b64 = await sayfaResimBase64Dom(page, srcKismi); } catch (e) { b64 = null; }
+  if (!b64 && secici) {
+    try {
+      const el = await page.$(secici);
+      if (el) {
+        const ham = await el.screenshot({ encoding: "base64" });
+        if (ham) b64 = "data:image/png;base64," + ham;
+      }
+    } catch (e) {}
+  }
+  return b64 || null;
+}
+
+async function canliCaptchaCoz(b64, page, maxUzunluk) {
+  const sinir = Math.max(3, Number(maxUzunluk) || 8);
+  const temizle = function (kod) {
+    return String(kod || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, sinir);
+  };
+  let sonYontem = "yok";
+  let sonHam = "";
+  for (let gecis = 0; gecis < 2; gecis++) {
+    let resim = b64;
+    if (gecis === 1) {
+      try { resim = await sayfaResimBase64Islenmis(page, b64, { esik: false }); } catch (e) { resim = null; }
+      if (!resim) break;
+    }
+    let cozum = { kod: null, yontem: "yok" };
+    try { cozum = await captchaCoz(resim, "alfanumerik"); } catch (e) { cozum = { kod: null, yontem: "yok" }; }
+    sonYontem = cozum.yontem || "yok";
+    sonHam = String(cozum.kod || "");
+    const kod = temizle(cozum.kod);
+    if (kod && kod.length >= 3) return { kod: kod, yontem: sonYontem, ham: sonHam };
+  }
+  return { kod: null, yontem: sonYontem, ham: sonHam };
+}
+
+async function canliHataMetni(page) {
+  try {
+    return await page.evaluate(function () {
+      const temiz = function (s) { return String(s || "").replace(/\s+/g, " ").trim(); };
+      const adaylar = Array.prototype.slice.call(document.querySelectorAll('[class*="hata" i],[class*="error" i],[class*="alert" i],[class*="uyar" i],[id*="hata" i],[id*="error" i],font,span,div,td,li,p'))
+        .filter(function (e) { return e.getClientRects().length > 0 && e.children.length === 0; })
+        .map(function (e) { return temiz(e.innerText || e.textContent); })
+        .filter(function (t) {
+          if (/windows 98|paneuropean/i.test(t)) return false;
+          return t.length > 4 && t.length < 140 &&
+            /hatal|yanl[ıi][şs]|ge[çc]ersiz|doldurunuz|tekrar|deneyiniz|s[üu]re|kilit|bloke|uyar|g[üu]ncel/i.test(t);
+        });
+      return Array.from(new Set(adaylar)).sort(function (a, b) { return a.length - b.length; }).slice(0, 2).join(" | ");
+    });
+  } catch (e) { return ""; }
+}
+
+// Hata guvenlik kodu/captcha disindaki bir kimlik/hesap sorunundan mi?
+function canliKimlikHatasiMi(mesaj) {
+  // Yalniz ilk hata ifadesine bak (sayfa altbilgisi vb. "sistem" kelimesi
+  // iceren alakasiz metinler kimlik hatasi sanilmasin).
+  const m = String(mesaj || "").split(" | ")[0].slice(0, 140).toLocaleLowerCase("tr");
+  if (!m) return false;
+  if (/g[üu]venlik|anahtar|captcha|do[ğg]rulama|resim|kod/.test(m)) return false;
+  return /[şs]ifre|parola|kullan[ıi]c[ıi]|hesap|kilit|bloke|pasif|yetki|sistem|hatal[ıi]/.test(m) && !/kabul edilmedi/.test(m);
+}
+
+async function canliWafVarMi(page) {
+  if (!page) return false;
+  try {
+    return await page.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 600) : "";
+      return /what code is in the image|testing whether you are a human/i.test(t);
+    });
+  } catch (e) { return false; }
+}
+
+async function canliWafGec(oturum, sayfa, etiket) {
+  let page = sayfa || (oturum && oturum.page);
+  for (let tur = 0; tur < 3; tur++) {
+    if (!page || (oturum && oturum.kapandi)) return false;
+    if (!(await canliWafVarMi(page))) return true;
+    if (oturum) canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik doğrulaması (WAF) çözülüyor..." }, true);
+    let gecti = false;
+    try { gecti = await wafChallengeCoz(page, etiket || "canli-waf"); } catch (e) { gecti = false; }
+    await canliUyu(2500);
+    if (gecti && !(await canliWafVarMi(page))) return true;
+    page = (oturum && oturum.page) || page;
+  }
+  return !(await canliWafVarMi(page));
+}
+
+async function canliDvsBasariliMi(oturum, tercih) {
+  const sayfalar = canliSayfalariListele(oturum);
+  const sirali = [];
+  if (tercih) sirali.push(tercih);
+  for (const s of sayfalar) if (s !== tercih) sirali.push(s);
+  for (const s of sirali) {
+    let url = "";
+    try { url = String(s.url() || ""); } catch (e) { continue; }
+    if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+    if (!/gib\.gov\.tr/i.test(url)) continue;
+    if (/\/portal\/login/i.test(url)) continue;
+    const durum = await s.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      return {
+        url: location.href,
+        form: !!document.querySelector("input#sifre, input[name='sifre'], input#userid, input[name='userid']"),
+        waf: /what code is in the image|testing whether you are a human/i.test(t),
+        bos: t.trim().length < 5
+      };
+    }).catch(function () { return null; });
+    if (!durum) continue;
+    if (durum.form || durum.waf || durum.bos) continue;
+    if (/\/portal\/login/i.test(durum.url)) continue;
+    return true;
+  }
+  return false;
+}
+
+async function canliEbildirgeBasariliMi(oturum, tercih) {
+  const sayfalar = canliSayfalariListele(oturum);
+  const sirali = [];
+  if (tercih) sirali.push(tercih);
+  for (const s of sayfalar) if (s !== tercih) sirali.push(s);
+  for (const s of sirali) {
+    let url = "";
+    try { url = String(s.url() || ""); } catch (e) { continue; }
+    if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+    if (!/ebildirge\.sgk\.gov\.tr/i.test(url)) continue;
+    if (/loginldap/i.test(url)) continue;
+    const durum = await s.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      return {
+        form: !!document.querySelector('input[name="j_username"], #formA input[name="j_password"]'),
+        waf: /what code is in the image|testing whether you are a human/i.test(t),
+        bos: t.trim().length < 5
+      };
+    }).catch(function () { return null; });
+    if (!durum) continue;
+    if (durum.form || durum.waf || durum.bos) continue;
+    return true;
+  }
+  return false;
+}
+
+async function canliEbv2BasariliMi(oturum, tercih) {
+  const sayfalar = canliSayfalariListele(oturum);
+  const sirali = [];
+  if (tercih) sirali.push(tercih);
+  for (const s of sayfalar) if (s !== tercih) sirali.push(s);
+  for (const s of sirali) {
+    let url = "";
+    try { url = String(s.url() || ""); } catch (e) { continue; }
+    if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+    if (!/ebildirge\.sgk\.gov\.tr/i.test(url)) continue;
+    const durum = await s.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      return {
+        url: location.href,
+        form: !!document.querySelector('#kullaniciIlkKontrollerGiris, input[name="username"], input[name="isyeri_guvenlik"]'),
+        waf: /what code is in the image|testing whether you are a human/i.test(t),
+        bos: t.trim().length < 5
+      };
+    }).catch(function () { return null; });
+    if (!durum) continue;
+    if (durum.form || durum.waf || durum.bos) continue;
+    if (/\/login/i.test(durum.url)) continue;
+    return true;
+  }
+  return false;
+}
+
+async function canliGirisBasariliMi(oturum, portal, tercih) {
+  if (portal === "dvs") return await canliDvsBasariliMi(oturum, tercih);
+  if (portal === "ebildirge") return await canliEbildirgeBasariliMi(oturum, tercih);
+  return await canliEbv2BasariliMi(oturum, tercih);
+}
+
+async function canliGirisBasarili(oturum) {
+  if (!oturum || oturum.kapandi) return;
+  try { if (oturum.izlemeTimer) clearInterval(oturum.izlemeTimer); } catch (e) {}
+  oturum.izlemeTimer = null;
+  console.log("[canli] giris basarili:", oturum.id, oturum.portal);
+  canliDurumYaz(oturum, { durum: "giris-basarili", adim: "Giriş başarılı", hata: "" }, true);
+  await canliEkranFotograf(oturum).catch(function () {});
+}
+
+// Kullanici giris ekraninda (ornek: captcha okunamadi/reddedildi) elle devam
+// edebilir. Arka planda giris sonucu izlenir; basarili olunca durum guncellenir.
+function canliGirisSonucunuIzle(oturum, portal) {
+  if (!oturum || oturum.kapandi || oturum.izlemeTimer) return;
+  const baslangic = Date.now();
+  oturum.izlemeTimer = setInterval(async function () {
+    if (!oturum || oturum.kapandi || oturum.durum === "giris-basarili" || Date.now() - baslangic > 15 * 60 * 1000) {
+      try { if (oturum && oturum.izlemeTimer) clearInterval(oturum.izlemeTimer); } catch (e) {}
+      if (oturum) oturum.izlemeTimer = null;
+      return;
+    }
+    if (oturum.izlemeCalisiyor) return;
+    oturum.izlemeCalisiyor = true;
+    try {
+      if (await canliGirisBasariliMi(oturum, portal || oturum.portal, oturum.page)) {
+        await canliGirisBasarili(oturum);
+      }
+    } catch (e) {
+    } finally {
+      oturum.izlemeCalisiyor = false;
+    }
+  }, 1500);
+  try { if (oturum.izlemeTimer.unref) oturum.izlemeTimer.unref(); } catch (e) {}
+}
+
+function canliManuelBirak(oturum, portalAdi, neden) {
+  if (!oturum || oturum.kapandi) return;
+  const ek = neden ? (" (" + String(neden).slice(0, 160) + ")") : "";
+  console.log("[canli] manuel moda gecildi:", oturum.id, portalAdi, neden || "");
+  canliDurumYaz(oturum, {
+    durum: "manuel",
+    adim: portalAdi + ": güvenlik kodunu elle yazıp girişi tamamlayın" + ek,
+    hata: ""
+  }, true);
+  canliGirisSonucunuIzle(oturum, oturum.portal);
+}
+
+async function canliDvsGiris(oturum, bilgi) {
+  if (oturum.kapandi) return;
+  canliDurumYaz(oturum, { durum: "hazirlaniyor", adim: "Dijital Vergi Dairesi açılıyor..." }, true);
+  const page = await sayfaAc("https://dijital.gib.gov.tr/portal/login", { context: oturum.context });
+  await canliEkraniBagla(oturum, page);
+  if (oturum.kapandi) return;
+  await canliSayfaHazirBekle(page, 12000);
+  if (oturum.kapandi) return;
+
+  let aktif = oturum.page || page;
+  if (await canliWafVarMi(aktif)) {
+    await canliWafGec(oturum, aktif, "canli-dvs");
+    await canliUyu(1500);
+    if (oturum.kapandi) return;
+  }
+  canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Giriş sayfası hazırlanıyor..." }, true);
+  aktif = oturum.page || page;
+  try { await girisSayfasinaGel(aktif, "canli-dvs"); } catch (e) { console.log("[canli-dvs] girisSayfasinaGel:", e && e.message ? e.message : e); }
+  if (oturum.kapandi) return;
+  aktif = oturum.page || page;
+  if (await canliWafVarMi(aktif)) {
+    await canliWafGec(oturum, aktif, "canli-dvs");
+    await canliUyu(2000);
+    if (oturum.kapandi) return;
+    aktif = oturum.page || page;
+    try { await girisSayfasinaGel(aktif, "canli-dvs"); } catch (e) {}
+  }
+  for (let i = 0; i < 30; i++) {
+    if (oturum.kapandi) return;
+    aktif = oturum.page || page;
+    const hazir = await aktif.evaluate(function () {
+      return Array.prototype.slice.call(document.querySelectorAll("input[type=text],input[type=password],input:not([type])"))
+        .filter(function (i) { return (i.offsetParent !== null || i.getClientRects().length > 0) && !i.disabled; }).length >= 2;
+    }).catch(function () { return false; });
+    if (hazir) break;
+    await canliUyu(500);
+  }
+  aktif = oturum.page || page;
+  if (await canliDvsBasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+
+  canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Kullanıcı kodu ve parola yazılıyor..." }, true);
+  const rapor = await sayfadaDoldur(aktif, [
+    { anahtar: "kullanici", desen: "kullanici kodu|kullanici adi|tc|vkn|kimlik", deger: bilgi.kullaniciKodu },
+    { anahtar: "parola", desen: "parola|sifre", deger: bilgi.parola }
+  ]).catch(function () { return {}; });
+  console.log("[canli-dvs] doldurma raporu:", JSON.stringify(rapor || {}));
+  try {
+    const dolum = await aktif.evaluate(function () {
+      const u = document.querySelector('input#userid, input[name="userid"]');
+      const s = document.querySelector('input#sifre, input[name="sifre"]');
+      return { u: !!(u && String(u.value || "").trim()), s: !!(s && String(s.value || "").trim()) };
+    });
+    if (!dolum.u) await canliAlanYaz(aktif, 'input#userid, input[name="userid"]', bilgi.kullaniciKodu);
+    if (!dolum.s) await canliAlanYaz(aktif, 'input#sifre, input[name="sifre"]', bilgi.parola);
+  } catch (e) {}
+  if (oturum.kapandi) return;
+
+  canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor..." }, true);
+  let captchaSonuc = { ok: false };
+  try {
+    captchaSonuc = await guvenlikKoduDoldur(aktif, "canli-dvs", { buton: "giris" });
+  } catch (e) {
+    console.log("[canli-dvs] captcha hatasi:", e && e.message ? e.message : e);
+  }
+  if (oturum.kapandi) return;
+  for (let i = 0; i < 12; i++) {
+    await canliUyu(500);
+    if (oturum.kapandi) return;
+    if (await canliDvsBasariliMi(oturum, oturum.page || aktif)) { await canliGirisBasarili(oturum); return; }
+  }
+  aktif = oturum.page || aktif;
+  if (await canliWafVarMi(aktif)) {
+    const gecti = await canliWafGec(oturum, aktif, "canli-dvs");
+    await canliUyu(2000);
+    if (oturum.kapandi) return;
+    if (gecti) {
+      try { await girisSayfasinaGel(oturum.page || aktif, "canli-dvs"); } catch (e) {}
+      await canliUyu(1500);
+      if (await canliDvsBasariliMi(oturum, oturum.page || aktif)) { await canliGirisBasarili(oturum); return; }
+    }
+  }
+  const neden = captchaSonuc && captchaSonuc.ok === false
+    ? (captchaSonuc.neden === "kabul-edilmedi" ? "güvenlik kodu kabul edilmedi" : "güvenlik kodu otomatik okunamadı")
+    : "";
+  canliManuelBirak(oturum, "DVS", neden);
+}
+
+// e-Bildirge (WPEB) form gonderimi. WPEB checkAndSubmit() pencere adiyla yeni
+// pencere acar; window.name eslestirmesiyle window.open mevcut sayfayi
+// dondurur, boylece gonderim ayni sayfada tamamlanir. Yine de yeni sayfa
+// acilirsa (popup) o sayfa devralinir.
+async function canliEbildirgeGonder(oturum, page) {
+  await page.evaluate(function () {
+    try { window.name = "EBildirgeUygulamaPopup"; } catch (e) {}
+    try { window.EBildirgeUygulamaPopup = window; } catch (e) {}
+  }).catch(function () {});
+  const sayfaSayisiOnce = canliSayfalariListele(oturum).length;
+  let navBitti = false;
+  const navSozu = page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 })
+    .then(function () { navBitti = true; return true; })
+    .catch(function () { navBitti = true; return false; });
+  await canliUyu(150);
+  let tiklandi = false;
+  try {
+    const btn = await page.$('#buttonOK, input[name="btnSubmit"], input[type="submit"]');
+    if (btn) { await btn.click().catch(function () {}); tiklandi = true; }
+  } catch (e) {}
+  if (!tiklandi) {
+    await page.evaluate(function () {
+      const b = document.querySelector('#buttonOK, input[name="btnSubmit"], input[type="submit"]');
+      if (b) b.click();
+    }).catch(function () {});
+  }
+  const bitis = Date.now() + 15000;
+  let yeni = null;
+  while (Date.now() < bitis) {
+    await canliUyu(250);
+    if (oturum.kapandi) break;
+    const sayfalar = canliSayfalariListele(oturum);
+    if (sayfalar.length > sayfaSayisiOnce) {
+      const aday = sayfalar[sayfalar.length - 1];
+      const u = canliSayfaUrl(aday);
+      if (u && !/^about:blank/i.test(u)) { yeni = aday; break; }
+      continue;
+    }
+    if (navBitti) break;
+  }
+  navSozu.catch(function () {});
+  if (yeni) {
+    for (let i = 0; i < 25; i++) {
+      const u = canliSayfaUrl(yeni);
+      if (u && !/^about:blank/i.test(u)) {
+        const hazir = await yeni.evaluate(function () { return document.readyState; }).catch(function () { return "loading"; });
+        if (hazir === "complete" || hazir === "interactive") break;
+      }
+      await canliUyu(300);
+    }
+    return { sayfa: yeni, yeniSayfa: true };
+  }
+  return { sayfa: page, yeniSayfa: false };
+}
+
+async function canliEbildirgeGiris(oturum, bilgi) {
+  if (oturum.kapandi) return;
+  canliDurumYaz(oturum, { durum: "hazirlaniyor", adim: "e-Bildirge açılıyor..." }, true);
+  const page = await sayfaAc("https://ebildirge.sgk.gov.tr/WPEB/amp/loginldap", { context: oturum.context });
+  await canliEkraniBagla(oturum, page);
+  if (oturum.kapandi) return;
+  await canliSayfaHazirBekle(page, 12000);
+  if (oturum.kapandi) return;
+
+  let aktif = oturum.page || page;
+  if (await canliWafVarMi(aktif)) {
+    await canliWafGec(oturum, aktif, "canli-ebildirge");
+    await canliUyu(1500);
+    if (oturum.kapandi) return;
+  }
+  let formGeldi = await canliGorunurBekle(oturum.page || page, 'input[name="j_username"]', 20000);
+  if (!formGeldi) {
+    aktif = oturum.page || page;
+    if (await canliEbildirgeBasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+    if (await canliWafVarMi(aktif)) {
+      const gecti = await canliWafGec(oturum, aktif, "canli-ebildirge");
+      if (gecti) {
+        await canliUyu(1500);
+        formGeldi = await canliGorunurBekle(oturum.page || page, 'input[name="j_username"]', 20000);
+      }
+    }
+  }
+  if (!formGeldi) {
+    if (await canliEbildirgeBasariliMi(oturum, oturum.page || page)) { await canliGirisBasarili(oturum); return; }
+    throw new Error("e-Bildirge giriş formu açılamadı");
+  }
+
+  let sonHata = "";
+  for (let deneme = 1; deneme <= 4; deneme++) {
+    if (oturum.kapandi) return;
+    aktif = oturum.page || page;
+    if (!(await canliGorunurBekle(aktif, 'input[name="j_username"]', 3000))) {
+      if (await canliEbildirgeBasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+      const sayfalar = canliSayfalariListele(oturum);
+      let bulunan = null;
+      for (const s of sayfalar) {
+        if (await canliGorunurBekle(s, 'input[name="j_username"]', 800)) { bulunan = s; break; }
+      }
+      if (bulunan) { aktif = bulunan; await canliSayfaDegistir(oturum, bulunan); }
+      else if (await canliEbildirgeBasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+      else { throw new Error(sonHata || "e-Bildirge giriş sayfası beklenmedik durumda"); }
+    }
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Giriş bilgileri dolduruluyor (" + deneme + ". deneme)..." }, true);
+    const alanlar = [
+      ['input[name="j_username"]', bilgi.kullaniciAdi],
+      ['input[name="isyeri_kod"]', bilgi.isyeriKodu],
+      ['input[name="j_password"]', bilgi.sistemSifre],
+      ['input[name="isyeri_sifre"]', bilgi.isyeriSifre]
+    ];
+    for (const alan of alanlar) {
+      if (oturum.kapandi) return;
+      await canliAlanYaz(aktif, alan[0], alan[1]);
+    }
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor (" + deneme + ". deneme)..." }, true);
+    const b64 = await canliCaptchaResmi(aktif, "/WPEB/PG", 'img[src="/WPEB/PG"]');
+    if (!b64) { sonHata = "Güvenlik kodu resmi okunamadı"; break; }
+    const cozum = await canliCaptchaCoz(b64, aktif, 4);
+    if (!cozum.kod) { sonHata = "Güvenlik kodu otomatik okunamadı"; break; }
+    console.log("[canli-ebildirge] captcha deneme " + deneme + " (" + cozum.yontem + "):", cozum.ham, "->", cozum.kod);
+    await canliAlanYaz(aktif, 'input[name="isyeri_guvenlik"]', cozum.kod);
+    if (oturum.kapandi) return;
+    const gonderim = await canliEbildirgeGonder(oturum, aktif);
+    if (oturum.kapandi) return;
+    if (gonderim.yeniSayfa && gonderim.sayfa && gonderim.sayfa !== oturum.page) {
+      await canliSayfaDegistir(oturum, gonderim.sayfa);
+    }
+    let basarili = false;
+    for (let i = 0; i < 8; i++) {
+      await canliUyu(400);
+      if (oturum.kapandi) return;
+      if (await canliEbildirgeBasariliMi(oturum, oturum.page || gonderim.sayfa || aktif)) { basarili = true; break; }
+    }
+    if (basarili) { await canliGirisBasarili(oturum); return; }
+    const sonSayfa = oturum.page || gonderim.sayfa || aktif;
+    if (await canliWafVarMi(sonSayfa)) {
+      await canliWafGec(oturum, sonSayfa, "canli-ebildirge");
+      await canliUyu(2000);
+      if (oturum.kapandi) return;
+      if (await canliEbildirgeBasariliMi(oturum, oturum.page || sonSayfa)) { await canliGirisBasarili(oturum); return; }
+    }
+    await canliSayfaHazirBekle(oturum.page || sonSayfa, 6000);
+    const hata = await canliHataMetni(oturum.page || sonSayfa);
+    sonHata = hata || "Güvenlik kodu kabul edilmedi";
+    console.log("[canli-ebildirge] deneme " + deneme + " basarisiz:", sonHata);
+    if (canliKimlikHatasiMi(hata)) {
+      canliManuelBirak(oturum, "e-Bildirge", hata);
+      return;
+    }
+    await canliUyu(600);
+  }
+  canliManuelBirak(oturum, "e-Bildirge", sonHata);
+}
+
+async function canliEbv2Gonder(oturum, page) {
+  const sayfaSayisiOnce = canliSayfalariListele(oturum).length;
+  let navBitti = false;
+  const navSozu = page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 })
+    .then(function () { navBitti = true; return true; })
+    .catch(function () { navBitti = true; return false; });
+  let tiklandi = false;
+  const seciciler = ["#kullaniciIlkKontrollerGiris button.button-block", "#kullaniciIlkKontrollerGiris button", "button.button-block"];
+  for (const sel of seciciler) {
+    try {
+      const el = await page.$(sel);
+      if (el) { await el.click().catch(function () {}); tiklandi = true; break; }
+    } catch (e) {}
+  }
+  if (!tiklandi) {
+    await page.evaluate(function () {
+      const f = document.querySelector("#kullaniciIlkKontrollerGiris");
+      if (!f) return;
+      const b = f.querySelector('button, input[type="submit"]');
+      if (b) b.click();
+      else if (f.requestSubmit) f.requestSubmit();
+      else f.submit();
+    }).catch(function () {});
+  }
+  const bitis = Date.now() + 15000;
+  let yeni = null;
+  while (Date.now() < bitis) {
+    await canliUyu(250);
+    if (oturum.kapandi) break;
+    const sayfalar = canliSayfalariListele(oturum);
+    if (sayfalar.length > sayfaSayisiOnce) {
+      const aday = sayfalar[sayfalar.length - 1];
+      const u = canliSayfaUrl(aday);
+      if (u && !/^about:blank/i.test(u)) { yeni = aday; break; }
+      continue;
+    }
+    if (navBitti) break;
+  }
+  navSozu.catch(function () {});
+  if (yeni) {
+    for (let i = 0; i < 25; i++) {
+      const u = canliSayfaUrl(yeni);
+      if (u && !/^about:blank/i.test(u)) {
+        const hazir = await yeni.evaluate(function () { return document.readyState; }).catch(function () { return "loading"; });
+        if (hazir === "complete" || hazir === "interactive") break;
+      }
+      await canliUyu(300);
+    }
+    return { sayfa: yeni, yeniSayfa: true };
+  }
+  return { sayfa: page, yeniSayfa: false };
+}
+
+async function canliEbildirgeV2Giris(oturum, bilgi) {
+  if (oturum.kapandi) return;
+  canliDurumYaz(oturum, { durum: "hazirlaniyor", adim: "e-BildirgeV2 açılıyor..." }, true);
+  const page = await sayfaAc("https://ebildirge.sgk.gov.tr/EBildirgeV2", { context: oturum.context });
+  await canliEkraniBagla(oturum, page);
+  if (oturum.kapandi) return;
+  await canliSayfaHazirBekle(page, 15000);
+  if (oturum.kapandi) return;
+
+  let aktif = oturum.page || page;
+  if (await canliWafVarMi(aktif)) {
+    await canliWafGec(oturum, aktif, "canli-ebv2");
+    await canliUyu(2000);
+    if (oturum.kapandi) return;
+  }
+  let formGeldi = await canliGorunurBekle(oturum.page || page, '#kullaniciIlkKontrollerGiris, input[name="username"]', 30000);
+  if (!formGeldi) {
+    aktif = oturum.page || page;
+    if (await canliEbv2BasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+    if (await canliWafVarMi(aktif)) {
+      const gecti = await canliWafGec(oturum, aktif, "canli-ebv2");
+      if (gecti) {
+        await canliUyu(2000);
+        formGeldi = await canliGorunurBekle(oturum.page || page, '#kullaniciIlkKontrollerGiris, input[name="username"]', 25000);
+      }
+    }
+  }
+  if (!formGeldi) {
+    if (await canliEbv2BasariliMi(oturum, oturum.page || page)) { await canliGirisBasarili(oturum); return; }
+    throw new Error("e-BildirgeV2 giriş formu açılamadı");
+  }
+
+  let sonHata = "";
+  for (let deneme = 1; deneme <= 4; deneme++) {
+    if (oturum.kapandi) return;
+    aktif = oturum.page || page;
+    if (!(await canliGorunurBekle(aktif, '#kullaniciIlkKontrollerGiris, input[name="username"]', 4000))) {
+      if (await canliEbv2BasariliMi(oturum, aktif)) { await canliGirisBasarili(oturum); return; }
+      if (await canliWafVarMi(aktif)) {
+        await canliWafGec(oturum, aktif, "canli-ebv2");
+        await canliUyu(2000);
+        if (oturum.kapandi) return;
+        if (await canliEbv2BasariliMi(oturum, oturum.page || aktif)) { await canliGirisBasarili(oturum); return; }
+      }
+      if (!(await canliGorunurBekle(oturum.page || aktif, '#kullaniciIlkKontrollerGiris, input[name="username"]', 10000))) {
+        throw new Error(sonHata || "e-BildirgeV2 giriş sayfası beklenmedik durumda");
+      }
+      aktif = oturum.page || page;
+    }
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Giriş bilgileri dolduruluyor (" + deneme + ". deneme)..." }, true);
+    const alanlar = [
+      ['input[name="username"]', bilgi.kullaniciAdi],
+      ['input[name="isyeri_kod"]', bilgi.isyeriKodu],
+      ['input[name="password"]', bilgi.sistemSifre],
+      ['input[name="isyeri_sifre"]', bilgi.isyeriSifre]
+    ];
+    for (const alan of alanlar) {
+      if (oturum.kapandi) return;
+      await canliAlanYaz(aktif, alan[0], alan[1]);
+    }
+    // Deneme > 1: sayfa yenilendiyse captcha resmi de yenidir; emin olmak icin
+    // resmin yuklenmesini bekle.
+    await aktif.evaluate(function () {
+      return new Promise(function (coz) {
+        const img = document.getElementById("guvenlik_kod");
+        if (!img || img.complete) { coz(); return; }
+        let bitti = false;
+        const bitir = function () { if (!bitti) { bitti = true; coz(); } };
+        img.addEventListener("load", bitir, { once: true });
+        img.addEventListener("error", bitir, { once: true });
+        setTimeout(bitir, 4000);
+      });
+    }).catch(function () {});
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor (" + deneme + ". deneme)..." }, true);
+    const b64 = await canliCaptchaResmi(aktif, "/EBildirgeV2/PG", "#guvenlik_kod");
+    if (!b64) { sonHata = "Güvenlik kodu resmi okunamadı"; break; }
+    const cozum = await canliCaptchaCoz(b64, aktif, 10);
+    if (!cozum.kod) { sonHata = "Güvenlik kodu otomatik okunamadı"; break; }
+    console.log("[canli-ebv2] captcha deneme " + deneme + " (" + cozum.yontem + "):", cozum.ham, "->", cozum.kod);
+    await canliAlanYaz(aktif, 'input[name="isyeri_guvenlik"]', cozum.kod);
+    if (oturum.kapandi) return;
+    const gonderim = await canliEbv2Gonder(oturum, aktif);
+    if (oturum.kapandi) return;
+    if (gonderim.yeniSayfa && gonderim.sayfa && gonderim.sayfa !== oturum.page) {
+      await canliSayfaDegistir(oturum, gonderim.sayfa);
+    }
+    const sonSayfa = oturum.page || gonderim.sayfa || aktif;
+    if (await canliWafVarMi(sonSayfa)) {
+      await canliWafGec(oturum, sonSayfa, "canli-ebv2");
+      await canliUyu(2000);
+      if (oturum.kapandi) return;
+    }
+    let basarili = false;
+    for (let i = 0; i < 10; i++) {
+      await canliUyu(500);
+      if (oturum.kapandi) return;
+      if (await canliEbv2BasariliMi(oturum, oturum.page || sonSayfa)) { basarili = true; break; }
+    }
+    if (basarili) { await canliGirisBasarili(oturum); return; }
+    await canliSayfaHazirBekle(oturum.page || sonSayfa, 5000);
+    const hata = await canliHataMetni(oturum.page || sonSayfa);
+    sonHata = hata || "Güvenlik kodu kabul edilmedi";
+    console.log("[canli-ebv2] deneme " + deneme + " basarisiz:", sonHata);
+    if (canliKimlikHatasiMi(hata)) {
+      canliManuelBirak(oturum, "e-BildirgeV2", hata);
+      return;
+    }
+    await canliUyu(700);
+  }
+  canliManuelBirak(oturum, "e-BildirgeV2", sonHata);
+}
+
+async function canliOturumCalistir(oturum, bilgi) {
+  if (!oturum || oturum.kapandi) return;
+  try {
+    const b = await tarayiciAl();
+    let ctx = null;
+    try {
+      if (typeof b.createBrowserContext === "function") ctx = await b.createBrowserContext();
+      else if (typeof b.createIncognitoBrowserContext === "function") ctx = await b.createIncognitoBrowserContext();
+    } catch (e) {
+      console.log("[canli] izole baglam acilamadi:", e && e.message ? e.message : e);
+    }
+    if (!ctx) throw new Error("İzole tarayıcı oturumu açılamadı");
+    oturum.context = ctx;
+    if (oturum.kapandi) { await ctx.close().catch(function () {}); return; }
+    canliGozlemciBaslat(oturum);
+    if (bilgi.portal === "dvs") await canliDvsGiris(oturum, bilgi);
+    else if (bilgi.portal === "ebildirge") await canliEbildirgeGiris(oturum, bilgi);
+    else if (bilgi.portal === "ebildirgev2") await canliEbildirgeV2Giris(oturum, bilgi);
+    else throw new Error("Bilinmeyen portal");
+  } catch (e) {
+    if (!oturum.kapandi) {
+      console.log("[canli] oturum calistirma hatasi:", e && e.stack ? e.stack : e);
+      canliHata(oturum, e);
+    }
+  }
+}
+
 var server = http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -37923,6 +39254,23 @@ var server = http.createServer(async (req, res) => {
     await earsivProxy(req, res);
     return;
   }
+  // ---- 2.8.484: Canli tarayici (DVS / e-Bildirge / e-BildirgeV2) ----
+  if (req.method === "POST" && String(req.url).split("?")[0] === "/canli-ac") {
+    await canliAcIstek(req, res);
+    return;
+  }
+  if (req.method === "GET" && String(req.url).split("?")[0] === "/canli-durum") {
+    await canliDurumIstek(req, res);
+    return;
+  }
+  if (req.method === "POST" && String(req.url).split("?")[0] === "/canli-girdi") {
+    await canliGirdiIstek(req, res);
+    return;
+  }
+  if (req.method === "POST" && String(req.url).split("?")[0] === "/canli-kapat") {
+    await canliKapatIstek(req, res);
+    return;
+  }
   // Harem Altın canlı fiyatları (ana ekran altın bandı).
   // VPS'te kalıcı WebSocket bağlantısı tutulur; Cloudflare fonksiyonu buradan
   // okur. Yetki: anahtar zorunlu (SUNUCU_MODU bloğunda doğrulandı).
@@ -37948,6 +39296,7 @@ var server = http.createServer(async (req, res) => {
       ok: true,
       app: "mubis-gib-yardimci",
       version: SURUM,
+      canli: true,
       mod: SUNUCU_MODU ? "sunucu" : "yerel",
       isler: Object.keys(ISLER),
       configVar: !!CONFIG.gib,

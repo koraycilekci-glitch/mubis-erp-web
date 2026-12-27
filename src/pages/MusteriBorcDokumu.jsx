@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useClients } from '../hooks/useClients'
 import { clientDisplayName } from '../utils/clientDisplay'
 import { borcDokumuToplu, borcOzetle, borcDetaySatirlari, eskiBorclariSil, musteriBorclariSil } from '../services/borcDokumuService'
@@ -219,10 +220,16 @@ function epostalar(client) {
 
 export default function MusteriBorcDokumu() {
   const { clients } = useClients()
+  // 2.8.484: Musteri kartindan yonlendirme — ?clientId=123&tip=vergi|sgk.
+  // Musteri dogrudan secili gelir; tip verilirse yalniz o borc turu gosterilir.
+  const [aramaParams] = useSearchParams()
+  const hedefClientId = Number(aramaParams.get('clientId') || 0)
+  const hedefTipHam = String(aramaParams.get('tip') || '').toLowerCase()
+  const hedefTip = ['sgk', 'vergi'].includes(hedefTipHam) ? hedefTipHam : 'hepsi'
 
-  const [kapsam, setKapsam] = useState('tum') // 'tum' | 'tek'
-  const [seciliId, setSeciliId] = useState('')
-  const [tip, setTip] = useState('hepsi') // 'hepsi' | 'sgk' | 'vergi'
+  const [kapsam, setKapsam] = useState(Number.isSafeInteger(hedefClientId) && hedefClientId > 0 ? 'tek' : 'tum') // 'tum' | 'tek'
+  const [seciliId, setSeciliId] = useState(Number.isSafeInteger(hedefClientId) && hedefClientId > 0 ? String(hedefClientId) : '')
+  const [tip, setTip] = useState(hedefTip) // 'hepsi' | 'sgk' | 'vergi'
   const [arama, setArama] = useState('')
   const [siralama, setSiralama] = useState('ad')
   const [kayitlar, setKayitlar] = useState([])
@@ -353,6 +360,14 @@ export default function MusteriBorcDokumu() {
   }
 
   useEffect(() => { yukle() /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [kapsam, seciliId, tip, clients?.length])
+
+  // URL parametresi degisirse (ayni sayfadayken baska musteriden gelindiyse) secimi guncelle
+  useEffect(() => {
+    if (!Number.isSafeInteger(hedefClientId) || hedefClientId <= 0) return
+    setKapsam('tek')
+    setSeciliId(String(hedefClientId))
+    setTip(hedefTip)
+  }, [hedefClientId, hedefTip])
 
   // Müşteri -> kayıtları (sgk + vergi + muhasebe borcu)
   const liste = useMemo(() => {

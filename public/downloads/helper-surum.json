@@ -1,6 +1,6 @@
 {
-  "surum": "2.8.483",
+  "surum": "2.8.484",
   "notlar": [
-    "SGK borc sorgusu: ic ice tablolarda ayni donemin birden fazla kez toplanmasi duzeltildi; toplam SGK 'Sadece Borclar Toplami' satirindan alinir."
+    "Dijital Vergi Dairesi, e-Bildirge ve e-BildirgeV2 sayfaları MUBİS içindeki canlı tarayıcı panelinde açılabilir; giriş bilgileri ve güvenlik kodu otomatik doldurulur, gerekirse sayfa panelden elle kullanılabilir."
   ]
 }

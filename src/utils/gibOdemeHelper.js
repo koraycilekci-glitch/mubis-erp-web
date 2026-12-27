@@ -1170,3 +1170,170 @@ export async function borcSonucuGetir(clientId, tip) {
     return null
   }
 }
+
+// ------------------------------------------------------------
+// 2.8.484: Canli tarayici (DVS / e-Bildirge / e-BildirgeV2)
+// Tarayici, MUBiS icindeki panelde canli goruntu olarak acilir.
+// Once bilgisayardaki yerel yardimci denenir (/ping canli:true ve surum >=
+// 2.8.484 ise); uygun degilse VPS yardimcisi (/api/yardimci/canli-*) kullanilir.
+// Yerelde kimlik bilgileri yardimciya istemciden gider; VPS'te kimlik
+// bilgileri sunucu tarafinda musteri kaydindan enjekte edilir.
+// ------------------------------------------------------------
+const CANLI_MIN_SURUM = '2.8.484'
+const CANLI_PORTALLER = ['dvs', 'ebildirge', 'ebildirgev2']
+
+// Yerel yardimci canli tarayici uclarini destekliyor mu?
+export async function yerelCanliYardimciUygunMu() {
+  try {
+    const r = await yardimciFetch('http://127.0.0.1:8765/ping', { cache: 'no-store', signal: AbortSignal.timeout(2500) })
+    if (!r.ok) return false
+    const j = await r.json().catch(() => ({}))
+    return j?.app === 'mubis-gib-yardimci' && j?.canli === true && surumKiyasla(j?.version, CANLI_MIN_SURUM) >= 0
+  } catch { return false }
+}
+
+// Yerel yardimciya gonderilecek kimlik govdesi. Portal DVS ise kullaniciKodu +
+// parola; SGK portallarinda kullaniciAdi (TC) + isyeriKodu ayristirilir.
+// Ham kayit camelCase (client kaydi) veya snake_case (musteriGirisBilgileriGetir)
+// olabilir; ikisi de kabul edilir.
+function canliKimlikGovdesi(portal, ham) {
+  if (!ham || typeof ham !== 'object') return null
+  const yazi = (v) => String(v == null ? '' : v).trim()
+  if (portal === 'dvs') {
+    const kullaniciKodu = yazi(ham.kullaniciKodu ?? ham.dvsUsername ?? ham.dvs_username ?? ham.dvsUser ?? ham.dvdUsername ?? ham.dvd_username)
+    const parola = yazi(ham.parola ?? ham.dvsPassword ?? ham.dvs_password ?? ham.dvdPassword ?? ham.dvd_password)
+    if (!kullaniciKodu || !parola) return null
+    return { portal: 'dvs', kullaniciKodu, parola }
+  }
+  let kullaniciAdi = yazi(ham.kullaniciAdi ?? ham.sgkUser ?? ham.sgk_username ?? ham.sgkUsername)
+  let isyeriKodu = yazi(ham.isyeriKodu ?? ham.sgkIsyeriKodu ?? ham.sgk_isyeri_kodu ?? ham.sgkWorkplaceCode)
+  const sistemSifre = yazi(ham.sistemSifre ?? ham.sgkSistemSifre ?? ham.sgk_sistem_sifre ?? ham.sgk_password ?? ham.sgkSystemPassword)
+  const isyeriSifre = yazi(ham.isyeriSifre ?? ham.sgkIsyeriSifre ?? ham.sgk_isyeri_sifre ?? ham.sgk_work_password ?? ham.sgkWorkplacePassword)
+  if (!kullaniciAdi || !sistemSifre || !isyeriSifre) return null
+  const parcalar = kullaniciAdi.split(/[-\u2013\u2014]/)
+  if (parcalar.length > 1) {
+    kullaniciAdi = parcalar[0].trim()
+    if (!isyeriKodu) isyeriKodu = parcalar.slice(1).join('').trim()
+  }
+  if (!isyeriKodu) return null
+  return { portal, kullaniciAdi, isyeriKodu, sistemSifre, isyeriSifre }
+}
+
+async function canliAcSunucu(clientId, portal) {
+  try {
+    const r = await yardimciFetch(`${sunucuProxyTaban()}/canli-ac`, {
+      method: 'POST',
+      headers: sunucuZorunluBasliklar(),
+      body: JSON.stringify({ clientId: Number(clientId), portal }),
+      signal: AbortSignal.timeout(30000)
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || !j?.ok || !j?.oturum) {
+      const varsayilan = r.status === 401 ? 'Sunucu oturumu geçersiz; yeniden giriş yapın'
+        : r.status === 403 ? 'Bu işlem için yetkiniz yok'
+        : r.status === 404 ? 'Müşteri bulunamadı'
+        : 'Canlı tarayıcı açılamadı'
+      return { ok: false, error: String(j?.error || varsayilan) }
+    }
+    return { ok: true, oturum: j.oturum, portal: j.portal || portal, kaynak: 'vps' }
+  } catch (e) {
+    const zamanAsimi = e?.name === 'TimeoutError' || e?.name === 'AbortError'
+    return { ok: false, error: zamanAsimi ? 'Sunucu yardımcısı yanıt vermedi' : 'Sunucu yardımcısına ulaşılamadı' }
+  }
+}
+
+// Canli tarayici oturumu acar. Donus: { ok, oturum, portal, kaynak: 'yerel'|'vps' } | { ok:false, error }
+export async function canliAc(clientId, portal, kimlik = null) {
+  const p = String(portal || '').toLowerCase()
+  if (!CANLI_PORTALLER.includes(p)) return { ok: false, error: 'Geçersiz portal' }
+  if (await yerelCanliYardimciUygunMu()) {
+    let govde = canliKimlikGovdesi(p, kimlik)
+    if (!govde) {
+      let giris = null
+      try { giris = await musteriGirisBilgileriGetir(Number(clientId)) } catch { giris = null }
+      govde = canliKimlikGovdesi(p, giris)
+    }
+    if (govde) {
+      try {
+        const r = await yardimciFetch('http://127.0.0.1:8765/canli-ac', {
+          method: 'POST',
+          headers: yardimciBasliklar(),
+          body: JSON.stringify(govde),
+          signal: AbortSignal.timeout(15000)
+        })
+        const j = await r.json().catch(() => ({}))
+        if (r.ok && j?.ok && j?.oturum) {
+          return { ok: true, oturum: j.oturum, portal: j.portal || p, kaynak: 'yerel' }
+        }
+        // Yerel yardimci reddetti/yanit veremedi: VPS'e dus
+      } catch { /* yerel erisilemez: VPS'e dus */ }
+    }
+  }
+  return await canliAcSunucu(clientId, p)
+}
+
+// Uzun yoklama (10 sn) ile oturum durumunu ve son kareyi dondurur.
+// Kapanmis oturumda { ok:false, kapanmis:true } doner.
+export async function canliDurum(oturum, kaynak = 'yerel', seq = 0) {
+  if (!oturum) return { ok: false, kapanmis: true, error: 'oturum-yok' }
+  const yerel = kaynak !== 'vps'
+  const qs = `oturum=${encodeURIComponent(oturum)}&seq=${encodeURIComponent(Math.max(0, Number(seq) || 0))}`
+  const url = yerel ? `http://127.0.0.1:8765/canli-durum?${qs}` : `${sunucuProxyTaban()}/canli-durum?${qs}`
+  try {
+    const r = await yardimciFetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: yerel ? {} : sunucuZorunluBasliklar(),
+      signal: AbortSignal.timeout(20000)
+    })
+    const j = await r.json().catch(() => ({}))
+    if (r.status === 404 || j?.kapanmis) return { ...j, ok: false, kapanmis: true }
+    if (!r.ok || !j?.ok) {
+      return { ok: false, error: String(j?.error || (r.status === 401 ? 'Sunucu oturumu geçersiz' : 'Durum alınamadı')), durum: r.status }
+    }
+    return { ...j, kaynak: j.kaynak || (yerel ? 'yerel' : 'vps') }
+  } catch (e) {
+    const zamanAsimi = e?.name === 'TimeoutError' || e?.name === 'AbortError'
+    return { ok: false, gecici: true, error: zamanAsimi ? 'zaman-aşımı' : 'bağlantı-hatası' }
+  }
+}
+
+// Paneldeki fare/klavye olayini oturuma iletir.
+export async function canliGirdi(oturum, kaynak = 'yerel', olay = {}) {
+  if (!oturum) return { ok: false, kapanmis: true, error: 'oturum-yok' }
+  const yerel = kaynak !== 'vps'
+  const url = yerel ? 'http://127.0.0.1:8765/canli-girdi' : `${sunucuProxyTaban()}/canli-girdi`
+  try {
+    const r = await yardimciFetch(url, {
+      method: 'POST',
+      headers: yerel ? yardimciBasliklar() : sunucuZorunluBasliklar(),
+      body: JSON.stringify({ ...(olay || {}), oturum }),
+      signal: AbortSignal.timeout(15000)
+    })
+    const j = await r.json().catch(() => ({}))
+    if (r.status === 404 || j?.kapanmis) return { ...j, ok: false, kapanmis: true }
+    if (!r.ok || !j?.ok) return { ok: false, error: String(j?.error || 'Girdi iletilemedi') }
+    return j
+  } catch {
+    return { ok: false, error: 'Girdi iletilemedi' }
+  }
+}
+
+// Oturumu kapatir (yalnizca paneldeki Kapat dugmesiyle cagrilir).
+export async function canliKapat(oturum, kaynak = 'yerel') {
+  if (!oturum) return { ok: true, kapanmis: true }
+  const yerel = kaynak !== 'vps'
+  const url = yerel ? 'http://127.0.0.1:8765/canli-kapat' : `${sunucuProxyTaban()}/canli-kapat`
+  try {
+    const r = await yardimciFetch(url, {
+      method: 'POST',
+      headers: yerel ? yardimciBasliklar() : sunucuZorunluBasliklar(),
+      body: JSON.stringify({ oturum }),
+      signal: AbortSignal.timeout(8000)
+    })
+    const j = await r.json().catch(() => ({}))
+    return r.ok && j?.ok ? { ok: true, kapanmis: true } : { ok: false, error: String(j?.error || 'Oturum kapatılamadı') }
+  } catch {
+    return { ok: false, error: 'Oturum kapatılamadı' }
+  }
+}

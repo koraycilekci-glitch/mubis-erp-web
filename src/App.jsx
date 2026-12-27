@@ -346,6 +346,7 @@ function AppContent() {
           <Route path="/admin/sgk-vergi-sorgulamalar/tecil" element={<SgkVergiSorgulamalar mod="tecil" />} />
           <Route path="/admin/sgk-vergi-sorgulamalar/ito" element={<SgkVergiSorgulamalar mod="ito" />} />
           <Route path="/admin/sgk-vergi-sorgulamalar/eyoklama" element={<SgkVergiSorgulamalar mod="eyoklama" />} />
+          <Route path="/admin/sgk-vergi-sorgulamalar/vergi-sgk" element={<SgkVergiSorgulamalar mod="vergi-sgk" />} />
           <Route path="/admin/efatura-islemleri" element={<EFaturaKesim />} />
           <Route path="/admin/z-raporu-yukle" element={<TaramaYuklemeEkrani tip="zrapor" />} />
           <Route path="/admin/gider-fisi-yukle" element={<TaramaYuklemeEkrani tip="gider" />} />

@@ -71,6 +71,7 @@ const BeyannameKontrol = lazy(() => import('./pages/BeyannameKontrol'))
 const MuhasebeKayit = lazy(() => import('./pages/MuhasebeKayit'))
 const KontrolMerkezi = lazy(() => import('./pages/KontrolMerkezi'))
 const DefterTuruGecisi = lazy(() => import('./pages/DefterTuruGecisi'))
+const TecilliOdemePlani = lazy(() => import('./pages/TecilliOdemePlani'))
 const Taramalar = lazy(() => import('./pages/Taramalar'))
 const Fisler = lazy(() => import('./pages/Fisler'))
 const KdvDokumler = lazy(() => import('./pages/KdvDokumler'))
@@ -336,6 +337,7 @@ function AppContent() {
           <Route path="/admin/muhasebe-kayit" element={<MuhasebeKayit />} />
           <Route path="/admin/kontrol-merkezi" element={<KontrolMerkezi />} />
 <Route path="/admin/defter-turu-gecisi" element={<DefterTuruGecisi />} />
+          <Route path="/admin/tecilli-odeme-plani" element={<TecilliOdemePlani />} />
           <Route path="/admin/taramalar" element={<Taramalar />} />
           <Route path="/admin/fisler" element={<Fisler />} />
           <Route path="/admin/kdv-dokumleri" element={<KdvDokumler />} />

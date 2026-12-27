@@ -205,6 +205,38 @@ export async function onRequestPost({ env, request }) {
     return json({ ok: true, url: imzaUrlMutlakla(sbUrl, imzali), ad: hedef.pdfAd || (hedef.belgeNo + '.pdf') })
   }
 
+  // Plandan belge (veya tüm plan) siler; Storage'daki PDF'ler de kaldırılır.
+  if (aksiyon === 'tecilli-plan-sil') {
+    const clientId = Number(govde.clientId)
+    if (!Number.isSafeInteger(clientId) || clientId <= 0) return json({ ok: false, error: 'Geçersiz müşteri' }, 400)
+    const belgeNo = String(govde.belgeNo || '').trim()
+    const sbUrl = String(env?.VITE_SUPABASE_URL || env?.SUPABASE_URL || 'https://gxuqrxmpgoeyykoolmwv.supabase.co').replace(/\/+$/, '')
+    const sbKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || env?.SUPABASE_SERVICE_KEY || '')
+    if (!sbKey) return json({ ok: false, error: 'Sunucu yapılandırması eksik' }, 503)
+    const { data: client, error: cErr } = await supabase.from('clients')
+      .select('id,name,company,tecilli_plan').eq('id', clientId).maybeSingle()
+    if (cErr || !client) return json({ ok: false, error: 'Müşteri bulunamadı' }, 404)
+    let mevcut = client.tecilli_plan
+    if (typeof mevcut === 'string') { try { mevcut = JSON.parse(mevcut) } catch { mevcut = [] } }
+    if (!Array.isArray(mevcut)) mevcut = Array.isArray(mevcut?.belgeler) ? mevcut.belgeler : []
+    if (!mevcut.length) return json({ ok: false, error: 'Kayıtlı ödeme planı yok' }, 404)
+    const eslesen = (b) => String(b?.belgeNo || '') === belgeNo
+    const silinen = belgeNo ? mevcut.filter(eslesen) : mevcut
+    if (belgeNo && !silinen.length) return json({ ok: false, error: 'Belge bulunamadı' }, 404)
+    const kalan = belgeNo ? mevcut.filter(b => !eslesen(b)) : []
+    // Storage PDF'leri de kaldir; basarisizlik silmeyi engellemez (kayit onemli)
+    for (const b of silinen) {
+      const yol = String(b?.pdfYol || '')
+      if (!yol) continue
+      await fetch(`${sbUrl}/storage/v1/object/client-documents/${yol}`, {
+        method: 'DELETE', headers: { apikey: sbKey, Authorization: 'Bearer ' + sbKey }
+      }).catch(() => {})
+    }
+    const { error: uErr } = await supabase.from('clients').update({ tecilli_plan: kalan }).eq('id', clientId)
+    if (uErr) return json({ ok: false, error: 'Kayıt güncellenemedi: ' + uErr.message }, 500)
+    return json({ ok: true, silinen: silinen.length, kalan: kalan.length })
+  }
+
   if (aksiyon === 'tecilli-gonder') {
     const clientId = Number(govde.clientId)
     if (!Number.isSafeInteger(clientId) || clientId <= 0) return json({ ok: false, error: 'Geçersiz müşteri' }, 400)

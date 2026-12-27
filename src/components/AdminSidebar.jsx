@@ -26,7 +26,8 @@ export const MENU = [
       { to: '/admin/edefter-gonderim-listesi', icon: FileCheck, label: 'e-Defter Kontrol' },
       { to: '/admin/beyanname-kontrol', icon: ClipboardCheck, label: 'Beyanname Kontrol Listesi' },
       { to: '/admin/kontrol-merkezi', icon: TableProperties, label: 'Kontrol Merkezi' },
-      { to: '/admin/defter-turu-gecisi', icon: BarChart3, label: 'Defter Türü Geçişi' }
+      { to: '/admin/defter-turu-gecisi', icon: BarChart3, label: 'Defter Türü Geçişi' },
+      { to: '/admin/tecilli-odeme-plani', icon: CreditCard, label: 'Tecilli Tahsilat Ödeme Planı' }
     ]
   },
   {

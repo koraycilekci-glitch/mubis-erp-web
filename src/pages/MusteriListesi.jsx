@@ -520,12 +520,13 @@ export default function MusteriListesi() {
     individuals: clients.filter(c => c.type === 'individual').length,
     kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
     gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
-    serbest: clients.filter(c => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c)) && (c.serbestMeslek === true || /serbest/i.test(String(c.taxType || '')))).length,
+    serbest: clients.filter(c => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))).length,
     apartmanDernek: clients.filter(c => {
-      if (c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c)) return false
-      const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`
-      return /\b(DERNEĞİ|DERNEK|DERNEGI|DERNEKİ)\b/i.test(ad)
-        || /\b(APARTMAN\s+YÖNETİMİ|APARTMAN\s+YONETIMI|SİTE\s+YÖNETİMİ|SITE\s+YONETIMI|APARTMAN|SİTESİ|SITESI)\b/i.test(ad)
+      // type alanı (içe aktarım: apartman_yonetimi/dernek) VEYA unvanda kök eşleşmesi
+      // ("APARTMANI", "DERNEĞİ" gibi ekli yazımlar dahil — kelime sınırı kullanılmaz)
+      if (c.type === 'dernek' || c.type === 'apartman_yonetimi') return true
+      const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`.toLocaleUpperCase('tr')
+      return /APARTMAN|SİTE|SITE|DERNE/.test(ad)
     }).length,
   }
 
@@ -1519,7 +1520,7 @@ export default function MusteriListesi() {
         const liste = clients
           .filter(c => (c.eimzaStart && String(c.eimzaStart).trim()) || (c.eimzaEnd && String(c.eimzaEnd).trim()))
           .slice()
-          .sort((a, b) => String(a.eimzaEnd || '9999').localeCompare(String(b.eimzaEnd || '9999')))
+          .sort((a, b) => String(a.company || a.name || a.shortName || '').localeCompare(String(b.company || b.name || b.shortName || ''), 'tr'))
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => { if (!eimzaKaydediliyor) setEimzaModalAcik(false) }}>
             <div className="w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col bg-gradient-to-b from-blue-950 to-blue-900 border border-blue-700/50 rounded-2xl shadow-2xl" onClick={e => e.stopPropagation()}>

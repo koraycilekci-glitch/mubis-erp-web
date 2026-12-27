@@ -485,6 +485,9 @@ export default function AdminDashboard() {
     let toplamBeyanlar = 0
     const deadlines = []
     const tamamlananList = []
+    // Tur bazili sayacllar (KDV / Muhtasar / SGK / e-Defter ...): tamamlanan, bekleyen, suresi gecmis
+    const tamamlananTurMap = {}, bekleyenTurMap = {}, gecmisTurMap = {}
+    const turSay = (m, t) => { const k = (m[t.id] = m[t.id] || { typeId: t.id, type: t.label, count: 0 }); k.count++ }
     const todaysTasks = []
 
     // e-Imza / Mali Muhur uyarilari
@@ -603,11 +606,14 @@ export default function AdminDashboard() {
         const beyanBitti = ['yapildi', 'onaylandi', 'dilekce', 'tahakkuk_gonderildi', 'yuklendi'].includes(status)
         if (!beyanBitti) {
           bekleyenBeyanlar++
+          turSay(bekleyenTurMap, beyanType)
           if (daysLeft < 0) {
             gecmisBeyanlar++
+            turSay(gecmisTurMap, beyanType)
           }
         } else {
           tamamlananBeyanlar++
+          turSay(tamamlananTurMap, beyanType)
           tamamlananList.push({
             client: client.name || client.company,
             clientId: client.id,
@@ -686,16 +692,14 @@ export default function AdminDashboard() {
     })
     const groupedDeadlineList = Object.values(groupedDeadlines).sort((a, b) => a.daysLeft - b.daysLeft)
 
-    // Tamamlananlarin beyan turu bazinda ozeti ("KDV 12, Muhtasar 8, SGK 10" gibi)
-    const tamamlananTurOzeti = (() => {
-      const m = {}
-      tamamlananList.forEach(t => {
-        if (!m[t.typeId]) m[t.typeId] = { typeId: t.typeId, type: t.type, count: 0 }
-        m[t.typeId].count++
-      })
+    // Tur bazli ozet listeleri ("KDV 12, Muhtasar 8, SGK 10" gibi rozetler icin)
+    const turOzetiSirala = (m) => {
       const sira = (id) => { const i = BEYAN_TYPES.findIndex(b => b.id === id); return i < 0 ? 99 : i }
       return Object.values(m).sort((a, b) => sira(a.typeId) - sira(b.typeId) || b.count - a.count)
-    })()
+    }
+    const tamamlananTurOzeti = turOzetiSirala(tamamlananTurMap)
+    const bekleyenTurOzeti = turOzetiSirala(bekleyenTurMap)
+    const gecmisTurOzeti = turOzetiSirala(gecmisTurMap)
 
     todaysTasks.sort((a, b) => a.daysLeft - b.daysLeft)
     maliMuhurList.sort((a, b) => a.daysLeft - b.daysLeft)
@@ -708,27 +712,30 @@ export default function AdminDashboard() {
       deadlines,
       tamamlananList,
       tamamlananTurOzeti,
+      bekleyenTurOzeti,
+      gecmisTurOzeti,
       groupedDeadlines: groupedDeadlineList,
       todaysTasks,
       maliMuhurUyari,
       maliMuhurList,
       clientStats: (() => {
-        // Müşteri Yönetimi listesiyle aynı kurallar: aktif = kapalı/devir giden değil;
-        // serbest meslek bayrağı; apartman/dernek unvan regex'i (MusteriListesi ile aynı).
+        // Müşteri Yönetimi listesiyle aynı kurallar: aktif = kapalı/devir giden değil.
+        // Apartman/Dernek: type alanı (içe aktarım işareti) VEYA unvanda APARTMAN/SİTE/DERNEK
+        // kökü ("APARTMANI", "DERNEĞİ" gibi ekli yazımlar dahil — \b sınırı kullanılmaz).
         const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
         const serbestMi = (c) => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))
         const dernekApartmanMi = (c) => {
-          const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`
-          return /\b(DERNEĞİ|DERNEK|DERNEGI|DERNEKİ)\b/i.test(ad)
-            || /\b(APARTMAN\s+YÖNETİMİ|APARTMAN\s+YONETIMI|SİTE\s+YÖNETİMİ|SITE\s+YONETIMI|APARTMAN|SİTESİ|SITESI)\b/i.test(ad)
+          if (c.type === 'dernek' || c.type === 'apartman_yonetimi') return true
+          const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`.toLocaleUpperCase('tr')
+          return /APARTMAN|SİTE|SITE|DERNE/.test(ad)
         }
         return {
           total: clients.length,
           active: clients.filter(aktifMi).length,
           kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
           gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
-          serbest: clients.filter(c => aktifMi(c) && serbestMi(c)).length,
-          apartmanDernek: clients.filter(c => aktifMi(c) && dernekApartmanMi(c)).length,
+          serbest: clients.filter(serbestMi).length,
+          apartmanDernek: clients.filter(dernekApartmanMi).length,
         }
       })()
     }
@@ -1223,28 +1230,6 @@ export default function AdminDashboard() {
               ))}
             </div>
 
-            {/* Bekleyen / suresi gecmis beyanlar — Ay Durumu panelinden tasindi */}
-            <div className="grid grid-cols-2 divide-x divide-blue-700/20 border-b border-blue-700/20">
-              <button
-                type="button"
-                onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
-                className="px-3 py-2.5 text-center hover:bg-blue-800/20 transition-colors"
-                title="Bekleyen beyan listesini aç"
-              >
-                <div className="text-lg font-bold text-yellow-400">{ozetDeger(dashboardData.bekleyenBeyanlar)}</div>
-                <div className="text-gray-500 text-[10px]">Bekleyen Beyan</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
-                className="px-3 py-2.5 text-center hover:bg-blue-800/20 transition-colors"
-                title="Süresi geçmiş beyanlar için bekleyen listesini aç"
-              >
-                <div className={`text-lg font-bold ${dashboardData.gecmisBeyanlar > 0 ? 'text-red-400' : 'text-gray-500'}`}>{ozetDeger(dashboardData.gecmisBeyanlar)}</div>
-                <div className="text-gray-500 text-[10px]">Süresi Geçmiş</div>
-              </button>
-            </div>
-
             {/* Son eklenen musteriler */}
             <div className="divide-y divide-blue-700/20">
               {clients.length === 0 ? (
@@ -1292,6 +1277,123 @@ export default function AdminDashboard() {
               )}
             </div>
           </div>
+
+          {/* AY DURUMU — Musteriler kartinin altinda; bekleyen ve suresi gecmis tur bazinda */}
+          <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
+            <div className="px-5 py-4 border-b border-blue-700/30 flex items-center gap-2.5">
+              <div className="w-8 h-8 bg-emerald-500/20 rounded-lg flex items-center justify-center">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+              </div>
+              <div>
+                <h2 className="text-white font-semibold text-sm">{getMonthName(new Date().getMonth())} Durumu</h2>
+                <p className="text-gray-500 text-[11px]">{new Date().getFullYear()}</p>
+              </div>
+            </div>
+            <div className="p-5">
+              {/* Progress bar */}
+              <div className="mb-4">
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="text-gray-400">Tamamlanma</span>
+                  <span className="text-white font-semibold">
+                    {dashboardData.toplamBeyanlar > 0
+                      ? Math.round((dashboardData.tamamlananBeyanlar / dashboardData.toplamBeyanlar) * 100)
+                      : 0
+                    }%
+                  </span>
+                </div>
+                <div className="w-full bg-blue-900/50 rounded-full h-2.5">
+                  <div
+                    className="bg-gradient-to-r from-emerald-400 to-green-500 h-2.5 rounded-full transition-all duration-500"
+                    style={{
+                      width: `${dashboardData.toplamBeyanlar > 0
+                        ? (dashboardData.tamamlananBeyanlar / dashboardData.toplamBeyanlar) * 100
+                        : 0}%`
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Detay — her satirin altinda beyan turu bazinda sayilar */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 rounded-full bg-green-400" />
+                    <span className="text-gray-400 text-xs">Tamamlanan</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setBeyanModalArama(''); setBeyanModal('tamamlanan') }}
+                    className="text-green-400 text-sm font-bold hover:text-green-300 transition-colors"
+                    title="Tamamlanan beyan listesini aç"
+                  >
+                    {dashboardData.tamamlananBeyanlar}
+                  </button>
+                </div>
+                {dashboardData.tamamlananTurOzeti.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pl-4">
+                    {dashboardData.tamamlananTurOzeti.map(t => (
+                      <span key={t.typeId} className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/10 border border-green-500/30 text-green-300">
+                        {t.type} <span className="font-bold text-green-200">{t.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-2 border-t border-blue-700/30">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 rounded-full bg-yellow-400" />
+                    <span className="text-gray-400 text-xs">Bekleyen</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
+                    className="text-yellow-400 text-sm font-bold hover:text-yellow-300 transition-colors"
+                    title="Bekleyen beyan listesini aç"
+                  >
+                    {dashboardData.bekleyenBeyanlar}
+                  </button>
+                </div>
+                {dashboardData.bekleyenTurOzeti.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pl-4">
+                    {dashboardData.bekleyenTurOzeti.map(t => (
+                      <span key={t.typeId} className="text-[10px] px-2 py-0.5 rounded-full bg-yellow-500/10 border border-yellow-500/30 text-yellow-300">
+                        {t.type} <span className="font-bold text-yellow-200">{t.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-2 border-t border-blue-700/30">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 rounded-full bg-red-400" />
+                    <span className="text-gray-400 text-xs">Süresi Geçmiş</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
+                    className={`text-sm font-bold hover:brightness-125 transition-colors ${dashboardData.gecmisBeyanlar > 0 ? 'text-red-400' : 'text-gray-500'}`}
+                    title="Süresi geçmiş beyanlar için bekleyen listesini aç"
+                  >
+                    {dashboardData.gecmisBeyanlar}
+                  </button>
+                </div>
+                {dashboardData.gecmisTurOzeti.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pl-4">
+                    {dashboardData.gecmisTurOzeti.map(t => (
+                      <span key={t.typeId} className="text-[10px] px-2 py-0.5 rounded-full bg-red-500/10 border border-red-500/30 text-red-300">
+                        {t.type} <span className="font-bold text-red-200">{t.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-2 border-t border-blue-700/30">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 rounded-full bg-white" />
+                    <span className="text-gray-300 text-xs font-medium">Toplam Beyan</span>
+                  </div>
+                  <span className="text-white text-sm font-bold">{dashboardData.toplamBeyanlar}</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* â”€â”€ SAÄ KOLON (1/3) â”€â”€ */}
@@ -1337,70 +1439,6 @@ export default function AdminDashboard() {
                   <span className="text-gray-300 text-xs font-medium group-hover:text-white transition-colors">{item.label}</span>
                 </Link>
               ))}
-            </div>
-          </div>
-
-          {/* BU AYDAKİ DURUM */}
-          <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
-            <div className="px-5 py-4 border-b border-blue-700/30 flex items-center gap-2.5">
-              <div className="w-8 h-8 bg-emerald-500/20 rounded-lg flex items-center justify-center">
-                <TrendingUp className="w-4 h-4 text-emerald-400" />
-              </div>
-              <div>
-                <h2 className="text-white font-semibold text-sm">{getMonthName(new Date().getMonth())} Durumu</h2>
-                <p className="text-gray-500 text-[11px]">{new Date().getFullYear()}</p>
-              </div>
-            </div>
-            <div className="p-5">
-              {/* Progress bar */}
-              <div className="mb-4">
-                <div className="flex items-center justify-between text-xs mb-1.5">
-                  <span className="text-gray-400">Tamamlanma</span>
-                  <span className="text-white font-semibold">
-                    {dashboardData.toplamBeyanlar > 0 
-                      ? Math.round((dashboardData.tamamlananBeyanlar / dashboardData.toplamBeyanlar) * 100)
-                      : 0
-                    }%
-                  </span>
-                </div>
-                <div className="w-full bg-blue-900/50 rounded-full h-2.5">
-                  <div
-                    className="bg-gradient-to-r from-emerald-400 to-green-500 h-2.5 rounded-full transition-all duration-500"
-                    style={{ 
-                      width: `${dashboardData.toplamBeyanlar > 0 
-                        ? (dashboardData.tamamlananBeyanlar / dashboardData.toplamBeyanlar) * 100 
-                        : 0}%` 
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Detay — Bekleyen/Süresi geçmiş satırları Müşteriler kartının altına taşındı */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-2 h-2 rounded-full bg-green-400" />
-                    <span className="text-gray-400 text-xs">Tamamlanan</span>
-                  </div>
-                  <span className="text-green-400 text-sm font-bold">{dashboardData.tamamlananBeyanlar}</span>
-                </div>
-                {dashboardData.tamamlananTurOzeti.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pl-4">
-                    {dashboardData.tamamlananTurOzeti.map(t => (
-                      <span key={t.typeId} className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/10 border border-green-500/30 text-green-300">
-                        {t.type} <span className="font-bold text-green-200">{t.count}</span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div className="flex items-center justify-between pt-2 border-t border-blue-700/30">
-                  <div className="flex items-center gap-2">
-                    <div className="w-2 h-2 rounded-full bg-white" />
-                    <span className="text-gray-300 text-xs font-medium">Toplam Beyan</span>
-                  </div>
-                  <span className="text-white text-sm font-bold">{dashboardData.toplamBeyanlar}</span>
-                </div>
-              </div>
             </div>
           </div>
 

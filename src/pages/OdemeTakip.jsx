@@ -197,6 +197,7 @@ export default function OdemeTakip() {
   const [odemeTakipYil, setOdemeTakipYil] = useState(new Date().getFullYear())
   const [odemeTakipAy, setOdemeTakipAy] = useState(String(new Date().getMonth() + 1))
   const [odemeTakipTur, setOdemeTakipTur] = useState('tumu')
+  const [odemeTakipArama, setOdemeTakipArama] = useState('') // pencere ici musteri adi/soyadi/unvan aramasi
   const [odemeTakipDokumAcik, setOdemeTakipDokumAcik] = useState(false)
   const [ustDokumAcik, setUstDokumAcik] = useState(false)
   const [ustDokumKonum, setUstDokumKonum] = useState({ top: 0, right: 0 })
@@ -491,6 +492,7 @@ const fmtKisa = (n) => {
         id: p.id,
         tarih: tarihParcala(p.odeme_tarihi || p.created_at),
         musteri: client?.name || client?.company || '-',
+        adSoyad: [client?.name, client?.company].filter(Boolean).join(' '),
         donem: normalizeDonem(donem).replace(/Onceki Donem/g, 'Önceki Dönem'),
         tur,
         sekil: ODEME_TURLERI.find(t => t.value === p.odeme_tipi)?.label || p.odeme_tipi || '-',
@@ -500,6 +502,10 @@ const fmtKisa = (n) => {
     })
     .filter(k => k.tarih && k.tarih.yil === odemeTakipYilNo && (odemeTakipAyNo === null || k.tarih.ay === odemeTakipAyNo))
     .filter(k => odemeTakipTur === 'tumu' || k.tur === odemeTakipTur)
+    .filter(k => {
+      const q = odemeTakipArama.trim().toLocaleLowerCase('tr')
+      return !q || `${k.musteri} ${k.adSoyad}`.toLocaleLowerCase('tr').includes(q)
+    })
     .sort((a, b) => {
       const aT = a.tarih ? `${a.tarih.yil}-${String(a.tarih.ay).padStart(2, '0')}-${a.tarih.gun}` : ''
       const bT = b.tarih ? `${b.tarih.yil}-${String(b.tarih.ay).padStart(2, '0')}-${b.tarih.gun}` : ''
@@ -2152,6 +2158,7 @@ const fmtKisa = (n) => {
               setOdemeTakipYil(nowY)
               setOdemeTakipAy(String(nowM))
               setOdemeTakipTur('tumu')
+              setOdemeTakipArama('')
               setOdemeTakipDokumAcik(false)
               setOncekiModalId(null)
               setTasdikModalId(null)
@@ -3208,6 +3215,20 @@ const fmtKisa = (n) => {
 
             <div className="p-5 space-y-4 overflow-y-auto">
               <div className="flex flex-wrap items-end gap-3">
+                <label className="flex flex-col gap-1 text-xs text-gray-400 flex-1 min-w-[220px]">
+                  Müşteri Ara (ad soyadı / ünvan)
+                  <span className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                    <input type="text" value={odemeTakipArama} onChange={(e) => setOdemeTakipArama(e.target.value)}
+                      placeholder="Örn: Ahmet Yılmaz veya Ltd. Şti…"
+                      className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg pl-9 pr-8 py-2 text-white text-sm focus:outline-none focus:border-yellow-400" />
+                    {odemeTakipArama && (
+                      <button type="button" onClick={() => setOdemeTakipArama('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white" aria-label="Aramayı temizle">
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </span>
+                </label>
                 <label className="flex flex-col gap-1 text-xs text-gray-400">
                   Yıl
                   <select value={odemeTakipYil} onChange={(e) => setOdemeTakipYil(Number(e.target.value))}
@@ -3270,7 +3291,7 @@ const fmtKisa = (n) => {
                   </thead>
                   <tbody className="divide-y divide-blue-700/30">
                     {odemeTakipKayitlari.length === 0 ? (
-                      <tr><td colSpan={8} className="px-3 py-10 text-center text-gray-400">Seçilen dönemde tahsil edilmiş ödeme bulunmuyor.</td></tr>
+                      <tr><td colSpan={8} className="px-3 py-10 text-center text-gray-400">{odemeTakipArama.trim() ? `"${odemeTakipArama.trim()}" ile eşleşen ödeme bulunamadı.` : 'Seçilen dönemde tahsil edilmiş ödeme bulunmuyor.'}</td></tr>
                     ) : odemeTakipKayitlari.map((k, index) => (
                       <tr key={k.id ?? `${k.tarih?.etiket || '-'}-${index}`} className="hover:bg-blue-800/20">
                         <td className="px-3 py-2 text-gray-500">{index + 1}</td>

@@ -1911,12 +1911,263 @@ async function dvsTecilBasvuru(page, params, { ilerleme, iptalKontrol, smsKoduBe
   }
 }
 
+// ==== Seri:B Sıra No:20 — "Tecil Dosyalarım" ödeme planları =================
+// DVS portalı: Yapılandırma ve Tecil İşlemleri → Seri B Tahsilat Tebliği
+// Kapsamındaki İşlemler → "Seri:B Sıra No:20 ... Tecil Başvurularım" →
+// "Tecil Dosyalarım" sekmesi. Ekran MUI DataGrid'dir; tecil dosya numarası
+// olan her satırda "ÖDEME PLANI" düğmesi bulunur (yazı innerText'te görünür
+// ama bazı sürümlerde aria-label/title'da kalır — üçüne de bakılır). Düğmeye
+// basınca plan ekranı AÇILIR ve PDF AYNI ANDA sunucudan (apigateway/api/
+// report/download?uuid=...) tarayıcı indirmesi olarak düşer — response
+// dinleyicisi bunu GÖREMEZ, indirme klasörü tek güvenilir kanaldır.
+// Bu fonksiyon SALT OKUR: tüm satırları dolaşıp her ödeme planı PDF'ini
+// base64 ile döner; başvuru/SMS yapmaz.
+const DVS_TECIL_DOSYA_SAYFASI = 'https://dijital.gib.gov.tr/portal/seri-b-sira-no-20-tahsilat-tebligi-kapsaminda-tecil-dilekcesi'
+const TECIL_DOSYA_NO_RE = /\d{10,14}[A-Za-z]{0,4}\d{5,12}/
+// tr küçük harfe çevirince "ÖDEME" -> "ödeme" olur; regex'ler ASCII yazıldığı
+// için (odeme plani) Türkçe harfleri ASCII'ye de katlamak gerekir.
+const TR_ASCII_MAP = { ğ: 'g', ü: 'u', ş: 's', ö: 'o', ç: 'c', ı: 'i', İ: 'i', Ğ: 'g', Ü: 'u', Ş: 's', Ö: 'o', Ç: 'c' }
+
+// Sayfadaki GÖRÜNÜR, yazısı (innerText|aria-label|title) regex'e uyan en
+// içteki öğeyi bulur ve gerçek fare olayıyla tıklar.
+async function metinButonTikla(page, regex) {
+  const konum = await page.evaluate((reKaynak, trAscii) => {
+    const re = new RegExp(reKaynak, 'i')
+    const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('tr').replace(/[ğüşöçıİĞÜŞÖÇ]/g, ch => trAscii[ch] || ch)
+    const yazi = el => norm([el.innerText, el.getAttribute && el.getAttribute('aria-label'), el.getAttribute && el.getAttribute('title')].filter(Boolean).join(' '))
+    const gor = (el) => {
+      if (!el || !el.getClientRects || !el.getClientRects().length) return false
+      const r = el.getBoundingClientRect()
+      return r.width >= 8 && r.height >= 8 && r.top >= -200 && r.top < window.innerHeight + 200
+    }
+    const butonlar = [...document.querySelectorAll('button, a, [role="button"], [role="tab"], li[role="tab"]')].filter(gor)
+    const adaylar = butonlar
+      .filter(el => re.test(yazi(el)))
+      .sort((a, b) => String(a.innerText || a.textContent || '').length - String(b.innerText || b.textContent || '').length)
+    const el = adaylar[0]
+    if (!el) return null
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }) } catch (e) { /* yoksay */ }
+    const r = el.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, metin: yazi(el).slice(0, 80) }
+  }, regex.source, TR_ASCII_MAP).catch(() => null)
+  if (!konum) return false
+  await page.mouse.move(konum.x, konum.y).catch(() => {})
+  await page.mouse.click(konum.x, konum.y).catch(() => {})
+  return konum
+}
+
+// "Tecil Dosyalarım" grid'indeki, ÖDEME PLANI düğmesi olan satırları döner.
+// (Başvurularım sekmesinde düğme "DETAY" olduğundan liste boş kalır — boş
+// olmamak, sekmenin gerçekten açık olduğunun kanıtıdır.)
+async function tecilDosyaSatirlari(page) {
+  return page.evaluate((reKaynak, trAscii) => {
+    const re = new RegExp(reKaynak)
+    const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('tr').replace(/[ğüşöçıİĞÜŞÖÇ]/g, ch => trAscii[ch] || ch)
+    const yazi = el => norm([el.innerText, el.getAttribute && el.getAttribute('aria-label'), el.getAttribute && el.getAttribute('title')].filter(Boolean).join(' '))
+    const gor = el => { const r = el.getBoundingClientRect(); return r.width >= 4 && r.height >= 4 }
+    const satirlar = []
+    for (const tr of document.querySelectorAll('.MuiDataGrid-row, table tbody tr')) {
+      if (!gor(tr)) continue
+      const hucreler = [...tr.querySelectorAll('[role="gridcell"], .MuiDataGrid-cell, td')]
+        .map(c => String(c.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      const btn = [...tr.querySelectorAll('button, a, [role="button"]')].find(b => /odeme plan[ıi]/.test(yazi(b)) && gor(b))
+      if (!btn) continue
+      const r = btn.getBoundingClientRect()
+      const satirMetni = hucreler.join(' ')
+      const dosyaNo = (satirMetni.match(re) || [''])[0] || ''
+      satirlar.push({ hucreler, dosyaNo, planX: r.left + r.width / 2, planY: r.top + r.height / 2 })
+    }
+    return satirlar
+  }, TECIL_DOSYA_NO_RE.source, TR_ASCII_MAP).catch(() => [])
+}
+
+// "Tecil Dosyalarım" sekmesini açar ve ÖDEME PLANI düğmeli satırlar dönene
+// kadar dener. Sekme tıklaması kararsız çalışıyor; tıklama + 2 sn aralıkla
+// tekrar + azami 60 sn. Grid boş mesajı gösterirse boş liste döner.
+async function tecilDosyalariSekmesiniAc(page) {
+  const son = Date.now() + 60000
+  let deneme = 0
+  while (Date.now() < son) {
+    const satirlar = await tecilDosyaSatirlari(page)
+    if (satirlar.length) return satirlar
+    if (deneme >= 3) {
+      const bosMu = await page.evaluate(() => /kayıt bulunamadı|kayıt bulunamadı|veri yok|gösterilecek kayıt/i
+        .test(String(document.body && document.body.innerText || ''))).catch(() => false)
+      if (bosMu) return []
+    }
+    await metinButonTikla(page, /tecil\s*dosyalar[ıi]m/i).catch(() => {})
+    await bekle(2200)
+    deneme += 1
+  }
+  return tecilDosyaSatirlari(page)
+}
+
+async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, indirmeKlasoru } = {}) {
+  const iptalEt = () => {
+    if (!(typeof iptalKontrol === 'function' && iptalKontrol() === true)) return
+    throw Object.assign(new Error(DURDURULDU_MESAJI), { kod: 'durduruldu' })
+  }
+  const log = (m) => console.log('[dvs-tecil-odeme-plani]', m)
+  const indirmeKok = String(indirmeKlasoru || '')
+
+  // PDF'ler tarayıcı İNMESİ olarak gelir (report/download, Content-Disposition).
+  // Bu istekler sayfa response'larında görünmez; CDP ile indirme klasörünü
+  // kendimiz bağlarız (global mod "KONUM SOR" olsa bile bu sayfada sessiz iner).
+  if (indirmeKok) {
+    try {
+      const ps = await page.target().createCDPSession()
+      await ps.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: indirmeKok })
+      log('indirme davranizi sayfa icin ayarlandi: ' + indirmeKok)
+    } catch (e) { log('Page.setDownloadBehavior hatasi (zararsiz): ' + e.message) }
+  }
+  const pdfleriListele = () => {
+    if (!indirmeKok) return []
+    try {
+      return fs.readdirSync(indirmeKok)
+        .filter(f => /\.pdf$/i.test(f))
+        .map(f => { try { const st = fs.statSync(path.join(indirmeKok, f)); return { ad: f, mtime: st.mtimeMs, boyut: st.size } } catch { return null } })
+        .filter(Boolean)
+    } catch { return [] }
+  }
+
+  ilerleme?.('tecil-dosyalari-aciliyor', 8)
+  await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI)
+  await bekle(3500)
+  let satirlar = await tecilDosyalariSekmesiniAc(page)
+
+  const hedefler = satirlar.filter(s => s.dosyaNo).slice(0, 25)
+  const islemsiz = satirlar.filter(s => !s.dosyaNo)
+  if (islemsiz.length) log(islemsiz.length + ' satirda tecil dosya no okunamadi (atlandi)')
+  if (!hedefler.length) {
+    ilerleme?.('tecil-dosyasi-yok', 100)
+    return {
+      ok: true,
+      dosyalar: [],
+      uyari: satirlar.length ? 'Satirlarda tecil dosya numarasi okunamadi.' : 'Bu mukellefin indirilebilir tecil dosyasi bulunamadi.',
+      liste: satirlar.map(s => ({ dosyaNo: s.dosyaNo, hucreler: s.hucreler.slice(0, 6) })),
+    }
+  }
+  log(hedefler.length + ' tecil dosyasi: ' + hedefler.map(s => s.dosyaNo).join(', '))
+
+  const dosyalar = []
+  const imzalar = new Set()
+  const ekle = (buf, ad, dosyaNo) => {
+    if (!buf || buf.length < 500 || buf.slice(0, 5).toString('latin1') !== '%PDF-') return false
+    const imza = buf.length + ':' + buf.slice(200, 260).toString('base64')
+    if (imzalar.has(imza)) return false
+    imzalar.add(imza)
+    const temizAd = String(ad || (dosyaNo || 'tecil-odeme-plani') + '.pdf').replace(/[\\/:*?"<>|]/g, '_')
+    dosyalar.push({ ad: /\.pdf$/i.test(temizAd) ? temizAd : temizAd + '.pdf', dosyaNo: dosyaNo || '', boyut: buf.length, base64: buf.toString('base64') })
+    return true
+  }
+
+  for (let i = 0; i < hedefler.length; i++) {
+    iptalEt()
+    ilerleme?.('odeme-plani-indiriliyor', 10 + Math.round((i / hedefler.length) * 85), { dosyaNo: hedefler[i].dosyaNo, sira: i + 1, toplam: hedefler.length })
+
+    // Satiri bul (SPA yeniden cizebilir / sekme kapanmis olabilir): bulamazsan
+    // sayfayi bastan ac ve sekmeye don.
+    let satir = (await tecilDosyaSatirlari(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo)
+    if (!satir) {
+      await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI).catch(() => {})
+      await bekle(3000)
+      satir = (await tecilDosyalariSekmesiniAc(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo)
+    }
+    if (!satir) { log('satir bulunamadi: ' + hedefler[i].dosyaNo); continue }
+
+    // Yanit/response dinleyicisi YEDEK kanal (PDF dogrudan sayfa yaniti olarak
+    // donerse); asil kanal indirme klasorudur.
+    const yakalanan = []
+    const dinleyici = async (resp) => {
+      try {
+        const u = String(resp.url() || '')
+        const ct = String((resp.headers && resp.headers()['content-type']) || '')
+        if (!/pdf/i.test(ct) && !/report\/download/i.test(u)) return
+        if (resp.status() !== 200) return
+        const buf = await resp.buffer().catch(() => null)
+        if (buf && buf.length > 500 && buf.slice(0, 5).toString('latin1') === '%PDF-') yakalanan.push(buf)
+      } catch (e) { /* yoksay */ }
+    }
+    page.on('response', dinleyici)
+
+    let bulundu = false
+    try {
+      for (let tiklama = 0; tiklama < 2 && !bulundu; tiklama++) {
+        iptalEt()
+        const oncekiler = new Set(pdfleriListele().map(d => d.ad))
+        const basLangic = Date.now() - 3000
+        // TIKLAMA: koordinatlar bayatlanmissa satiri yeniden oku
+        const taze = (await tecilDosyaSatirlari(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo) || satir
+        await page.mouse.move(taze.planX, taze.planY).catch(() => {})
+        await bekle(250)
+        await page.mouse.click(taze.planX, taze.planY).catch(() => {})
+
+        // PDF'in inmesini bekle (en fazla 45 sn): yeni .pdf dosyasi + boyutu sabitlenince oku
+        const son = Date.now() + 45000
+        let boyutBekle = null
+        while (Date.now() < son && !bulundu) {
+          iptalEt()
+          if (yakalanan.length) {
+            bulundu = ekle(yakalanan.shift(), '', satir.dosyaNo)
+            continue
+          }
+          const yeni = pdfleriListele().find(d => !oncekiler.has(d.ad) && d.mtime >= basLangic && d.boyut > 500)
+          if (yeni) {
+            if (boyutBekle && boyutBekle.ad === yeni.ad && boyutBekle.boyut === yeni.boyut) {
+              try {
+                const buf = fs.readFileSync(path.join(indirmeKok, yeni.ad))
+                bulundu = ekle(buf, yeni.ad, satir.dosyaNo)
+                if (bulundu) log('PDF indi: ' + yeni.ad + ' (' + buf.length + ' bayt) -> ' + satir.dosyaNo)
+              } catch (e) { log('indirme okunamadi: ' + yeni.ad) }
+            } else {
+              boyutBekle = { ad: yeni.ad, boyut: yeni.boyut }
+            }
+          }
+          await bekle(1000)
+        }
+        if (!bulundu) log('deneme ' + (tiklama + 1) + ': ' + satir.dosyaNo + ' icin PDF inmdi' + (tiklama === 0 ? ', yeniden tiklaniyor' : ''))
+      }
+      while (!bulundu && yakalanan.length) {
+        bulundu = ekle(yakalanan.shift(), '', satir.dosyaNo)
+      }
+      if (!bulundu) log('UYARI: ' + satir.dosyaNo + ' icin PDF yakalanamadi')
+    } finally {
+      try { page.off('response', dinleyici) } catch (e) { /* yoksay */ }
+    }
+
+    // Plan penceresi (ozel modal) acik kalabiliyor: Escape + gerekirse sayfayi
+    // bastan ac. Son satirda temizlige gerek yok.
+    if (i < hedefler.length - 1) {
+      await page.keyboard.press('Escape').catch(() => {})
+      await bekle(1200)
+      const gridDuruyor = (await tecilDosyaSatirlari(page)).some(s => s.dosyaNo === hedefler[i + 1].dosyaNo)
+      if (!gridDuruyor) {
+        await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI).catch(() => {})
+        await bekle(3000)
+        await tecilDosyalariSekmesiniAc(page)
+      }
+    }
+  }
+
+  ilerleme?.('tamamlandi', 100)
+  const eksik = hedefler.length - dosyalar.length
+  return {
+    ok: true,
+    dosyalar,
+    liste: hedefler.map(s => ({ dosyaNo: s.dosyaNo, hucreler: s.hucreler.slice(0, 6) })),
+    indirilen: dosyalar.length,
+    beklenen: hedefler.length,
+    uyari: eksik > 0 ? (dosyalar.length ? eksik + ' odeme plani indirilemedi' : 'Odeme plani PDF\'leri indirilemedi (DVS ekrani degismis olabilir).') : '',
+  }
+}
+
 module.exports = {
   dvsDilekceTalebiOlustur,
   dvsDilekceListesi,
   dvsDilekcePdfIndir,
   dvsTecilBilgi,
   dvsTecilBasvuru,
+  dvsTecilOdemePlanlari,
   sgkBorcuYokturBelgesi,
   isoBenzeri,
 }

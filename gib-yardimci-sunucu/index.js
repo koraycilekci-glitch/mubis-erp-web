@@ -23170,6 +23170,31 @@ const ISLER = {
       try { await page.close() } catch (e) { /* yoksay */ }
     }
   },
+  // Seri:B Sıra No:20 — "Tecil Dosyalarım": her tecil dosyasının ÖDEME PLANI
+  // PDF'ini indirir (SALT OKUR). Plan kaydı + PDF saklama Mubis tarafındadır.
+  "dvs-tecil-odeme-plani": async (p) => {
+    if (!SUNUCU_MODU) throw new Error('DVS tecil ödeme planı sorgusu yalnızca VPS üzerinde çalıştırılır.')
+    LUCA_GETIR_IPTAL = false
+    const kullanici = p.kullaniciKodu || p.dvs_username || ''
+    const parola = p.parola || p.dvs_password || ''
+    const beklenenVkn = String(p.beklenenVkn || p.vkn || p.musteri?.vkn || p.musteri?.taxNo || p.musteri?.tc || '').replace(/\D/g, '')
+    const kimlikAdaylari = [...new Set([beklenenVkn, ...(Array.isArray(p.kimlikAdaylari) ? p.kimlikAdaylari : [])]
+      .map(v => String(v || '').replace(/\D/g, '')).filter(Boolean))]
+    if (!kullanici || !parola) throw new Error('Dijital Vergi Dairesi kullanıcı adı/şifresi eksik.')
+    if (!beklenenVkn) throw new Error('Seçilen müşterinin VKN/TCKN bilgisi doğrulanamadı.')
+    const { dvsTecilOdemePlanlari } = require('./borcu-yok')
+    const page = await dvsTecilOturumuAc('dvs-tecil-odeme-plani', kullanici, parola, kimlikAdaylari)
+    try {
+      return await dvsTecilOdemePlanlari(page, Object.assign({}, p, { beklenenVkn }), {
+        ilerleme: p._ilerleme,
+        beklenenVkn,
+        iptalKontrol: () => TUM_ISLER_DURDUR || LUCA_GETIR_IPTAL,
+        indirmeKlasoru,
+      })
+    } finally {
+      try { await page.close() } catch (e) { /* yoksay */ }
+    }
+  },
   // ---- İTO (İstanbul Ticaret Odası) eportal --------------------------------
   // WAF veri merkezi IP'lerini engellediği için bu işler VPS'te değil ofisteki
   // YEREL yardımcıda çalıştırılır (web: yardimciIsYerel). Ödeme işi son adımda
@@ -40086,7 +40111,7 @@ document.getElementById('gir').addEventListener('click', async () => {
           // baslatma yanitini kaybedip tekrar deneduginde bu isId doner ve
           // yoklamaya kaldigi yerden devam eder.
           if (["efatura-sorgula", "iptal-itiraz-sorgula", "dvs-tecil-basvuru", "dvs-tecil-bilgi"].includes(p.is)) isParams._isId = isId;
-          if (p.is === "efatura-sorgula" || p.is === "iptal-itiraz-sorgula" || p.is === "toplu-belge-duzenle" || p.is === "fis-tarama" || p.is === "fis-bol" || p.is === "edefter-sorgula" || p.is === "ehaciz-sorgula" || p.is === "eyoklama-sorgula" || p.is === "sgk-borcu-yoktur-indir" || p.is === "dvs-dilekce-talep" || p.is === "dvs-dilekce-listele" || p.is === "dvs-dilekce-indir" || p.is === "dvs-tecil-basvuru" || p.is === "dvs-tecil-bilgi") {
+          if (p.is === "efatura-sorgula" || p.is === "iptal-itiraz-sorgula" || p.is === "toplu-belge-duzenle" || p.is === "fis-tarama" || p.is === "fis-bol" || p.is === "edefter-sorgula" || p.is === "ehaciz-sorgula" || p.is === "eyoklama-sorgula" || p.is === "sgk-borcu-yoktur-indir" || p.is === "dvs-dilekce-talep" || p.is === "dvs-dilekce-listele" || p.is === "dvs-dilekce-indir" || p.is === "dvs-tecil-basvuru" || p.is === "dvs-tecil-bilgi" || p.is === "dvs-tecil-odeme-plani") {
             isParams._ilerleme = (adim, yuzde, ek) => {
               const kayit = IS_SONUCLARI.get(isId);
               if (kayit?.durum !== "calisiyor") return;
@@ -40098,7 +40123,7 @@ document.getElementById('gir').addEventListener('click', async () => {
               }
               if (ek && typeof ek === "object") kayit.ek = ek;
             };
-            isParams._ilerleme(["edefter-sorgula", "ehaciz-sorgula", "eyoklama-sorgula", "dvs-tecil-bilgi", "dvs-tecil-basvuru"].includes(p.is) ? "dvs-girisi" : "luca-girisi", 3);
+            isParams._ilerleme(["edefter-sorgula", "ehaciz-sorgula", "eyoklama-sorgula", "dvs-tecil-bilgi", "dvs-tecil-basvuru", "dvs-tecil-odeme-plani"].includes(p.is) ? "dvs-girisi" : "luca-girisi", 3);
           }
           (async () => {
             try {

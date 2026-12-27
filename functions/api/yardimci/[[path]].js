@@ -78,7 +78,7 @@ export async function onRequest({ env, request }) {
   // Admin/personel: yeni SGK/DVS belge işlerinde müşteri kimlik bilgileri
   // SUNUCUDA enjekte edilir. Böylece şifre istemciye hiç inmez; yalnızca
   // aynı ofisteki müşteriler için çalışır.
-  const YENI_BELGE_ISLERI = ['sgk-borcu-yoktur-indir', 'dvs-dilekce-talep', 'dvs-dilekce-listele', 'dvs-dilekce-indir', 'dvs-tecil-bilgi', 'dvs-tecil-basvuru']
+  const YENI_BELGE_ISLERI = ['sgk-borcu-yoktur-indir', 'dvs-dilekce-talep', 'dvs-dilekce-listele', 'dvs-dilekce-indir', 'dvs-tecil-bilgi', 'dvs-tecil-basvuru', 'dvs-tecil-odeme-plani']
   if (!musteri && request.method === 'POST' && path === 'is' && !url.search) {
     let body
     try { body = await request.json() } catch { return yanit('Geçersiz sorgu', 400) }
@@ -105,7 +105,7 @@ export async function onRequest({ env, request }) {
           isyeriSifre: client.sgk_isyeri_sifre, isyeriKodu: body?.isyeriKodu || client.sgk_isyeri_kodu || '',
           islem: body?.islem || '', dokumTipi: body?.dokumTipi || '',
         })
-      } else if (body.is === 'dvs-tecil-bilgi' || body.is === 'dvs-tecil-basvuru') {
+      } else if (body.is === 'dvs-tecil-bilgi' || body.is === 'dvs-tecil-basvuru' || body.is === 'dvs-tecil-odeme-plani') {
         if (!client.dvs_username || !client.dvs_password) return yanit('Müşteri DVS kullanıcı adı/şifresi kayıtlı değil', 400)
         const vkn = String(client.vkn || client.tc || '').replace(/\D/g, '')
         if (!vkn) return yanit('Müşterinin VKN/TCKN bilgisi eksik', 400)
@@ -117,6 +117,8 @@ export async function onRequest({ env, request }) {
         }
         if (body.is === 'dvs-tecil-bilgi') {
           istekGovdesi = JSON.stringify({ ...temel, vdKodu: body?.vdKodu || '' })
+        } else if (body.is === 'dvs-tecil-odeme-plani') {
+          istekGovdesi = JSON.stringify(temel)
         } else {
           istekGovdesi = JSON.stringify({
             ...temel,

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Zap, Power, Play, RotateCcw, Save, Eye, EyeOff, Info, Loader2, Send, Trash2,
-  CheckSquare, Square, Search, RefreshCw, CheckCircle, XCircle, Clock, AlertTriangle, MessageCircle
+  CheckSquare, Square, Search, RefreshCw, CheckCircle, XCircle, Clock, AlertTriangle, MessageCircle,
+  Upload, FileText, Globe, Mail
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { tecilPlanPdfOku } from '../services/tecilliService'
 
 // 2.8.484: Duyuru Merkezi > Otomatik Mesaj
 // Aylik beyan takibindeki mukellefiyetlere gore, son odeme gununden BIR GUN
@@ -14,6 +16,12 @@ import { supabase } from '../lib/supabase'
 //   1 gun once; ayni gun gelen kalemler tek mesajda birlesir).
 // Ayar + gonderim kaydi + otomatik calistirma sunucudadir (functions/api/_duyuru-otomatik.js);
 // VPS yardimcisi her dakika /api/hatirlatma-cron?calistir=1 tetikler.
+// Tecilli Tahsilat Odeme Plani: plan PDF'leri iki yoldan yuklenir —
+//   1) Manuel: GIB "Tecil Edilen Borclarin Odeme Plani" PDF'i secilir
+//      (tarayicida ayristirilir, VKN ile musteriye eslenir, Storage'a kaydedilir)
+//   2) Otomatik: VPS yardimcisi Dijital Vergi Dairesi'nde o musterinin
+//      "Tecil Dosyalarim" ekranindaki TUM odeme plani PDF'lerini indirir.
+// Kayitli PDF'ler tek tikla WhatsApp veya e-posta ile gonderilebilir.
 
 async function apiCagir(govde = null) {
   const { data } = await supabase.auth.getSession()
@@ -28,6 +36,60 @@ async function apiCagir(govde = null) {
   const j = await r.json().catch(() => ({}))
   if (!r.ok || j?.ok === false) throw new Error(j?.error || `Sunucu hatası (${r.status})`)
   return j
+}
+
+// VPS yardimcisina (DVS otomasyon isleri) dogrudan istek atar.
+async function yardimciIstek(yol, secenekler = {}) {
+  const { data } = await supabase.auth.getSession()
+  const token = data?.session?.access_token
+  if (!token) throw new Error('Oturum gerekli')
+  const r = await fetch(`/api/yardimci${yol}`, {
+    ...secenekler,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(secenekler.headers || {}) },
+    cache: 'no-store'
+  })
+  const metin = await r.text()
+  let j = {}
+  try { j = metin ? JSON.parse(metin) : {} } catch { j = { error: metin || `HTTP ${r.status}` } }
+  if (!r.ok || j?.success === false || j?.error) throw new Error(j?.error || j?.message || `VPS isteği başarısız (HTTP ${r.status})`)
+  return j
+}
+
+// VPS isini bekler; sonuc.durum 'bitti' ile gelir (dosyalar: [{ad, dosyaNo, base64}]).
+async function vpsIsBekle(isId, { ilerleme, sureMs = 12 * 60 * 1000 } = {}) {
+  const baslangic = Date.now()
+  let ardisikHata = 0
+  while (Date.now() - baslangic < sureMs) {
+    let sonuc
+    try {
+      sonuc = await yardimciIstek(`/is-sonuc?id=${encodeURIComponent(isId)}`)
+      ardisikHata = 0
+    } catch (e) {
+      ardisikHata += 1
+      if (ardisikHata >= 3) throw e
+      await new Promise(r => setTimeout(r, 4000))
+      continue
+    }
+    if (sonuc.durum === 'bitti') return sonuc
+    if (sonuc.durum === 'hata') throw new Error(sonuc.error || 'VPS işlemi tamamlanamadı.')
+    ilerleme?.(sonuc)
+    await new Promise(r => setTimeout(r, 4000))
+  }
+  throw new Error('VPS işlemi zaman aşımına uğradı.')
+}
+
+async function dosyaBase64(dosya) {
+  const buf = new Uint8Array(await dosya.arrayBuffer())
+  let ikili = ''
+  const parca = 8192
+  for (let i = 0; i < buf.length; i += parca) ikili += String.fromCharCode(...buf.subarray(i, i + parca))
+  return btoa(ikili)
+}
+function base64Bytes(b64) {
+  const ikili = atob(String(b64 || ''))
+  const buf = new Uint8Array(ikili.length)
+  for (let i = 0; i < ikili.length; i++) buf[i] = ikili.charCodeAt(i)
+  return buf
 }
 
 const seciliIsaretle = (veri, id, secili) => {
@@ -60,6 +122,12 @@ export default function OtomatikMesajSekmesi() {
   const [gecmisOnizleme, setGecmisOnizleme] = useState(null) // whatsapp_logs id
   const [silinenId, setSilinenId] = useState(null) // siliniyor olan whatsapp_logs id
   const [tecilliGenis, setTecilliGenis] = useState(null) // acik olan tecilli plan clientId
+  const [tecilliYukleme, setTecilliYukleme] = useState(null) // {mesaj, yuzde} — PDF yukleme / DVD sorgusu ilerlemesi
+  const [tecilliBekleyen, setTecilliBekleyen] = useState([]) // VKN'i musteriyle eslesmeyen PDF paketleri
+  const [tecilliGonderim, setTecilliGonderim] = useState(null) // {clientId, kanal} — gonderim suruyor
+  const [tecilliAdayAcik, setTecilliAdayAcik] = useState(false) // DVD aday secim paneli
+  const [tecilliAdaySecim, setTecilliAdaySecim] = useState([]) // DVD'den cekilecek clientId'ler
+  const tecilliPdfInputRef = useRef(null)
   const [imza, setImza] = useState('')
   const [saat, setSaat] = useState('09:00')
   const kayitZamanlayiciRef = useRef(null)
@@ -136,6 +204,168 @@ export default function OtomatikMesajSekmesi() {
     } : prev))
     if (kayitZamanlayiciRef.current) clearTimeout(kayitZamanlayiciRef.current)
     kayitZamanlayiciRef.current = setTimeout(() => { ayarKaydet({ secili: yeniSecili }) }, 200)
+  }
+
+  // ---- Tecilli Tahsilat Odeme Plani: yukleme / DVD sorgusu / gonderim ----
+  // Paketler tarayicida ayristirilir (tecilPlanPdfOku); VKN ile musteri eslenir,
+  // eslesmeyenler manuel secim icin tecilliBekleyen'de listelenir.
+  const vknEslestirVeKaydet = async (paketler) => {
+    const vkns = [...new Set(paketler.flatMap(p => (p.belgeler || []).map(b => String(b.vkn || '')).filter(Boolean)))]
+    const es = vkns.length ? await apiCagir({ aksiyon: 'tecilli-eslestir', vkns }) : { eslesen: {} }
+    const kayitlar = []
+    const bekleyen = []
+    for (const p of paketler) {
+      const vkn = String(p.belgeler?.[0]?.vkn || '')
+      const found = vkn ? es.eslesen?.[vkn] : null
+      if (found) kayitlar.push({ clientId: found.clientId, ad: found.ad, belgeler: p.belgeler, pdf: p.pdf })
+      else bekleyen.push({ ...p, vkn })
+    }
+    const ozet = []
+    if (kayitlar.length) {
+      const j = await apiCagir({
+        aksiyon: 'tecilli-plan-kaydet',
+        kayitlar: kayitlar.map(({ clientId, belgeler, pdf }) => ({ clientId, belgeler, pdf }))
+      })
+      for (const s of j.sonuclar || []) ozet.push(`${s.ad}: ${s.belgeAdedi} belge / ${s.taksitAdedi} taksit${s.pdf ? ' + PDF kaydedildi' : ''}`)
+      if (j.hatalar?.length) ozet.push('Hata: ' + j.hatalar.join('; '))
+    }
+    return { ozet, bekleyen }
+  }
+
+  const pdfSecildi = async (fileList) => {
+    const files = Array.from(fileList || [])
+    if (!files.length) return
+    setTecilliYukleme({ mesaj: `${files.length} PDF okunuyor…` })
+    try {
+      const paketler = []
+      const okunamayan = []
+      for (const f of files) {
+        try {
+          const belgeler = await tecilPlanPdfOku(f)
+          paketler.push({ belgeler, pdf: { ad: f.name, base64: await dosyaBase64(f) } })
+        } catch (e) { okunamayan.push(`${f.name}: ${e?.message || 'okunamadı'}`) }
+      }
+      if (!paketler.length) throw new Error(okunamayan.join(' | ') || 'Hiçbir PDF okunamadı')
+      setTecilliYukleme({ mesaj: 'Müşteri eşleştiriliyor…' })
+      const { ozet, bekleyen } = await vknEslestirVeKaydet(paketler)
+      setTecilliBekleyen(prev => [...prev, ...bekleyen])
+      const parcalar = [...ozet, ...okunamayan, ...(bekleyen.length ? [`${bekleyen.length} PDF müşteriyle otomatik eşleşmedi — aşağıdan elle seçin`] : [])]
+      setSonuc({ tip: okunamayan.length && !ozet.length ? 'hata' : 'basari', mesaj: parcalar.join(' • ') || 'Kaydedildi' })
+      await yukle()
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'PDF yüklenemedi' })
+    } finally {
+      setTecilliYukleme(null)
+      if (tecilliPdfInputRef.current) tecilliPdfInputRef.current.value = ''
+    }
+  }
+
+  const bekleyenAra = async (index, q) => {
+    setTecilliBekleyen(prev => prev.map((p, i) => i === index ? { ...p, arama: q, ariyor: true } : p))
+    if (!q || q.trim().length < 2) {
+      setTecilliBekleyen(prev => prev.map((p, i) => i === index ? { ...p, adaylar: [], ariyor: false } : p))
+      return
+    }
+    try {
+      const j = await apiCagir({ aksiyon: 'musteri-ara', q: q.trim() })
+      setTecilliBekleyen(prev => prev.map((p, i) => i === index ? { ...p, adaylar: j.adaylar || [], ariyor: false } : p))
+    } catch (e) {
+      setTecilliBekleyen(prev => prev.map((p, i) => i === index ? { ...p, adaylar: [], ariyor: false, aramaHata: e?.message } : p))
+    }
+  }
+
+  const bekleyeniKaydet = async (index, aday) => {
+    const p = tecilliBekleyen[index]
+    if (!p) return
+    try {
+      const j = await apiCagir({ aksiyon: 'tecilli-plan-kaydet', kayitlar: [{ clientId: aday.id, belgeler: p.belgeler, pdf: p.pdf }] })
+      setTecilliBekleyen(prev => prev.filter((_, i) => i !== index))
+      setSonuc({ tip: 'basari', mesaj: `${j.sonuclar?.[0]?.ad || aday.company || aday.name}: ödeme planı kaydedildi (${j.sonuclar?.[0]?.taksitAdedi || 0} taksit${j.sonuclar?.[0]?.pdf ? ', PDF depolandı' : ''}).` })
+      await yukle()
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'Kaydedilemedi' })
+    }
+  }
+
+  // DVS'de secili musterilerin "Tecil Dosyalarim" ekranindaki TUM odeme plani
+  // PDF'lerini VPS indirir; tarayicida ayristirip VKN'e bakmadan dogru musterinin
+  // kartina kaydeder (giriş o musterinin DVS bilgileriyle yapilir).
+  const dvdCek = async (adayIdler) => {
+    if (!adayIdler?.length) { setSonuc({ tip: 'hata', mesaj: 'Önce sorgulanacak müşterileri seçin.' }); return }
+    setTecilliAdayAcik(false)
+    const ozet = []
+    let hataVar = false
+    for (const clientId of adayIdler) {
+      const adayBilgi = (veri?.tecilliAdaylar || []).find(a => String(a.clientId) === String(clientId))
+      const ad = adayBilgi?.ad || `#${clientId}`
+      try {
+        setTecilliYukleme({ mesaj: `${ad}: Dijital Vergi Dairesi’ne giriliyor…`, yuzde: 3 })
+        const basla = await yardimciIstek('/is', {
+          method: 'POST',
+          body: JSON.stringify({ is: 'dvs-tecil-odeme-plani', asenkron: true, clientId })
+        })
+        if (!basla.isId) throw new Error('VPS işlem numarası döndürmedi.')
+        const sonucIs = await vpsIsBekle(basla.isId, {
+          ilerleme: (s) => setTecilliYukleme({
+            mesaj: `${ad}: ${s.adim === 'odeme-plani-indiriliyor' ? `ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})` : s.adim === 'tecil-dosyalari-aciliyor' ? 'tecil dosyaları listeleniyor' : (s.adim || 'işleniyor')}`,
+            yuzde: s.yuzde
+          })
+        })
+        const dosyalar = sonucIs.dosyalar || []
+        if (!dosyalar.length) {
+          ozet.push(`${ad}: indirilebilir ödeme planı bulunamadı${sonucIs.uyari ? ` (${sonucIs.uyari})` : ''}`)
+          continue
+        }
+        const paketler = []
+        const cozulemeyen = []
+        for (const d of dosyalar) {
+          try {
+            setTecilliYukleme({ mesaj: `${ad}: ${d.dosyaNo || d.ad || 'PDF'} ayıştırılıyor…` })
+            const file = new File([base64Bytes(d.base64)], d.ad || `${d.dosyaNo || 'tecil-odeme-plani'}.pdf`, { type: 'application/pdf' })
+            const belgeler = await tecilPlanPdfOku(file)
+            paketler.push({ belgeler, pdf: { ad: d.ad || `${d.dosyaNo || 'tecil'}.pdf`, base64: d.base64 } })
+          } catch (e) { cozulemeyen.push(`${d.dosyaNo || d.ad}: ${e?.message || 'çözülemedi'}`) }
+        }
+        if (!paketler.length) { hataVar = true; ozet.push(`${ad}: PDF içerikleri çözülemedi (${cozulemeyen.join('; ')})`); continue }
+        setTecilliYukleme({ mesaj: `${ad}: plan kaydediliyor…` })
+        // VPS girisi bu musterinin DVS bilgileriyle yapildi → PDF'ler onundur
+        const j = await apiCagir({
+          aksiyon: 'tecilli-plan-kaydet',
+          kayitlar: paketler.map(p => ({ clientId, belgeler: p.belgeler, pdf: p.pdf }))
+        })
+        for (const s of j.sonuclar || []) ozet.push(`${ad}: ${s.belgeAdedi} belge / ${s.taksitAdedi} taksit + PDF kaydedildi`)
+        if (j.hatalar?.length) { hataVar = true; ozet.push(`${ad}: ${j.hatalar.join('; ')}`) }
+        if (cozulemeyen.length) ozet.push(`${ad}: ${cozulemeyen.length} PDF çözülemedi`)
+      } catch (e) {
+        hataVar = true
+        ozet.push(`${ad}: ${e?.message || 'sorgu başarısız'}`)
+      }
+    }
+    setTecilliYukleme(null)
+    await yukle()
+    setSonuc({ tip: hataVar ? 'hata' : 'basari', mesaj: ozet.join(' • ') || 'Tamamlandı' })
+  }
+
+  const tecilliGonder = async (clientId, kanal, belgeNo) => {
+    if (tecilliGonderim) return
+    setTecilliGonderim({ clientId, kanal })
+    try {
+      const j = await apiCagir({ aksiyon: 'tecilli-gonder', clientId, kanal, ...(belgeNo ? { belgeNo } : {}) })
+      setSonuc({ tip: 'basari', mesaj: `${j.yapilan.join(' + ')} ile ${j.adet} ödeme planı PDF’i gönderildi.${j.hatalar?.length ? ` Uyarılar: ${j.hatalar.join('; ')}` : ''}` })
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'Gönderilemedi' })
+    } finally {
+      setTecilliGonderim(null)
+    }
+  }
+
+  const tecilliPdfGoster = async (clientId, belgeNo) => {
+    try {
+      const j = await apiCagir({ aksiyon: 'tecilli-pdf-url', clientId, belgeNo })
+      window.open(j.url, '_blank', 'noopener')
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'Belge açılamadı' })
+    }
   }
 
   const imzaKaydet = async () => {
@@ -491,18 +721,130 @@ export default function OtomatikMesajSekmesi() {
             <div className="text-sm font-semibold text-white flex items-center gap-2"><Clock className="h-4 w-4 text-amber-400" /> Tecilli Tahsilat Ödeme Planı</div>
             <p className="text-[11px] text-gray-400">Kartında tecilli taksit planı kayıtlı müşteriler. Taksit vadesinden <b className="text-amber-200">bir gün önce</b> hatırlatma mesajı gider (vade günü beyan ödemesi varsa tek mesajda birleşir). Kırmızı etiketli müşterilere mesaj gitmez: kutuyu işaretleyip seçili listeye ekleyin veya müşteri kartındaki “Tecilli Tahsilat” anahtarını açın.</p>
           </div>
-          <span className="shrink-0 rounded-full border border-amber-600/40 bg-amber-950/50 px-2.5 py-1 text-[11px] text-amber-200">{(veri.tecilliPlanlari || []).length} müşteri</span>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <span className="rounded-full border border-amber-600/40 bg-amber-950/50 px-2.5 py-1 text-[11px] text-amber-200">{(veri.tecilliPlanlari || []).length} müşteri</span>
+            <input ref={tecilliPdfInputRef} type="file" accept=".pdf,application/pdf" multiple className="hidden" onChange={(e) => pdfSecildi(e.target.files)} />
+            <button
+              type="button"
+              onClick={() => tecilliPdfInputRef.current?.click()}
+              disabled={!!tecilliYukleme}
+              title="GİB “Tecil Edilen Borçların Ödeme Planı” PDF(ler)ini seçin — taksitler ayıştırılır, VKN ile müşteriye eşlenir, PDF saklanır"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-100 transition hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              {tecilliYukleme ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} Ödeme Planı Yükle (PDF)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTecilliAdayAcik(v => !v)}
+              disabled={!!tecilliYukleme}
+              title="VPS yardımcısı Dijital Vergi Dairesi’nde müşterinin “Tecil Başvurularım → Tecil Dosyalarım” ekranındaki TÜM ödeme planı PDF’lerini indirir"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <Globe className="h-3.5 w-3.5" /> Otomatik Sorgu (Dijital Vergi Dairesi)
+            </button>
+          </div>
         </div>
+
+        {tecilliYukleme && (
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            <span>{tecilliYukleme.mesaj}{tecilliYukleme.yuzde ? ` — %${tecilliYukleme.yuzde}` : ''}</span>
+          </div>
+        )}
+
+        {tecilliAdayAcik && (
+          <div className="mb-2 rounded-xl border border-emerald-700/40 bg-emerald-950/30 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="max-w-[560px] text-[11px] text-emerald-100">
+                <b>Dijital Vergi Dairesi’nden çekilecek müşteriler</b> — kartında DVS kullanıcı bilgisi kayıtlı açık müşteriler. Seçilen her müşteri için VPS yardımcısı DVS’ye giriş yapar, <b>Tecil Dosyalarım</b> ekranındaki tüm “Ödeme Planı” PDF’lerini indirir ve plana işler.
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setTecilliAdaySecim((veri.tecilliAdaylar || []).map(a => a.clientId))} className="rounded-lg border border-emerald-600/40 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/15">Tümü</button>
+                <button type="button" onClick={() => setTecilliAdaySecim((veri.tecilliAdaylar || []).filter(a => a.planVar).map(a => a.clientId))} className="rounded-lg border border-emerald-600/40 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/15">Planı olanlar</button>
+                <button type="button" onClick={() => setTecilliAdaySecim([])} className="rounded-lg border border-emerald-600/40 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/15">Temizle</button>
+              </div>
+            </div>
+            {!(veri.tecilliAdaylar || []).length ? (
+              <p className="py-2 text-center text-[11px] text-emerald-200/60">Kaydında Dijital Vergi Dairesi kullanıcı bilgisi bulunan açık müşteri yok. Önce müşteri kartına DVS kullanıcı adı/şifresini girin.</p>
+            ) : (
+              <div className="max-h-56 divide-y divide-emerald-900/40 overflow-y-auto rounded-lg border border-emerald-800/40 bg-emerald-950/40">
+                {(veri.tecilliAdaylar || []).map(a => {
+                  const isSecili = tecilliAdaySecim.some(id => String(id) === String(a.clientId))
+                  return (
+                    <button key={a.clientId} type="button" onClick={() => setTecilliAdaySecim(prev => isSecili ? prev.filter(id => String(id) !== String(a.clientId)) : [...prev, a.clientId])} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-gray-200 hover:bg-emerald-500/10">
+                      {isSecili ? <CheckSquare className="h-3.5 w-3.5 shrink-0 text-emerald-400" /> : <Square className="h-3.5 w-3.5 shrink-0 text-gray-400" />}
+                      <span className="min-w-0 flex-1 truncate">{a.ad}</span>
+                      {a.planVar && <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-200">planı var</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-gray-400">{tecilliAdaySecim.length} müşteri seçildi — sorgular sırayla çalışır (müşteri başına ~1-4 dk)</span>
+              <button
+                type="button"
+                onClick={() => dvdCek(tecilliAdaySecim)}
+                disabled={!tecilliAdaySecim.length || !!tecilliYukleme}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-semibold text-emerald-100 transition hover:bg-emerald-500/35 disabled:opacity-50"
+              >
+                <Globe className="h-3.5 w-3.5" /> Ödeme Planlarını İndir ve Yükle
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tecilliBekleyen.length > 0 && (
+          <div className="mb-2 space-y-2 rounded-xl border border-red-500/40 bg-red-950/20 p-3">
+            <div className="text-[11px] font-medium text-red-200">Şu PDF’ler VKN ile otomatik eşleşmedi — müşteriye elle seçin:</div>
+            {tecilliBekleyen.map((p, index) => (
+              <div key={index} className="rounded-lg border border-red-700/40 bg-red-950/30 p-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-red-300" />
+                  <span className="min-w-0 flex-1 truncate text-gray-100">{p.pdf?.ad || 'PDF'}</span>
+                  <span className="text-gray-400">{(p.belgeler || []).map(b => b.belgeNo).filter(Boolean).join(', ') || 'belge no okunamadı'}</span>
+                  <span className="text-gray-400">VKN: {p.vkn || '-'}</span>
+                  <button type="button" onClick={() => setTecilliBekleyen(prev => prev.filter((_, i) => i !== index))} className="text-gray-400 hover:text-white" title="Vazgeç"><XCircle className="h-3.5 w-3.5" /></button>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                  <input
+                    value={p.arama || ''}
+                    onChange={(e) => bekleyenAra(index, e.target.value)}
+                    placeholder="Müşteri adı / unvan / VKN ile ara…"
+                    className="min-w-0 flex-1 rounded-lg border border-red-700/40 bg-red-950/40 px-2 py-1 text-[11px] text-gray-100 placeholder-gray-500 outline-none focus:border-red-400"
+                  />
+                  {p.ariyor && <Loader2 className="h-3.5 w-3.5 animate-spin text-gray-400" />}
+                </div>
+                {p.aramaHata && <div className="mt-1 text-[10px] text-red-300">{p.aramaHata}</div>}
+                {(p.adaylar || []).length > 0 && (
+                  <div className="mt-1.5 max-h-32 divide-y divide-red-900/40 overflow-y-auto rounded-lg border border-red-800/40 bg-red-950/40">
+                    {p.adaylar.map(a => (
+                      <button key={a.id} type="button" onClick={() => bekleyeniKaydet(index, a)} className="flex w-full items-center gap-2 px-2 py-1 text-left text-[11px] text-gray-200 hover:bg-red-500/15">
+                        <span className="min-w-0 flex-1 truncate">{a.company || a.name}</span>
+                        <span className="shrink-0 text-gray-500">{a.vkn || a.tc || ''}</span>
+                        {a.close_date && <span className="shrink-0 rounded bg-gray-500/20 px-1 text-[9px] text-gray-400">kapalı</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {(!veri.tecilliPlanlari || veri.tecilliPlanlari.length === 0) ? (
           <div className="rounded-xl border border-dashed border-amber-600/40 p-5 text-center text-xs text-amber-200/70">
             Henüz tecilli ödeme planı kayıtlı müşteri yok.<br />
-            Eklemek için: <b>Müşteri Kartı → Tecilli Tahsilat → Var</b> seçip vergi dairesinden taksit planını içe aktarın; plan burada otomatik görünür.
+            Yukarıdaki <b>Ödeme Planı Yükle (PDF)</b> ile GİB çıktısını yükleyin veya <b>Otomatik Sorgu (Dijital Vergi Dairesi)</b> ile taksit planlarını doğrudan indirin.
           </div>
         ) : (
           <div className="space-y-2">
             {(veri.tecilliPlanlari || []).map(t => {
               const acik = tecilliGenis === t.clientId
               const uyari = !t.secili || !t.kartAcik
+              const pdfVar = (t.belgeler || []).some(b => b.pdfVar)
+              const gonderiliyor = tecilliGonderim && String(tecilliGonderim.clientId) === String(t.clientId)
               return (
                 <div key={t.clientId} className={`rounded-xl border p-0 ${uyari ? 'border-red-500/30 bg-red-950/10' : 'border-amber-700/30 bg-amber-900/10'}`}>
                   <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
@@ -523,6 +865,28 @@ export default function OtomatikMesajSekmesi() {
                       </span>
                     )}
                     <span className="shrink-0 text-gray-400">{t.kalanAdet} taksit · ₺ {paraTl(t.kalanTutar)}</span>
+                    {pdfVar && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => tecilliGonder(t.clientId, 'whatsapp')}
+                          disabled={!!tecilliGonderim}
+                          title="Kayıtlı ödeme planı PDF’lerini WhatsApp ile gönder"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-green-600/40 bg-green-900/30 px-2 py-1 text-[11px] text-green-200 hover:bg-green-800/50 disabled:opacity-50"
+                        >
+                          {gonderiliyor && tecilliGonderim.kanal === 'whatsapp' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageCircle className="h-3.5 w-3.5" />} WhatsApp
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => tecilliGonder(t.clientId, 'mail')}
+                          disabled={!!tecilliGonderim}
+                          title="Kayıtlı ödeme planı PDF’lerini e-posta ile gönder"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-600/40 bg-sky-900/30 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-800/50 disabled:opacity-50"
+                        >
+                          {gonderiliyor && tecilliGonderim.kanal === 'mail' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />} E-posta
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setTecilliGenis(acik ? null : t.clientId)}
@@ -535,14 +899,50 @@ export default function OtomatikMesajSekmesi() {
                     <div className="space-y-2 border-t border-amber-800/30 px-3 py-2">
                       {t.belgeler.map((b, bi) => (
                         <div key={bi}>
-                          <div className="text-[11px] font-medium text-amber-200/90">{[b.vergiDairesi, b.belgeNo].filter(Boolean).join(' · ') || 'Belge'}</div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-amber-200/90">
+                            <span>{[b.vergiDairesi, b.belgeNo].filter(Boolean).join(' · ') || 'Belge'}</span>
+                            {b.pdfVar ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => tecilliPdfGoster(t.clientId, b.belgeNo)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-700/40 bg-amber-900/40 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-800/60"
+                                  title="Yüklenen ödeme planı PDF’ini gör"
+                                >
+                                  <FileText className="h-3 w-3" /> PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => tecilliGonder(t.clientId, 'whatsapp', b.belgeNo)}
+                                  disabled={!!tecilliGonderim}
+                                  className="inline-flex items-center gap-1 rounded-md border border-green-700/40 bg-green-900/30 px-1.5 py-0.5 text-[10px] text-green-200 hover:bg-green-800/50 disabled:opacity-50"
+                                  title="Bu belgenin PDF’ini WhatsApp ile gönder"
+                                >
+                                  <MessageCircle className="h-3 w-3" /> WA
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => tecilliGonder(t.clientId, 'mail', b.belgeNo)}
+                                  disabled={!!tecilliGonderim}
+                                  className="inline-flex items-center gap-1 rounded-md border border-sky-700/40 bg-sky-900/30 px-1.5 py-0.5 text-[10px] text-sky-200 hover:bg-sky-800/50 disabled:opacity-50"
+                                  title="Bu belgenin PDF’ini e-posta ile gönder"
+                                >
+                                  <Mail className="h-3 w-3" /> Mail
+                                </button>
+                                {b.pdfAd && <span className="text-[10px] font-normal text-gray-500">{b.pdfAd}</span>}
+                              </>
+                            ) : (
+                              <span className="text-[10px] font-normal text-gray-500">PDF yok — “Ödeme Planı Yükle (PDF)” veya otomatik sorgu ile yükleyin</span>
+                            )}
+                          </div>
                           <div className="mt-1 overflow-hidden rounded-lg border border-amber-800/30">
                             {b.taksitler.map((tak, ti) => {
                               const gecen = tak.vade && tak.vade < (veri.bugun || '')
                               return (
-                                <div key={ti} className={`flex items-center gap-3 px-2.5 py-1 text-[11px] ${gecen ? 'text-gray-500 line-through' : ti === 0 ? 'text-gray-200' : 'text-gray-300'} ${ti % 2 ? 'bg-amber-950/20' : ''}`}>
+                                <div key={ti} className={`flex items-center gap-3 px-2.5 py-1 text-[11px] ${tak.odenen ? 'text-green-500/80' : gecen ? 'text-gray-500 line-through' : ti === 0 ? 'text-gray-200' : 'text-gray-300'} ${ti % 2 ? 'bg-amber-950/20' : ''}`}>
                                   <span className="w-20 shrink-0">{tak.no ? `${tak.no}. taksit` : 'Taksit'}</span>
                                   <span className="w-24 shrink-0">{tak.vade ? new Date(`${tak.vade}T00:00:00`).toLocaleDateString('tr-TR') : '-'}</span>
+                                  {tak.odenen && <span className="shrink-0 rounded bg-green-500/15 px-1.5 py-0.5 text-[9px] text-green-300">Ödendi</span>}
                                   <span className="ml-auto shrink-0 tabular-nums">₺ {paraTl(tak.tutar)}</span>
                                 </div>
                               )
@@ -550,7 +950,7 @@ export default function OtomatikMesajSekmesi() {
                           </div>
                         </div>
                       ))}
-                      {t.gecenAdet > 0 && <p className="text-[10px] text-gray-500">{t.gecenAdet} taksit vadesi geçtiği için listeden düşüldü (üstü çizili gösterilir).</p>}
+                      {t.gecenAdet > 0 && <p className="text-[10px] text-gray-500">{t.gecenAdet} taksit vadesi geçtiği için kalan toplamdan düşüldü (üstü çizili gösterilir).</p>}
                     </div>
                   )}
                 </div>

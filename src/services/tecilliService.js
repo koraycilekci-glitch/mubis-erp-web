@@ -93,8 +93,11 @@ export function tecilliPlanMetindenOku(metin) {
   return belgeler
 }
 
-// File/Blob -> PDF metni (pdfjs, tarayici tarafinda)
-export async function tecilliPlanPdfOku(file) {
+// File/Blob -> PDF metni (pdfjs, tarayici tarafinda).
+// pdfjs maddeleri igerik akis sirasiyla verir; GIB PDF'lerinde bu gorsel
+// satir sirasiyla AYNI degil. Metin, kordinatlarla satirlara gruplanip
+// (y sirasi, soldan saga) dondurulur.
+async function pdfMetni(file) {
   const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs')
   if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
     const worker = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
@@ -106,13 +109,105 @@ export async function tecilliPlanPdfOku(file) {
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p)
     const tc = await page.getTextContent()
-    metin += tc.items.map(it => it.str).join(' ') + '\n'
+    const satirlar = new Map()
+    for (const it of tc.items) {
+      if (!it.str || !it.str.trim()) continue
+      const y = Math.round(it.transform[5] / 3)
+      if (!satirlar.has(y)) satirlar.set(y, [])
+      satirlar.get(y).push({ x: it.transform[4], s: it.str.trim() })
+    }
+    metin += [...satirlar.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([, parca]) => parca.sort((a, b) => a.x - b.x).map(p2 => p2.s).join(' '))
+      .join('\n') + '\n'
   }
+  return metin
+}
+
+export async function tecilliPlanPdfOku(file) {
+  const metin = await pdfMetni(file)
   const belgeler = tecilliPlanMetindenOku(metin)
   if (!belgeler.length) {
     throw new Error('PDF icinde taksitli borc belgesi bulunamadi. "Borc Taksitli Detay Listesi" ciktisini yukleyin.')
   }
   return belgeler
+}
+
+// ================= "TECİL EDİLEN BORÇLARIN ÖDEME PLANI" (6183 md.48) =================
+// GIB cikti ornegi: "SERİ:B SIRA NO:20 TAHSİLAT GENEL TEBLİĞİ KAPSAMINDA
+// TECİL EDİLEN BORÇLARIN ÖDEME PLANI" — dosya no, VKN, vergi dairesi ve
+// "Taksit No | Taksit Ayları | Son Ödeme Tarihi (GG/AA/YYYY) | Tutar | Faiz | Toplam".
+const TASIL_RE = /^\d{1,3}(?:\.\d{3})*,\d{2}$/
+const TACIL_SATIR_RE = /(?:^|\s)(\d{1,3})\s+([A-Za-zÇĞİÖŞÜçğıöşü]+\/20\d{2})\s+(\d{2})\/(\d{2})\/(20\d{2})\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s+(\d{1,3}(?:\.\d{3})*,\d{2})(?=\s|$)/g
+
+export function tacilOdemePlaniMetindenOku(metin) {
+  const ham = String(metin || '')
+  if (!/TECİL EDİLEN BORÇLARIN|Tecil Dosya Numarası/i.test(ham)) return []
+  // Tek PDF birden fazla tecil dosyasi icerirse her blok "Borçlunun Adı" ile baslar
+  const parcalar = /Borçlunun Adı-Soyadı/i.test(ham) ? ham.split(/(?=Borçlunun Adı-Soyadı)/i) : [ham]
+  const belgeler = []
+  for (const p of parcalar) {
+    const dosyaNo = (p.match(/Tecil Dosya Numarası\D*([0-9A-Za-z]{10,32})/i) || [])[1] || ''
+    const vkn = (p.match(/Vergi Kimlik Numarası\D*(\d{10,11})/i) || [])[1] || ''
+    const unvan = ((p.match(/Unvanı\s*:?\s*:?\s*([\s\S]*?)\s*T\.C\.\/\s*Vergi Kimlik/i) || [])[1] || '')
+      .replace(/\s+/g, ' ').replace(/\s*:\s*$/, '').trim()
+    // Vergi dairesi PDF BASLIGINDA ayri bir satirda yazar
+    // ("034247 MASLAK VERGİ DAİRESİ MÜD."); baslik blok bolunmesinden once
+    // kaldigi icin once blokta, olmazsa tum metinde satir olarak aranir.
+    const vdSatir = (metin) => String(metin || '').split('\n').find(s => /VERG[iİ]\s+DA[iİ]RES[iİ]/i.test(s)) || ''
+    const vdRe = /([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ0-9\-]{2,30})\s+VERG[iİ]/
+    const vdEsleme = vdSatir(p).match(vdRe) || vdSatir(ham).match(vdRe)
+    const vergiDairesi = vdEsleme ? `${vdEsleme[1].trim()} Vergi Dairesi` : ''
+    const müracaat = (p.match(/Tecil Müracaat Tarihi\D*(\d{2}\/\d{2}\/\d{4})/i) || [])[1] || ''
+    const anaBorcEsleme = p.match(/olan\s+([\d.]+,\d{2})\s*TL/i)
+    const gorulen = new Set()
+    const taksitler = []
+    TACIL_SATIR_RE.lastIndex = 0
+    let m
+    while ((m = TACIL_SATIR_RE.exec(p))) {
+      const no = Number(m[1])
+      const [, gg, aa, yyyy] = [null, m[3], m[4], m[5]]
+      const ay = Number(aa), gun = Number(gg)
+      if (!no || no > 240 || ay < 1 || ay > 12 || gun < 1 || gun > 31) continue
+      if (gorulen.has(no)) continue // sayfa tekrarlari / alt toplamlar
+      gorulen.add(no)
+      const asil = tutarOku(m[6])
+      const faiz = tutarOku(m[7])
+      const toplam = TASIL_RE.test(m[8]) ? tutarOku(m[8]) : asil + faiz
+      taksitler.push({
+        no,
+        ay: m[2],
+        vade: `${yyyy}-${aa}-${gg}`,
+        asil, faiz, toplam, tutar: toplam
+      })
+    }
+    if (!taksitler.length) continue
+    taksitler.sort((a, b) => a.no - b.no)
+    belgeler.push({
+      belgeNo: dosyaNo,
+      vergiDairesi,
+      borcluUnvan: unvan,
+      vkn,
+      tecilMüracaatTarihi: müracaat,
+      anaBorc: anaBorcEsleme ? tutarOku(anaBorcEsleme[1]) : 0,
+      taksitSayisi: taksitler.length,
+      toplamTutar: taksitler.reduce((s, t) => s + t.toplam, 0),
+      taksitler,
+      kaynak: 'tecil-odeme-plani'
+    })
+  }
+  return belgeler
+}
+
+// Her iki GIB formatini da dener: once "Tecil Edilen Borclarin Odeme Plani"
+// (GG/AA/YYYY vadeli), sonra "Borc Taksitli Detay Listesi" (YYYYMMDD vadeli).
+export async function tecilPlanPdfOku(file) {
+  const metin = await pdfMetni(file)
+  const belgeler = tacilOdemePlaniMetindenOku(metin)
+  if (belgeler.length) return belgeler
+  const detay = tecilliPlanMetindenOku(metin)
+  if (detay.length) return detay
+  throw new Error('Bu PDF tanınmadı. "Tecil Edilen Borçların Ödeme Planı" veya "Borç Taksitli Detay Listesi" çıktısı yükleyin.')
 }
 
 // Plan kaydet/guncelle: clients.tecilli_tahsilat + tecilli_plan

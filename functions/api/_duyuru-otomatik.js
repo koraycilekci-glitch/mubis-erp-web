@@ -308,7 +308,7 @@ async function logYaz(supabase, log) {
 const MUSTERI_KOLONLARI = 'id, name, company, short_name, phone, whatsapp, phonenumbers, whatsapp_opt_out, close_date, transfer_out_date, open_date, transfer_date, beyan_profile, beyan_durumlari, tecilli_tahsilat, tecilli_plan'
 
 // Tecilli tahsilat planini (clients.tecilli_plan) normalize eder:
-// [{ belgeNo, vergiDairesi, taksitler: [{ no, vade(YYYY-MM-DD), tutar }] }]
+// [{ belgeNo, vergiDairesi, pdfVar, pdfAd, taksitler: [{ no, vade(YYYY-MM-DD), tutar, odenen }] }]
 export function tecilliBelgeler(client) {
   const planDeger = client?.tecilli_plan
   let arr = planDeger
@@ -319,20 +319,28 @@ export function tecilliBelgeler(client) {
   return arr.map(b => ({
     belgeNo: String(b?.belgeNo || '').trim(),
     vergiDairesi: String(b?.vergiDairesi || '').trim(),
+    pdfVar: !!b?.pdfYol,
+    pdfAd: String(b?.pdfAd || '').slice(0, 120),
     taksitler: (Array.isArray(b?.taksitler) ? b.taksitler : [])
-      .map(t => ({ no: t?.no, vade: String(t?.vade || '').slice(0, 10), tutar: Number(t?.toplam ?? t?.tutar ?? 0) || 0 }))
+      .map(t => ({
+        no: t?.no,
+        vade: String(t?.vade || '').slice(0, 10),
+        tutar: Number(t?.toplam ?? t?.tutar ?? 0) || 0,
+        odenen: t?.odenen === true
+      }))
   })).filter(b => b.taksitler.length)
 }
 
 // Tecilli tahsilat planindan (musteri kartindaki tecilli_plan) verilen GUNE
-// denk gelen taksitler. Müşteri kartinda "Tecilli Tahsilat" kapaliysa bos doner.
+// denk gelen taksitler. Müşteri kartinda "Tecilli Tahsilat" kapaliysa bos doner;
+// "Odendi" isaretli taksitler hatirlatmaya girmez.
 export function tecilliVadeTaksitleri(client, sonGunDate) {
   if (client?.tecilli_tahsilat === false) return []
   const hedef = isoGun(sonGunDate)
   const liste = []
   for (const belge of tecilliBelgeler(client)) {
     for (const taksit of belge.taksitler) {
-      if (taksit.vade !== hedef || taksit.tutar <= 0) continue
+      if (taksit.odenen || taksit.vade !== hedef || taksit.tutar <= 0) continue
       liste.push({ belgeNo: belge.belgeNo, vergiDairesi: belge.vergiDairesi, no: taksit.no, tutar: taksit.tutar })
     }
   }
@@ -673,7 +681,7 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     let sonrakiTutar = 0
     for (const b of belgeler) {
       for (const t of b.taksitler) {
-        if (t.tutar <= 0 || !t.vade) continue
+        if (t.odenen || t.tutar <= 0 || !t.vade) continue
         if (t.vade < bugunKey) { gecenAdet += 1; continue }
         kalanAdet += 1
         kalanTutar += t.tutar
@@ -691,6 +699,23 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     })
   }
   tecilliPlanlari.sort((a, b) => String(a.sonrakiVade || '9999-99-99').localeCompare(String(b.sonrakiVade || '9999-99-99')) || a.ad.localeCompare(b.ad, 'tr'))
+
+  // Otomatik sorgu (Dijital Vergi Dairesi) adaylari: DVS kullanici adi/parolasi
+  // kayitli, is aktif musteriler. Arayuz "DVD'den Cek" icin bu listeyi kullanir.
+  let tecilliAdaylar = []
+  try {
+    const { data: adayRows } = await supabase
+      .from('clients')
+      .select('id, name, company, short_name, dvs_username')
+      .not('dvs_username', 'is', null)
+      .is('close_date', null)
+      .limit(600)
+    const planliSet = new Set(tecilliPlanlari.map(t => String(t.clientId)))
+    tecilliAdaylar = (adayRows || [])
+      .filter(r => String(r.dvs_username || '').trim())
+      .map(r => ({ clientId: r.id, ad: musteriAdi(r), planVar: planliSet.has(String(r.id)) }))
+      .sort((a, b) => a.ad.localeCompare(b.ad, 'tr'))
+  } catch { /* aday listesi kritik degil */ }
 
   // Kime ne mesaj gitti: whatsapp_logs (hatirlatma_otomatik) kayitlari.
   // Otomatik gonderim kaydi sifirlansa bile gecmis buradan gorunur.
@@ -740,6 +765,7 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     gruplar,
     seciliBos,
     tecilliPlanlari,
+    tecilliAdaylar,
     gecmis,
     kayitlar: log.kayitlar.slice(0, 60),
     son_calisma: log.son_calisma,

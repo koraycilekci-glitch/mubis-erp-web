@@ -237,6 +237,14 @@ export function hatirlatmaMesaji({ ad, satirlar, imza }) {
 const musteriAdi = (c) => c?.company || c?.name || c?.short_name || `Müşteri #${c?.id}`
 
 // ---- Ayar / log okuma-yazma (app_settings, ofis 1) ----
+export const VARSAYILAN_SAAT = '09:00'
+const saatNormalize = (v) => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '').trim())
+  if (!m) return null
+  const sa = Number(m[1]), dk = Number(m[2])
+  if (sa < 0 || sa > 23 || dk < 0 || dk > 59) return null
+  return `${pad2(sa)}:${pad2(dk)}`
+}
 export async function ayarOku(supabase) {
   const ham = safeObj(await planJsonOku(supabase, DUYURU_AYAR_KEY))
   const secili = Array.isArray(ham.secili) ? [...new Set(ham.secili.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))] : []
@@ -244,6 +252,8 @@ export async function ayarOku(supabase) {
     aktif: ham.aktif === true,
     secili,
     imza: typeof ham.imza === 'string' && ham.imza.trim() ? ham.imza : VARSAYILAN_IMZA,
+    // Gonderim saati (TR): hatirlatma gunu bu saatten sonraki ilk kontrolde gonderilir. Varsayilan 09:00.
+    gonderimSaati: saatNormalize(ham.gonderimSaati) || VARSAYILAN_SAAT,
     guncelleme: ham.guncelleme || null
   }
 }
@@ -252,6 +262,7 @@ export async function ayarYaz(supabase, ayar) {
     aktif: ayar.aktif === true,
     secili: Array.isArray(ayar.secili) ? [...new Set(ayar.secili.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))] : [],
     imza: String(ayar.imza || VARSAYILAN_IMZA),
+    gonderimSaati: saatNormalize(ayar.gonderimSaati) || VARSAYILAN_SAAT,
     guncelleme: new Date().toISOString()
   }
   const ok = await planJsonYaz(supabase, DUYURU_AYAR_KEY, yazilacak)
@@ -335,8 +346,13 @@ async function whatsappGonder(env, ayar, telefon, mesaj) {
 export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, secenekler = {}) {
   const zaman = zamanGirdi || trZaman()
   const ayar = await ayarOku(supabase)
-  // manuel: elle "Simdi Gonder" — otomatik anahtar kapali olsa da calisir
+  // manuel: elle "Simdi Gonder" — otomatik anahtar kapali olsa da, saat beklenmeden calisir
   if (!ayar.aktif && !secenekler.manuel) return { ok: true, atlandi: 'pasif' }
+  // Gonderim saati: hatirlatma gunu, ayarda belirtilen saatten (varsayilan 09:00 TR)
+  // sonraki ilk tetikleyicide gonderilir. Once tetiklenirse saat gelince gonderilir.
+  if (!secenekler.manuel && zaman.saat < ayar.gonderimSaati) {
+    return { ok: true, atlandi: 'saat-bekleniyor', gonderimSaati: ayar.gonderimSaati, saat: zaman.saat }
+  }
   const secili = Array.isArray(secenekler.sadeceIdler) && secenekler.sadeceIdler.length
     ? secenekler.sadeceIdler.map(Number).filter(n => Number.isSafeInteger(n) && n > 0)
     : ayar.secili
@@ -511,7 +527,9 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     yarin: yarinKey,
     ay: `${AY_ADLARI[F]} ${Y}`,
     ayBasi: isoGun(utc(Y, F, 1)),
-    ayar: { aktif: ayar.aktif, secili: ayar.secili, imza: ayar.imza },
+    ayar: { aktif: ayar.aktif, secili: ayar.secili, imza: ayar.imza, gonderimSaati: ayar.gonderimSaati },
+    gonderimSaati: ayar.gonderimSaati,
+    varsayilanSaat: VARSAYILAN_SAAT,
     gruplar,
     seciliBos,
     kayitlar: log.kayitlar.slice(0, 60),

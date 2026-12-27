@@ -53,6 +53,7 @@ export default function OtomatikMesajSekmesi() {
   const [arama, setArama] = useState('')
   const [onizleme, setOnizleme] = useState(null) // `${clientId}|${sonGun}`
   const [imza, setImza] = useState('')
+  const [saat, setSaat] = useState('09:00')
   const kayitZamanlayiciRef = useRef(null)
   const veriRef = useRef(null)
   veriRef.current = veri
@@ -62,7 +63,10 @@ export default function OtomatikMesajSekmesi() {
     try {
       const j = await apiCagir()
       setVeri(j)
-      if (ilk) setImza(j?.ayar?.imza || '')
+      if (ilk) {
+        setImza(j?.ayar?.imza || '')
+        setSaat(j?.ayar?.gonderimSaati || '09:00')
+      }
       setHata('')
     } catch (e) {
       setHata(e?.message || 'Otomatik mesaj ayarları yüklenemedi')
@@ -127,8 +131,13 @@ export default function OtomatikMesajSekmesi() {
   }
 
   const imzaKaydet = async () => {
-    const ok = await ayarKaydet({ imza }, 'imza')
-    if (ok) { await yukle(); setSonuc({ tip: 'bilgi', mesaj: 'İmza kaydedildi; önizlemeler güncellendi.' }) }
+    const ok = await ayarKaydet({ imza, gonderimSaati: saat }, 'imza')
+    if (ok) {
+      veriRef.current && setImza(veriRef.current.ayar?.imza || imza)
+      await yukle()
+      setSaat(saat)
+      setSonuc({ tip: 'bilgi', mesaj: `Kaydedildi. Otomatik hatırlatmalar her hatırlatma günü saat ${saat}'ten sonraki ilk kontrolde gönderilir; önizlemeler güncellendi.` })
+    }
   }
 
   const simdiGonder = async () => {
@@ -195,8 +204,8 @@ export default function OtomatikMesajSekmesi() {
           <div>
             <div className="text-white font-semibold">Otomatik hatırlatma mesajları</div>
             <p className="text-xs text-gray-400 mt-0.5 leading-relaxed">
-              Açık olduğunda seçili müşterilere, ayın vergi takvimine göre <b className="text-gray-200">son ödeme gününden bir gün önce</b> WhatsApp hatırlatma mesajı gönderilir.
-              İstanbul sunucusundaki yardımcı program her gün kontrol eder; MUBİS kapalıyken de gönderilir.
+              Açık olduğunda seçili müşterilere, ayın vergi takvimine göre <b className="text-gray-200">son ödeme gününden bir gün önce</b>, her gün saat <b className="text-gray-200">{veri.ayar?.gonderimSaati || '09:00'}</b>&apos;te WhatsApp hatırlatma mesajı gönderilir.
+              İstanbul sunucusundaki yardımcı program her dakika kontrol eder; MUBİS kapalıyken de gönderilir.
             </p>
           </div>
         </div>
@@ -233,7 +242,9 @@ export default function OtomatikMesajSekmesi() {
                 <Clock className="mr-1 inline h-3.5 w-3.5" />
                 Bugün son ödeme günü <b>yarın</b> olan hatırlatma{bugunkuGruplar.length > 1 ? 'lar' : ''}:
                 {bugunkuGruplar.map(g => <span key={g.sonGun} className="ml-1 font-semibold">{g.sonGunMetni} — {g.etiket}</span>)}
-                {aktif ? ' Otomatik gönderim açık; gün içinde kendiliğinden gönderilir.' : ' Otomatik gönderim KAPALI; göndermek için aşağıdaki düğmeyi kullanın.'}
+                {aktif
+                  ? ` Otomatik gönderim açık; bugün saat ${veri.ayar?.gonderimSaati || '09:00'}'ten sonra (veya saati geçtiyse en kısa sürede) kendiliğinden gönderilir.`
+                  : ' Otomatik gönderim KAPALI; göndermek için aşağıdaki düğmeyi kullanın.'}
               </p>
             ) : (
               <p className="mt-1 text-xs text-blue-300/70">Bugün için son ödeme günü yarın olan bir vade bulunmuyor. Hatırlatmalar her vadeden bir gün önce gönderilir.</p>
@@ -262,18 +273,34 @@ export default function OtomatikMesajSekmesi() {
         )}
       </div>
 
-      {/* MESAJ IMZASI */}
+      {/* MESAJ IMZASI + GONDERIM SAATI */}
       <div className="rounded-2xl border border-blue-800/30 bg-blue-900/20 p-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-sm font-medium text-white">Mesaj imzası</div>
-            <p className="text-[11px] text-gray-400">Tüm hatırlatma mesajlarının sonuna eklenir (her satır ayrı satır olur).</p>
+            <div className="text-sm font-medium text-white">Mesaj imzası ve gönderim saati</div>
+            <p className="text-[11px] text-gray-400">İmza tüm hatırlatma mesajlarının sonuna eklenir (her satır ayrı satır olur). Otomatik mesajlar her hatırlatma günü belirtilen saatten sonraki ilk kontrolde (dakikalar içinde) gönderilir.</p>
           </div>
-          <button type="button" onClick={imzaKaydet} disabled={!!islem || imza.trim() === String(veri.ayar?.imza || '').trim()} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40">
-            <Save className="h-3.5 w-3.5" /> İmzayı Kaydet
+          <button
+            type="button"
+            onClick={imzaKaydet}
+            disabled={!!islem || (imza.trim() === String(veri.ayar?.imza || '').trim() && saat === String(veri.ayar?.gonderimSaati || '09:00'))}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40"
+          >
+            <Save className="h-3.5 w-3.5" /> Kaydet
           </button>
         </div>
         <textarea value={imza} onChange={e => setImza(e.target.value)} rows={2} className="w-full resize-y rounded-lg border border-blue-700/50 bg-blue-950/50 px-3 py-2 text-sm text-white focus:border-yellow-400 focus:outline-none" />
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <label className="text-xs font-medium text-blue-200" htmlFor="otomatik-gonderim-saati">Otomatik gönderim saati (Türkiye):</label>
+          <input
+            id="otomatik-gonderim-saati"
+            type="time"
+            value={saat}
+            onChange={e => setSaat(e.target.value || '09:00')}
+            className="rounded-lg border border-blue-700/50 bg-blue-950/50 px-2.5 py-1.5 text-sm text-white focus:border-yellow-400 focus:outline-none [color-scheme:dark]"
+          />
+          <span className="text-[11px] text-gray-400">Varsayılan: 09:00. Gece yarısı gönderim olmasın diye sabah saatini seçebilirsiniz.</span>
+        </div>
       </div>
 
       {/* BU AYIN TAKVIMI + MUSTERI SECIMI */}

@@ -41,11 +41,12 @@ export async function onRequestPost({ env, request }) {
     const yeni = {
       aktif: govde.aktif !== undefined ? govde.aktif === true : mevcut.aktif,
       secili: Array.isArray(govde.secili) ? govde.secili : mevcut.secili,
-      imza: typeof govde.imza === 'string' && govde.imza.trim() ? govde.imza : mevcut.imza
+      imza: typeof govde.imza === 'string' && govde.imza.trim() ? govde.imza : mevcut.imza,
+      gonderimSaati: typeof govde.gonderimSaati === 'string' && govde.gonderimSaati.trim() ? govde.gonderimSaati : mevcut.gonderimSaati
     }
     const yazilan = await ayarYaz(supabase, yeni)
     if (!yazilan) return json({ ok: false, error: 'Ayar kaydedilemedi' }, 500)
-    return json({ ok: true, ayar: { aktif: yazilan.aktif, secili: yazilan.secili, imza: yazilan.imza } })
+    return json({ ok: true, ayar: { aktif: yazilan.aktif, secili: yazilan.secili, imza: yazilan.imza, gonderimSaati: yazilan.gonderimSaati } })
   }
 
   if (aksiyon === 'gonder') {

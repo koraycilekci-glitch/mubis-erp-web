@@ -181,7 +181,13 @@ export function kalemGecerliMi(client, v) {
   }
   if (!donemGecerli(client, v.MY, v.M)) return false
   if (v.tur === 'kdv') return profilAcik(profile, 'kdv', v.M).active
-  if (v.tur === 'kdv2') return profilAcik(profile, 'kdv2', v.M).active
+  // KDV2 opt-in turdur (AylikBeyanTakip kdv2ProfilAktifMi ile ayni): beyan
+  // profilinde o ay icin ACIKCA secili degilse KDV2 yukumlulugu yoktur.
+  // (Eski varsayilan "profil kaydi yoksa aktif" kurali KDV2'ye uygulanmaz.)
+  if (v.tur === 'kdv2') {
+    const md = profile.kdv2?.[v.M]
+    return !!(md && md.active !== false && md.period !== 'yok')
+  }
   if (v.tur === 'muhtasar') return muhtasarAylikMi(profile.muhtasar, v.M)
   if (v.tur === 'poset') {
     const md = profile.poset?.[v.M]

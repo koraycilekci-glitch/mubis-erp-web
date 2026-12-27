@@ -123,8 +123,12 @@ function buAyinYukumlulukleri(client, Y, F) {
   if (profilAcik(profile, 'sgk', M).active) {
     ekle('sgk', 'SGK Bildirgesi', M, MY, beyanSonGunu(Y, F, 26))
     const sgkOdeme = sgkOdemeGunu(Y, F)
-    items.push({ tur: 'sgk_odeme', etiket: 'SGK ve Bağkur ödemesi', gun: sgkOdeme })
+    items.push({ tur: 'sgk_odeme', etiket: 'SGK Primi', gun: sgkOdeme })
   }
+  // BAGKUR: muhasebeci isyeri acmaz; ay sonu primi ayri hatirlatilir
+  // (musteri kartinda BAGKUR = Var ise, SGK beyanindan bagimsiz).
+  const bagkurAcik = dm._bagkur === true || dm._bagkur === 'var' || String(dm._bagkur).toLowerCase() === 'true'
+  if (bagkurAcik) items.push({ tur: 'bagkur_odeme', etiket: 'Bağ-Kur Primi', gun: sgkOdemeGunu(Y, F) })
   const muht = profilAcik(profile, 'muhtasar', M)
   if (muht.active && muht.period === 'aylik') ekle('muhtasar', 'Muhtasar Beyannamesi', M, MY, beyanSonGunu(Y, F, 26))
 

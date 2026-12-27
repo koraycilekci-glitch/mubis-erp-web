@@ -5,7 +5,9 @@
 // (beyan_profile) mükellefiyetlere gore belirlenir:
 //   KDV (ayin 28'i), KDV2 (25'i), aylik Muhtasar (26'si), Poset (25'i),
 //   Gecici Vergi (17'si), SGK Sigorta Primi (ay sonu), BAGKUR Primi (ay sonu,
-//   musteri kartinda BAGKUR = Var ise; beyan_durumlari._bagkur === true).
+//   musteri kartinda BAGKUR = Var ise; beyan_durumlari._bagkur === true),
+//   Tecilli Tahsilat (tecilli_plan taksit vadesi gelen gun; musteri kartinda
+//   "Tecilli Tahsilat" aciksa). Ayni gun gelen kalemler tek mesajda birlesir.
 //
 // Ayarlar (app_settings, ofis 1): duyuru_otomatik_v1
 //   { aktif:boolean, secili:[clientId...], imza:'...', guncelleme:iso }
@@ -31,9 +33,10 @@ export const KALEM_ETIKETLERI = {
   poset: 'Poşet',
   gecici_vergi: 'Geçici Vergi',
   sgk: 'Sigorta Primi',
-  bagkur: 'BAGKUR Primi'
+  bagkur: 'BAGKUR Primi',
+  tecilli: 'Tecilli Tahsilat'
 }
-const KALEM_SIRASI = ['kdv', 'kdv2', 'muhtasar', 'poset', 'gecici_vergi', 'sgk', 'bagkur']
+const KALEM_SIRASI = ['kdv', 'kdv2', 'muhtasar', 'poset', 'gecici_vergi', 'sgk', 'bagkur', 'tecilli']
 
 // ---- Tatil / is gunu yardimcilari (UTC uzerinden; sunucu saat diliminden bagimsiz) ----
 const RESMI_TATILLER = {
@@ -302,7 +305,53 @@ async function logYaz(supabase, log) {
   })
 }
 
-const MUSTERI_KOLONLARI = 'id, name, company, short_name, phone, whatsapp, phonenumbers, whatsapp_opt_out, close_date, transfer_out_date, open_date, transfer_date, beyan_profile, beyan_durumlari'
+const MUSTERI_KOLONLARI = 'id, name, company, short_name, phone, whatsapp, phonenumbers, whatsapp_opt_out, close_date, transfer_out_date, open_date, transfer_date, beyan_profile, beyan_durumlari, tecilli_tahsilat, tecilli_plan'
+
+// Tecilli tahsilat planindan (musteri kartindaki tecilli_plan) verilen GUNE
+// denk gelen taksitler. Müşteri kartinda "Tecilli Tahsilat" kapaliysa bos doner.
+export function tecilliVadeTaksitleri(client, sonGunDate) {
+  if (client?.tecilli_tahsilat === false) return []
+  const planDeger = client?.tecilli_plan
+  const belgeler = Array.isArray(planDeger) ? planDeger : (Array.isArray(safeObj(planDeger).belgeler) ? safeObj(planDeger).belgeler : [])
+  const hedef = isoGun(sonGunDate)
+  const liste = []
+  for (const belge of belgeler) {
+    const taksitler = Array.isArray(belge?.taksitler) ? belge.taksitler : []
+    for (const taksit of taksitler) {
+      const vade = String(taksit?.vade || '').slice(0, 10)
+      if (vade !== hedef) continue
+      const tutar = Number(taksit?.toplam ?? taksit?.tutar ?? 0) || 0
+      if (tutar <= 0) continue
+      liste.push({
+        belgeNo: String(belge?.belgeNo || '').trim(),
+        vergiDairesi: String(belge?.vergiDairesi || '').trim(),
+        no: taksit?.no, tutar
+      })
+    }
+  }
+  return liste
+}
+const tecilliPara = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+export function tecilliVadeSatiri(sonGunDate, taksitler) {
+  if (!taksitler.length) return ''
+  const detaylar = taksitler.map(t => {
+    const once = [t.vergiDairesi, t.belgeNo].filter(Boolean).join(' ')
+    return `${once ? once + ' ' : ''}${t.no ? t.no + '. taksit' : 'taksit'} ${tecilliPara(t.tutar)} TL`
+  })
+  const toplam = taksitler.reduce((s, t) => s + t.tutar, 0)
+  const tarih = `${sonGunDate.getUTCDate()} ${AY_ADLARI[sonGunDate.getUTCMonth()]} ${GUN_ADLARI[sonGunDate.getUTCDay()]}`
+  return `${tarih} tecilli tahsilat ödemesi (${birlestirVe(detaylar)} — toplam ${tecilliPara(toplam)} TL) son günüdür.`
+}
+// Vade satirlari: normal kalemler + tecilli taksitleri (tek mesajda birlestirilir)
+function mesajSatirlari(sonGunDate, kalemler, teciller) {
+  const satirlar = []
+  if (kalemler.length) satirlar.push(vadeSatiri(sonGunDate, kalemler))
+  if (teciller.length) satirlar.push(tecilliVadeSatiri(sonGunDate, teciller))
+  return satirlar
+}
+function kalemAdlariBirlestir(kalemler, teciller) {
+  return [...kalemler.map(k => k.etiket), ...(teciller.length ? [KALEM_ETIKETLERI.tecilli] : [])]
+}
 
 // ---- WhatsApp gonderim (VPS yardimcisi / Meta API) ----
 async function ayarlariYukle(supabase) {
@@ -455,7 +504,8 @@ async function duyuruOtomatikCalistirGovde(env, supabase, zaman, secenekler, sec
   for (const c of clients) {
     if (!musteriAktifMi(c, zaman)) continue
     const kalemler = mukellefVadeKalemleri(c, yarin)
-    if (!kalemler.length) continue
+    const teciller = tecilliVadeTaksitleri(c, yarin)
+    if (!kalemler.length && !teciller.length) continue
     const ad = musteriAdi(c)
     const anahtar = `${c.id}|${yarinKey}`
     const oncekiDurum = claimDurumu(gonderilen[anahtar])
@@ -467,8 +517,8 @@ async function duyuruOtomatikCalistirGovde(env, supabase, zaman, secenekler, sec
     if (!telefonlar.length) { atlananlar.push({ clientId: c.id, ad, neden: 'telefon-yok' }); continue }
     // Butce dolduysa gonderime baslamadan birak; sonraki tetikte devam eder
     if (Date.now() - baslangic > BUTCE_MS) { butceDoldu = true; sirada += 1; continue }
-    const mesaj = hatirlatmaMesaji({ ad, satirlar: [vadeSatiri(yarin, kalemler)], imza: ayar.imza })
-    const kalemAdlari = kalemler.map(k => k.etiket)
+    const mesaj = hatirlatmaMesaji({ ad, satirlar: mesajSatirlari(yarin, kalemler, teciller), imza: ayar.imza })
+    const kalemAdlari = kalemAdlariBirlestir(kalemler, teciller)
     planlananAdet += 1
     gonderilen[anahtar] = 'claim:' + new Date().toISOString()
     // Claim'i hemen kalici yaz (eszamanli ikinci tetik gormeden yola cikmasin)
@@ -563,8 +613,10 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     for (const c of clients) {
       if (!musteriAktifMi(c, zaman)) continue
       const kalemler = mukellefVadeKalemleri(c, sonGun)
-      if (!kalemler.length) continue
+      const teciller = tecilliVadeTaksitleri(c, sonGun)
+      if (!kalemler.length && !teciller.length) continue
       kalemler.forEach(k => gunKalemleri.add(k.tur))
+      if (teciller.length) gunKalemleri.add('tecilli')
       const anahtar = `${c.id}|${sonGunKey}`
       const tels = whatsappNumaralari(c)
       musteriler.push({
@@ -573,8 +625,8 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
         bagkur: bagkurVar(c),
         whatsappOptOut: !!c.whatsapp_opt_out,
         telefonlar: tels,
-        kalemler: kalemler.map(k => k.etiket),
-        mesaj: hatirlatmaMesaji({ ad: musteriAdi(c), satirlar: [vadeSatiri(sonGun, kalemler)], imza: ayar.imza }),
+        kalemler: kalemAdlariBirlestir(kalemler, teciller),
+        mesaj: hatirlatmaMesaji({ ad: musteriAdi(c), satirlar: mesajSatirlari(sonGun, kalemler, teciller), imza: ayar.imza }),
         gonderildi: typeof log.gonderilen[anahtar] === 'string' && !/^(claim|hata):/.test(log.gonderilen[anahtar]),
         gonderimZamani: typeof log.gonderilen[anahtar] === 'string' && !/^(claim|hata):/.test(log.gonderilen[anahtar]) ? log.gonderilen[anahtar] : null
       })

@@ -90,7 +90,7 @@ const sonrakiTaksit = (b) => {
     .filter(x => x && x.odenen !== true && new Date(String(x.vade || '') + 'T00:00:00') >= bugun)
     .sort((a, x) => String(a.vade).localeCompare(String(x.vade)))[0]
   if (!t) return null
-  return { no: t.no, vade: formatDateTR(t.vade), tutar: Number(t.toplam ?? t.tutar ?? 0) }
+  return { no: t.no, vade: formatDateTR(t.vade), vadeIso: String(t.vade), tutar: Number(t.toplam ?? t.tutar ?? 0) }
 }
 
 export default function TecilliOdemePlani() {
@@ -99,7 +99,7 @@ export default function TecilliOdemePlani() {
   const [aramaSecim, setAramaSecim] = useState('')
   const [aramaPlan, setAramaPlan] = useState('')
   const [seciliMusteri, setSeciliMusteri] = useState(() => new Set())
-  const [seciliBelge, setSeciliBelge] = useState(() => new Set())
+  const [seciliBelge, setSeciliBelge] = useState(() => new Set()) // secili mukellef (plan grubu) id'leri
   const [tarama, setTarama] = useState(null) // { mesaj, yuzde }
   const [ozet, setOzet] = useState([])
   const [islemSatiri, setIslemSatiri] = useState(null) // gonderim/silme anahteri
@@ -127,11 +127,18 @@ export default function TecilliOdemePlani() {
       .map(b => ({ anahtar: `${c.id}||${b?.belgeNo || ''}`, clientId: c.id, ad: unvan(c), belge: b })))
     .filter(r => r.belge?.belgeNo)
     .sort((a, b) => a.ad.localeCompare(b.ad, 'tr') || String(a.belge.belgeNo).localeCompare(String(b.belge.belgeNo))), [clients])
-  const filtreplanSatirlari = useMemo(() => {
+  // Gruplama mukellef bazinda: tek satirda o mukellefin TUM planlari;
+  // islem kolonunda her plan icin ayri gor/indir simgesi, tek gonder/sil.
+  const planGruplari = useMemo(() => {
+    const m = new Map()
+    planSatirlari.forEach(r => { const k = String(r.clientId); if (!m.has(k)) m.set(k, []); m.get(k).push(r) })
+    return [...m.entries()].map(([clientId, satirlar]) => ({ clientId: Number(clientId), ad: satirlar[0].ad, satirlar }))
+  }, [planSatirlari])
+  const filtreplanGruplari = useMemo(() => {
     const q = aramaPlan.trim().toLocaleLowerCase('tr')
-    if (!q) return planSatirlari
-    return planSatirlari.filter(r => `${r.ad} ${r.belge.belgeNo} ${r.belge.vergiDairesi || ''}`.toLocaleLowerCase('tr').includes(q))
-  }, [planSatirlari, aramaPlan])
+    if (!q) return planGruplari
+    return planGruplari.filter(g => `${g.ad} ${g.satirlar.map(r => `${r.belge.belgeNo} ${r.belge.vergiDairesi || ''}`).join(' ')}`.toLocaleLowerCase('tr').includes(q))
+  }, [planGruplari, aramaPlan])
 
   const toggleMusteri = (id) => setSeciliMusteri(prev => {
     const s = new Set(prev); const k = String(id)
@@ -139,12 +146,12 @@ export default function TecilliOdemePlani() {
     return s
   })
   const tumMusteriSec = (ac) => setSeciliMusteri(ac ? new Set(filtrelimusteriler.map(c => String(c.id))) : new Set())
-  const toggleBelge = (anahtar) => setSeciliBelge(prev => {
-    const s = new Set(prev)
-    if (s.has(anahtar)) s.delete(anahtar); else s.add(anahtar)
+  const toggleBelge = (clientId) => setSeciliBelge(prev => {
+    const s = new Set(prev); const k = String(clientId)
+    if (s.has(k)) s.delete(k); else s.add(k)
     return s
   })
-  const tumBelgeSec = (ac) => setSeciliBelge(ac ? new Set(filtreplanSatirlari.map(r => r.anahtar)) : new Set())
+  const tumBelgeSec = (ac) => setSeciliBelge(ac ? new Set(filtreplanGruplari.map(g => String(g.clientId))) : new Set())
 
   // ── DVS otomatik sorgu (secili musteriler, sirali) ──
   const dvsSorgula = async () => {
@@ -213,7 +220,7 @@ export default function TecilliOdemePlani() {
         }
         await apiCagir({ aksiyon: 'tecilli-ayar', clientId: Number(cid), aktif }, '/api/hatirlatma-cron')
         ok += 1
-      } catch (e) { hatalar.push(`${c ? unvan(c) : '#' + cid}: ${e?.message || 'hata'}`) }
+      } catch (e) { const c2 = clients.find(x => String(x.id) === String(cid)); hatalar.push(`${c2 ? unvan(c2) : '#' + cid}: ${e?.message || 'hata'}`) }
     }
     await Promise.all([yukleAyarlar(), refresh(true)])
     setIslemSatiri(null)
@@ -250,41 +257,42 @@ export default function TecilliOdemePlani() {
     const j = await apiCagir({ aksiyon: 'tecilli-gonder', clientId, kanal, ...(belgeNo ? { belgeNo } : {}) })
     return `${(j.yapilan || []).join(' + ') || kanal} ile ${j.adet} PDF`
   }
-  const satirGonder = async (r, kanal) => {
+  // Tek gonderme simgesi: mukellefin TUM plan PDF'leri tek mesaj akisiyla gider (belgeNo verilmez)
+  const gonderGrup = async (g, kanal) => {
     if (islemSatiri) return
-    setIslemSatiri(r.anahtar)
+    setIslemSatiri('grup:' + g.clientId)
     try {
-      const oz = await gonder(r.clientId, kanal, r.belge.belgeNo)
-      setSonuc({ tip: 'basari', mesaj: `${r.ad} — ${r.belge.belgeNo}: ${oz} gönderildi` })
+      const oz = await gonder(g.clientId, kanal)
+      setSonuc({ tip: 'basari', mesaj: `${g.ad}: ${oz} gönderildi` })
     } catch (e) { setSonuc({ tip: 'hata', mesaj: 'Gönderilemedi: ' + (e?.message || '') }) } finally { setIslemSatiri(null) }
   }
   const topluGonder = async (kanal) => {
     if (islemSatiri || topluDurum) return
-    if (!seciliBelge.size) { setSonuc({ tip: 'hata', mesaj: 'Önce gönderilecek planları seçin.' }); return }
-    const secilenler = planSatirlari.filter(r => seciliBelge.has(r.anahtar))
+    if (!seciliBelge.size) { setSonuc({ tip: 'hata', mesaj: 'Önce gönderilecek mükellefleri seçin.' }); return }
+    const secilenler = planGruplari.filter(g => seciliBelge.has(String(g.clientId)))
     let ok = 0
     const hatalar = []
     for (let i = 0; i < secilenler.length; i++) {
-      const r = secilenler[i]
-      setTopluDurum(`Gönderiliyor ${i + 1}/${secilenler.length}: ${r.ad} — ${r.belge.belgeNo}`)
-      try { await gonder(r.clientId, kanal, r.belge.belgeNo); ok += 1 }
-      catch (e) { hatalar.push(`${r.ad}: ${e?.message || 'hata'}`) }
+      const g = secilenler[i]
+      setTopluDurum(`Gönderiliyor ${i + 1}/${secilenler.length}: ${g.ad}`)
+      try { await gonder(g.clientId, kanal); ok += 1 }
+      catch (e) { hatalar.push(`${g.ad}: ${e?.message || 'hata'}`) }
     }
     setTopluDurum('')
     setSeciliBelge(new Set())
-    setSonuc({ tip: hatalar.length ? 'hata' : 'basari', mesaj: `${ok}/${secilenler.length} ödeme planı ${kanal === 'whatsapp' ? 'WhatsApp' : 'e-posta'} ile gönderildi${hatalar.length ? ` — ${hatalar.join('; ')}` : ''}` })
+    setSonuc({ tip: hatalar.length ? 'hata' : 'basari', mesaj: `${ok}/${secilenler.length} mükellefin planları ${kanal === 'whatsapp' ? 'WhatsApp' : 'e-posta'} ile gönderildi${hatalar.length ? ` — ${hatalar.join('; ')}` : ''}` })
   }
 
-  // ── Silme ──
-  const belgeSil = async (r) => {
+  // ── Silme: tek simge, mükellefin TÜM planlarini (PDF'ler dahil) kaldirir ──
+  const musteriPlanlariSil = async (g) => {
     if (islemSatiri) return
-    if (!window.confirm(`"${r.ad}" — ${r.belge.belgeNo} numaralı ödeme planı (PDF dahil) kalıcı olarak silinsin mi?`)) return
-    setIslemSatiri(r.anahtar)
+    if (!window.confirm(`"${g.ad}" mükellefine ait ${g.satirlar.length} ödeme planı (PDF'ler dahil) kalıcı olarak silinsin mi?`)) return
+    setIslemSatiri('grup:' + g.clientId)
     try {
-      await apiCagir({ aksiyon: 'tecilli-plan-sil', clientId: r.clientId, belgeNo: r.belge.belgeNo })
-      setSeciliBelge(prev => { const s = new Set(prev); s.delete(r.anahtar); return s })
+      await apiCagir({ aksiyon: 'tecilli-plan-sil', clientId: g.clientId })
+      setSeciliBelge(prev => { const s = new Set(prev); s.delete(String(g.clientId)); return s })
       await refresh(true)
-      setSonuc({ tip: 'basari', mesaj: `${r.ad} — ${r.belge.belgeNo} silindi` })
+      setSonuc({ tip: 'basari', mesaj: `${g.ad} — tüm ödeme planları silindi` })
     } catch (e) { setSonuc({ tip: 'hata', mesaj: 'Silinemedi: ' + (e?.message || '') }) } finally { setIslemSatiri(null) }
   }
 
@@ -414,8 +422,8 @@ export default function TecilliOdemePlani() {
       <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
         <div className="px-5 py-4 border-b border-blue-700/30 flex flex-wrap items-center gap-3 justify-between">
           <div>
-            <h2 className="text-white font-semibold text-sm">Kayıtlı Ödeme Planları ({planSatirlari.length})</h2>
-            <p className="text-gray-500 text-[11px]">İndirilen planlar; PDF olarak görüntülenebilir, indirilebilir, WhatsApp/e-posta ile gönderilebilir ve silinebilir.</p>
+            <h2 className="text-white font-semibold text-sm">Kayıtlı Ödeme Planları ({planGruplari.length} mükellef / {planSatirlari.length} plan)</h2>
+            <p className="text-gray-500 text-[11px]">Her mükellef tek satırda; her plan için ayrı görüntüle/indirme simgesi, tek gönderme ve tek silme. E-posta ile gönderim için satırı seçip üstteki düğmeyi kullanın.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => topluGonder('whatsapp')} disabled={!!islemSatiri || !!topluDurum || !seciliBelge.size} className={`${btn} bg-green-700 hover:bg-green-600 text-white`}>
@@ -435,7 +443,7 @@ export default function TecilliOdemePlani() {
           <button onClick={() => tumBelgeSec(true)} className={`${btn} text-blue-300 hover:bg-blue-800/40`}><CheckSquare className="w-3.5 h-3.5" /> Tümünü Seç</button>
           <button onClick={() => tumBelgeSec(false)} className={`${btn} text-gray-400 hover:bg-blue-800/40`}><Square className="w-3.5 h-3.5" /> Temizle</button>
         </div>
-        {filtreplanSatirlari.length === 0 ? (
+        {filtreplanGruplari.length === 0 ? (
           <p className="px-5 py-8 text-center text-gray-500 text-sm">Kayıtlı ödeme planı yok — yukarıdan mükellef seçip “DVS’ten İndir” ile planları çekin.</p>
         ) : (
           <div className="overflow-x-auto">
@@ -446,50 +454,65 @@ export default function TecilliOdemePlani() {
                   <th className="px-2 py-2">Mükellef</th>
                   <th className="px-2 py-2">Vergi Dairesi</th>
                   <th className="px-2 py-2">Belge No</th>
+                  <th className="px-2 py-2 text-right">Plan</th>
                   <th className="px-2 py-2 text-right">Taksit</th>
                   <th className="px-2 py-2 text-right">Toplam</th>
                   <th className="px-2 py-2">Sonraki Taksit</th>
-                  <th className="px-2 py-2">PDF</th>
                   <th className="px-2 py-2 text-right">İşlemler</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-blue-700/20">
-                {filtreplanSatirlari.map(r => {
-                  const b = r.belge
-                  const st = sonrakiTaksit(b)
-                  const gonderilebilir = !!(b.pdfYol || b.pdfAd)
-                  const mesgul = islemSatiri === r.anahtar
+                {filtreplanGruplari.map(g => {
+                  const secili = seciliBelge.has(String(g.clientId))
+                  const mesgul = islemSatiri === 'grup:' + g.clientId
+                  const vd = [...new Set(g.satirlar.map(r => r.belge.vergiDairesi).filter(Boolean))].join(', ') || '—'
+                  const taksitAdet = g.satirlar.reduce((s, r) => s + (Number(r.belge.taksitSayisi) || (r.belge.taksitler || []).length || 0), 0)
+                  const tutarToplam = g.satirlar.reduce((s, r) => s + (Number(r.belge.toplamTutar) || 0), 0)
+                  const vadeSirali = g.satirlar.map(r => sonrakiTaksit(r.belge)).filter(Boolean).sort((a, b) => String(a.vadeIso).localeCompare(String(b.vadeIso)))
+                  const st = vadeSirali[0]
+                  const pdfliPlanVar = g.satirlar.some(r => r.belge.pdfYol || r.belge.pdfAd)
                   return (
-                    <tr key={r.anahtar}
-                      onClick={() => gonderilebilir && pdfGor(r)}
-                      title={gonderilebilir ? 'PDF\'i açmak için satıra tıklayın' : 'Saklanmış PDF yok — yeniden indirin'}
-                      className={`cursor-pointer hover:bg-blue-800/20 ${seciliBelge.has(r.anahtar) ? 'bg-blue-800/20' : ''}`}>
-                      <td className="px-5 py-2" onClick={e => e.stopPropagation()}>
-                        <button onClick={() => toggleBelge(r.anahtar)} className="text-blue-300">
-                          {seciliBelge.has(r.anahtar) ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-500" />}
+                    <tr key={g.clientId} className={`hover:bg-blue-800/20 ${secili ? 'bg-blue-800/20' : ''}`}>
+                      <td className="px-5 py-2">
+                        <button onClick={() => toggleBelge(g.clientId)} className="text-blue-300">
+                          {secili ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-500" />}
                         </button>
                       </td>
-                      <td className="px-2 py-2 text-white whitespace-nowrap">{r.ad}</td>
-                      <td className="px-2 py-2 text-gray-400 text-xs whitespace-nowrap">{b.vergiDairesi || '—'}</td>
-                      <td className="px-2 py-2 text-gray-300 font-mono text-xs whitespace-nowrap">{b.belgeNo}</td>
-                      <td className="px-2 py-2 text-gray-300 text-right">{b.taksitSayisi || (b.taksitler || []).length || '—'}</td>
-                      <td className="px-2 py-2 text-gray-200 text-right whitespace-nowrap">{paraTl(b.toplamTutar)} ₺</td>
+                      <td className="px-2 py-2 text-white whitespace-nowrap">{g.ad}</td>
+                      <td className="px-2 py-2 text-gray-400 text-xs whitespace-nowrap">{vd}</td>
+                      <td className="px-2 py-2 text-gray-300 font-mono text-xs whitespace-nowrap">
+                        {g.satirlar.map(r => <div key={r.anahtar}>{r.belge.belgeNo}</div>)}
+                      </td>
+                      <td className="px-2 py-2 text-gray-300 text-right">{g.satirlar.length}</td>
+                      <td className="px-2 py-2 text-gray-300 text-right">{taksitAdet || '—'}</td>
+                      <td className="px-2 py-2 text-gray-200 text-right whitespace-nowrap">{paraTl(tutarToplam)} ₺</td>
                       <td className="px-2 py-2 text-xs whitespace-nowrap">
-                        {st ? <span className="text-yellow-300">{st.no}. taksit · {st.vade} · {paraTl(st.tutar)} ₺</span> : <span className="text-green-400">Tüm taksitler ödendi</span>}
+                        {st ? <span className="text-yellow-300">{st.vade} · {paraTl(st.tutar)} ₺</span> : <span className="text-green-400">Tüm taksitler ödendi</span>}
                       </td>
                       <td className="px-2 py-2">
-                        {gonderilebilir
-                          ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">Var</span>
-                          : <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-500/10 border border-gray-500/30 text-gray-400" title="Bu belge için saklanmış PDF yok (eski kayıt) — yeniden indirin">Yok</span>}
-                      </td>
-                      <td className="px-2 py-2" onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                          {mesgul && <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-300" />}
-                          <button onClick={() => pdfGor(r)} disabled={!gonderilebilir || mesgul} title="PDF'i yeni sekmede aç" className="inline-flex items-center gap-1 rounded-lg bg-blue-700/60 hover:bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Eye className="w-3 h-3" /> Görüntüle</button>
-                          <button onClick={() => pdfIndir(r)} disabled={!gonderilebilir || mesgul} title="PDF'i indir" className="inline-flex items-center gap-1 rounded-lg bg-blue-700/60 hover:bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Download className="w-3 h-3" /> İndir</button>
-                          <button onClick={() => satirGonder(r, 'whatsapp')} disabled={!gonderilebilir || mesgul} title="Ödeme planı PDF'ini WhatsApp ile gönder" className="inline-flex items-center gap-1 rounded-lg bg-green-700 hover:bg-green-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><MessageCircle className="w-3 h-3" /> WhatsApp</button>
-                          <button onClick={() => satirGonder(r, 'mail')} disabled={!gonderilebilir || mesgul} title="Ödeme planı PDF'ini e-posta ile gönder" className="inline-flex items-center gap-1 rounded-lg bg-indigo-700 hover:bg-indigo-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Mail className="w-3 h-3" /> E-posta</button>
-                          <button onClick={() => belgeSil(r)} disabled={mesgul} title="Planı ve PDF'ini sil" className="inline-flex items-center gap-1 rounded-lg bg-red-800/70 hover:bg-red-700 px-2 py-1 text-[11px] font-semibold text-red-100 disabled:opacity-30"><Trash2 className="w-3 h-3" /> Sil</button>
+                        <div className="flex items-center justify-end gap-1 flex-wrap">
+                          {/* Her plan icin ayri gor + indir simgesi */}
+                          {g.satirlar.map(rr => {
+                            const pdfVar = !!(rr.belge.pdfYol || rr.belge.pdfAd)
+                            const mesgulMu = islemSatiri === rr.anahtar
+                            return (
+                              <span key={rr.anahtar} className="contents">
+                                <button onClick={() => pdfGor(rr)} disabled={!pdfVar || mesgulMu} title={`Görüntüle: ${rr.belge.belgeNo}${pdfVar ? '' : ' (PDF yok — yeniden indirin)'}`}
+                                  className="p-1.5 rounded-lg bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 disabled:opacity-25">
+                                  {mesgulMu ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                                <button onClick={() => pdfIndir(rr)} disabled={!pdfVar || mesgulMu} title={`İndir: ${rr.belge.belgeNo}${pdfVar ? '' : ' (PDF yok — yeniden indirin)'}`}
+                                  className="p-1.5 rounded-lg bg-cyan-500/20 text-cyan-400 hover:bg-cyan-500/30 disabled:opacity-25"><Download className="w-4 h-4" /></button>
+                              </span>
+                            )
+                          })}
+                          {/* Tek gonderme (WhatsApp, tum planlar) + tek silme (tum planlar) */}
+                          <button onClick={() => gonderGrup(g, 'whatsapp')} disabled={!pdfliPlanVar || mesgul} title="WhatsApp ile gönder (tüm plan PDF'leri)"
+                            className="p-1.5 rounded-lg bg-green-500/20 text-green-400 hover:bg-green-500/30 disabled:opacity-25">
+                            {mesgul ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}
+                          </button>
+                          <button onClick={() => musteriPlanlariSil(g)} disabled={mesgul} title="Bu mükellefin tüm planlarını ve PDF'lerini sil"
+                            className="p-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 disabled:opacity-25"><Trash2 className="w-4 h-4" /></button>
                         </div>
                       </td>
                     </tr>

@@ -415,6 +415,8 @@ const fmtKisa = (n) => {
     .filter(kayit => kayit.borc > 0 || kayit.kalan > 0 || kayit.odenen > 0)
     .map(kayit => ({ ...kayit, guncel: kayit.yil === yil }))
   const tasdikModalRow = tumSatirlar.find(row => row.id === tasdikModalId)
+  // Defter Tasdik sütunu: yıl bazlı tasdik kayıtlarının KALANI (ekran + PDF + Excel aynı)
+  const tasdikKalan = (row) => tasdikKayitlari(row).reduce((toplam, kayit) => toplam + (Number(kayit.kalan) || 0), 0)
 
   const rows = tumSatirlar
     .filter(Boolean)
@@ -556,12 +558,12 @@ const fmtKisa = (n) => {
   // Alt toplamlar — listelenen (filtre uygulanmis) müşterilerin kalem toplamları
   const altToplamlar = {
     aylikUcret: rows.reduce((s, r) => s + (Number(r.aylikUcret) || 0), 0),
-    defterTasdik: rows.reduce((s, r) => s + tasdikKayitlari(r).reduce((toplam, kayit) => toplam + kayit.kalan, 0), 0),
+    defterTasdik: rows.reduce((s, r) => s + tasdikKalan(r), 0),
     oncekiDonem: rows.reduce((s, r) => s + (Number(r.oncekiKalan) || 0), 0),
     donemBorc: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0),
-    toplamBorc: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0),
+    toplamBorc: rows.reduce((s, r) => s + (Number(r.toplamBorc) || 0), 0),
     odenen: rows.reduce((s, r) => s + (Number(r.odenen) || 0), 0),
-    kalan: rows.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0)
+    kalan: rows.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
   }
 
   // ============ ODEME KAYDI MODAL ============
@@ -1369,42 +1371,33 @@ const fmtKisa = (n) => {
     const AY_KOD = { odendi: '✓', kismi: 'K', tahsilat: 'T', bekliyor: 'B', geciken: 'G', kapali: '–', acilmadi: '·', yeni: 'Y', yok: '' }
     const ayKisa = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
     const sutunSayisi = 21 // 0..20
-    const baslikSatiri = 4 // 0-tabanlı: 5. satır (Excel'de 5)
+    const baslikSatiri = 5 // 0-tabanlı: 6. satır (1. açıklamalar, 2. boşluk)
     const veriBaslangic = baslikSatiri + 1
     const toplam = (alan) => rows.reduce((sum, row) => sum + (Number(row[alan]) || 0), 0)
-    const aylikTahsilat = AYLER.map((_, index) => {
-      const donem = aylikDonem(yil, index + 1)
-      return rows.reduce((sum, row) => sum + (!ucretBaslangicOncesiAy(row, yil, index + 1) && !kapanisSonrasiAy(row, yil, index + 1) ? row.clientPayments
-        .filter(payment => odemeDonemi(payment) === donem && tahsilEdildi(payment))
-        .reduce((odemeToplam, payment) => odemeToplam + (Number(payment.tutar) || 0), 0) : 0), 0)
-    })
-    const aylikTahsilatToplam = aylikTahsilat.reduce((sum, amount) => sum + amount, 0)
-    const tumSatirlar = rows
-    const donemBorcToplam = tumSatirlar.reduce((s, r) => s + (Number(r.donemBorc) || 0), 0)
-    const kalanToplam = tumSatirlar.reduce((s, r) => s + (Number(r.kalan) || 0), 0)
-    const odenenToplam = tumSatirlar.reduce((s, r) => s + (Number(r.odenen) || 0), 0)
+    const tasdikToplam = rows.reduce((sum, row) => sum + tasdikKalan(row), 0)
 
     const aoa = [
       [`Muhasebe Hizmet Bedeli Takibi — ${yil}`],
       [`Rapor tarihi: ${new Date().toLocaleDateString('tr-TR')}  ·  ${rows.length} müşteri`],
       ['Kısaltmalar:  ✓ Ödendi    K Kısmi    T Ödeme var    B Bekliyor    G Geciken    – Kapalı    · Açılmadı    Y Yeni müşteri    (tutarlar TL)'],
+      ['Sütunlar: Tasdik = yıl bazlı defter tasdik KALANI · Dönem = bu yıl aylık ücret kalanı · Toplam = tahakkuk eden toplam borç (ödenen dahil) · Kalan = ödenmemiş toplam borç'],
       [],
       ['#', 'Müşteri', 'Aylık', 'Tasdik', 'Önceki', 'Dönem', 'Toplam', ...ayKisa, 'Ödenen', 'Kalan'],
       ...rows.map((row, index) => [
         index + 1,
         row.name || row.company || '-',
         Number(row.aylikUcret) || 0,
-        Number(row.defterTasdik) || 0,
+        tasdikKalan(row),
         Number(row.oncekiKalan) || 0,
         Number(row.donemBorc) || 0,
-        Number(row.kalan) || 0,
+        Number(row.toplamBorc) || 0,
         ...AYLER.map((_, monthIndex) => AY_KOD[monthStatus(row, monthIndex + 1)] || ''),
         Number(row.odenen) || 0,
-        Number(row.donemBorc) || 0
+        Number(row.kalan) || 0
       ]),
-      ['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilat, aylikTahsilatToplam, ''],
-      ['', 'GENEL TOPLAM', toplam('aylikUcret'), toplam('defterTasdik'), toplam('oncekiKalan'), donemBorcToplam, kalanToplam,
-        ...AYLER.map(() => ''), odenenToplam, donemBorcToplam]
+      ['', 'Aylık Tahsilat', '', '', '', '', '', ...aylikTahsilatlar, aylikTahsilatToplam, ''],
+      ['', 'GENEL TOPLAM', toplam('aylikUcret'), tasdikToplam, toplam('oncekiKalan'), toplam('donemBorc'), toplam('toplamBorc'),
+        ...AYLER.map(() => ''), toplam('odenen'), toplam('kalan')]
     ]
 
     const ws = XLSX.utils.aoa_to_sheet(aoa, { cellStyles: true })
@@ -1426,19 +1419,21 @@ const fmtKisa = (n) => {
       ...ayKisa.map(() => ({ wch: 5.5 })),                              // 12 ay
       { wch: 12 }, { wch: 13 }                                          // Ödenen, Kalan
     ]
-    ws['!rows'] = [{ hpt: 26 }, { hpt: 15 }, { hpt: 15 }, { hpt: 6 }, { hpt: 26 }]
+    ws['!rows'] = [{ hpt: 26 }, { hpt: 15 }, { hpt: 15 }, { hpt: 15 }, { hpt: 6 }, { hpt: 26 }]
 
     // Başlık / alt başlık / açıklama birleştirme
     ws['!merges'] = [
       { s: { r: 0, c: 0 }, e: { r: 0, c: sutunSayisi - 1 } },
       { s: { r: 1, c: 0 }, e: { r: 1, c: sutunSayisi - 1 } },
-      { s: { r: 2, c: 0 }, e: { r: 2, c: sutunSayisi - 1 } }
+      { s: { r: 2, c: 0 }, e: { r: 2, c: sutunSayisi - 1 } },
+      { s: { r: 3, c: 0 }, e: { r: 3, c: sutunSayisi - 1 } }
     ]
 
     // Başlık satırları
     setStil(0, 0, { font: { bold: true, sz: 14, color: { rgb: RENK.baslik } }, alignment: { vertical: 'center' } })
     setStil(1, 0, { font: { sz: 9, color: { rgb: RENK.gri } } })
     setStil(2, 0, { font: { sz: 9, italic: true, color: { rgb: RENK.gri } } })
+    setStil(3, 0, { font: { sz: 9, italic: true, color: { rgb: RENK.gri } } })
 
     // Tablo başlığı
     for (let c = 0; c < sutunSayisi; c++) {
@@ -1664,30 +1659,30 @@ const fmtKisa = (n) => {
       i + 1,
       isimKisa(r.name || r.company || '-'),
       para(r.aylikUcret),
-      para(r.defterTasdik),
+      para(tasdikKalan(r)),
       para(r.oncekiKalan),
       para(r.donemBorc),
-      para(r.kalan),
+      para(r.toplamBorc),
       ...AYLER.map((_, mi) => {
         const durum = monthStatus(r, mi + 1)
         return (AY_KOD[durum] || AY_KOD.yok).k
       }),
       para(r.odenen),
-      para(r.donemBorc)
+      para(r.kalan)
     ].map(v => t(v)))
 
     const foot = [
       [t(''), t('Aylık Tahsilat'), t(''), t(''), t(''), t(''), t(''),
         ...aylikTahsilatlar.map(x => t(x > 0 ? paraKisa(x) : '-')), t(para(aylikTahsilatToplam)), t('')],
       [t(''), t('GENEL TOPLAM'),
-        t(para(tumSatirlar.reduce((s, r) => s + r.aylikUcret, 0))),
-        t(para(tumSatirlar.reduce((s, r) => s + r.defterTasdik, 0))),
-        t(para(tumSatirlar.reduce((s, r) => s + r.oncekiKalan, 0))),
-        t(para(donemBorcToplam)),
-        t(para(kalanToplam)),
+        t(para(altToplamlar.aylikUcret)),
+        t(para(altToplamlar.defterTasdik)),
+        t(para(altToplamlar.oncekiDonem)),
+        t(para(altToplamlar.donemBorc)),
+        t(para(altToplamlar.toplamBorc)),
         ...AYLER.map(() => t('')),
-        t(para(odenenToplam)),
-        t(para(donemBorcToplam))]
+        t(para(altToplamlar.odenen)),
+        t(para(altToplamlar.kalan))]
     ]
 
     const hucreRengi = (r, ayNo) => (AY_KOD[monthStatus(r, ayNo)] || AY_KOD.yok).renk
@@ -1739,7 +1734,7 @@ const fmtKisa = (n) => {
         doc.setFont(fontName, 'normal')
         doc.setFontSize(6.2)
         doc.setTextColor(110)
-        const legend = '✓ Ödendi   K Kısmi   T Ödeme var   B Bekliyor   G Geciken   – Kapalı   · Açılmadı   Y Yeni müşteri   (tutarlar TL)'
+        const legend = '✓ Ödendi   K Kısmi   T Ödeme var   B Bekliyor   G Geciken   – Kapalı   · Açılmadı   Y Yeni müşteri   Tasdik = tasdik kalanı   Toplam = toplam borç (ödenen dahil)   (tutarlar TL)'
         doc.text(t(legend), KENAR, SAYFA_H - 12)
         const sayfa = doc.internal.getNumberOfPages()
         doc.text(t(`Sayfa ${sayfa}`), SAYFA_W - KENAR, SAYFA_H - 12, { align: 'right' })
@@ -2412,8 +2407,8 @@ const fmtKisa = (n) => {
                       )}
                     </td>
                     <td className="lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right text-yellow-400 font-medium whitespace-nowrap min-w-[110px]" style={{ left: 558 }}>₺ {fmt(r.donemBorc)}</td>
-                    <td className={`lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right font-bold whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)] ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`} style={{ left: 668 }}>
-                      {r.kalan !== 0 ? `₺ ${fmt(r.kalan)}` : '-'}
+                    <td className={`lg:sticky z-10 bg-[#1f3d78] px-3 py-2 text-right font-bold whitespace-nowrap min-w-[110px] shadow-[6px_0_10px_-4px_rgba(0,0,0,0.45)] ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`} style={{ left: 668 }} title={`Önceki dönem + defter tasdik + bu dönem tahakkuk eden toplam borç (ödenen dahil). Kalan: ₺ ${fmt(Math.max(0, r.kalan))}`}>
+                      {r.toplamBorc !== 0 ? `₺ ${fmt(r.toplamBorc)}` : '-'}
                     </td>
                     {AYLER.map((_, mi) => {
                       const m = mi + 1
@@ -2436,8 +2431,8 @@ const fmtKisa = (n) => {
                       {r.odenen > 0 ? `₺ ${fmt(r.odenen)}` : '-'}
                       {r.pesinToplam > 0 && <div className="text-[10px] text-green-300" title="Gelecek ayların tahsilatı; henüz tahakkuk eden borç toplamına dahil değildir">Peşin ₺ {fmt(r.pesinToplam)}</div>}
                     </td>
-                    <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${r.donemBorc > 0 ? 'text-red-400' : r.donemBorc < 0 ? 'text-blue-400' : 'text-green-400'}`}>
-                      {r.donemBorc !== 0 ? `₺ ${fmt(r.donemBorc)}` : '-'}
+                    <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${r.kalan > 0 ? 'text-red-400' : r.kalan < 0 ? 'text-blue-400' : 'text-green-400'}`}>
+                      {r.kalan !== 0 ? `₺ ${fmt(r.kalan)}` : '-'}
                     </td>
                   </tr>
                 ))

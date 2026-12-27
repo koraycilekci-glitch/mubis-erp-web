@@ -52,6 +52,7 @@ export default function OtomatikMesajSekmesi() {
   const [sonuc, setSonuc] = useState(null)
   const [arama, setArama] = useState('')
   const [onizleme, setOnizleme] = useState(null) // `${clientId}|${sonGun}`
+  const [gecmisOnizleme, setGecmisOnizleme] = useState(null) // whatsapp_logs id
   const [imza, setImza] = useState('')
   const [saat, setSaat] = useState('09:00')
   const kayitZamanlayiciRef = useRef(null)
@@ -147,11 +148,12 @@ export default function OtomatikMesajSekmesi() {
     setSonuc(null)
     try {
       const j = await apiCagir({ aksiyon: 'gonder' })
+      const kalanNot = j.sirada > 0 ? ` Kalan ${j.sirada} müşteri, tek seferde çok mesaj gönderilmesin diye dakikalar içinde sırayla gönderilecek.` : ''
       setSonuc({
         tip: j.gonderilen > 0 ? 'basari' : (j.hatalar?.length ? 'hata' : 'bilgi'),
         mesaj: j.gonderilen > 0
-          ? `${j.gonderilen} müşteriye ödeme hatırlatma mesajı gönderildi.` + (j.hatalar?.length ? ` ${j.hatalar.length} hata: ${j.hatalar.join('; ')}` : '')
-          : (j.hatalar?.length ? `Gönderilemedi: ${j.hatalar.join('; ')}` : (j.atlananlar?.length ? `Bugünkü hatırlatma gönderilmedi (${j.atlananlar[0]?.neden || 'uygun müşteri yok'}).` : 'Bugün için son ödeme günü yarın olan seçili müşteri yok.'))
+          ? `${j.gonderilen} müşteriye ödeme hatırlatma mesajı gönderildi.` + (j.hatalar?.length ? ` ${j.hatalar.length} hata: ${j.hatalar.join('; ')}` : '') + kalanNot
+          : (j.hatalar?.length ? `Gönderilemedi: ${j.hatalar.join('; ')}` + kalanNot : (j.atlananlar?.length ? `Bugünkü hatırlatma gönderilmedi (${j.atlananlar[0]?.neden || 'uygun müşteri yok'}).` : 'Bugün için son ödeme günü yarın olan seçili müşteri yok.'))
       })
       await yukle()
     } catch (e) {
@@ -437,6 +439,53 @@ export default function OtomatikMesajSekmesi() {
                 <span className={`shrink-0 font-medium ${k.durum === 'gonderildi' ? 'text-green-300' : 'text-red-300'}`}>{k.durum === 'gonderildi' ? 'Gönderildi' : 'Başarısız'}</span>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* KIME NE MESAJ GITTI (WhatsApp kayitlari) */}
+      <div className="rounded-2xl border border-blue-800/30 bg-blue-900/20 p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold text-white">Kime Ne Mesaj Gitti? (WhatsApp gönderim kayıtları)</div>
+            <p className="text-[11px] text-gray-400">Otomatik hatırlatma olarak gönderilen her mesajın alıcısı, telefonu, zamanı ve durumu. “Mesajı Gör” ile o müşteriye giden metni okuyabilirsiniz.</p>
+          </div>
+          <span className="shrink-0 rounded-full border border-blue-700/40 bg-blue-950/50 px-2.5 py-1 text-[11px] text-blue-200">{(veri.gecmis || []).length} kayıt</span>
+        </div>
+        {(!veri.gecmis || veri.gecmis.length === 0) ? (
+          <div className="rounded-xl border border-dashed border-blue-700/40 p-5 text-center text-xs text-blue-300/60">Henüz gönderilmiş otomatik hatırlatma mesajı yok.</div>
+        ) : (
+          <div className="max-h-96 divide-y divide-blue-900/50 overflow-y-auto rounded-xl border border-blue-800/40 bg-blue-950/30">
+            {(veri.gecmis || []).map(k => {
+              const acik = gecmisOnizleme === k.id
+              return (
+                <div key={k.id} className="px-3 py-2 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    {k.durum === 'gonderildi' ? <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-green-400" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-gray-100 font-medium">{k.ad}</div>
+                      <div className="truncate text-[11px] text-blue-300/75">
+                        {new Date(k.ts).toLocaleString('tr-TR')} • {k.telefon || '-'}{k.kalemler?.length ? ` • ${k.kalemler.join(' + ')}` : ''}
+                      </div>
+                      {k.hata && <div className="break-words text-[11px] text-red-300">{k.hata}</div>}
+                    </div>
+                    <span className={`shrink-0 font-medium ${k.durum === 'gonderildi' ? 'text-green-300' : 'text-red-300'}`}>{k.durum === 'gonderildi' ? 'Gönderildi' : 'Başarısız'}</span>
+                    {k.mesaj && (
+                      <button
+                        type="button"
+                        onClick={() => setGecmisOnizleme(acik ? null : k.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-700/40 bg-blue-900/40 px-2 py-1 text-[11px] text-blue-200 hover:bg-blue-800/60"
+                      >
+                        {acik ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />} Mesajı Gör
+                      </button>
+                    )}
+                  </div>
+                  {acik && k.mesaj && (
+                    <pre className="mt-2 ml-6 whitespace-pre-wrap rounded-xl border border-blue-700/40 bg-blue-950/60 p-3 font-sans text-[13px] leading-relaxed text-blue-50">{k.mesaj}</pre>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
       </div>

@@ -285,11 +285,14 @@ async function logOku(supabase) {
 }
 async function logYaz(supabase, log) {
   // 60 gunden eski "gonderildi" isaretlerini temizle
+  // (claim:<iso> / hata:<iso> bicimindeki isaretlerin zaman damgasi onekten okunur)
   const sinir = Date.now() - 60 * 86400000
   const gonderilen = {}
   for (const [k, v] of Object.entries(safeObj(log.gonderilen))) {
-    const t = Date.parse(v)
-    if (Number.isFinite(t) && t >= sinir) gonderilen[k] = v
+    const s = String(v || '')
+    const iso = /^(claim|hata):/.test(s) ? s.slice(s.indexOf(':') + 1) : s
+    const t = Date.parse(iso)
+    if (Number.isFinite(t) && t >= sinir) gonderilen[k] = s
   }
   await planJsonYaz(supabase, DUYURU_LOG_KEY, {
     gonderilen,
@@ -347,8 +350,29 @@ async function whatsappGonder(env, ayar, telefon, mesaj) {
   }
 }
 
+// ---- Eszamanli tetik kilidi (VPS dakikalik tetigi + elle "Simdi Gonder" ust uste binmesin) ----
+const KILIT_KEY = 'duyuru_otomatik_kilit_v1'
+const KILIT_MS = 10 * 60 * 1000
+const kilitAl = async (supabase) => {
+  const sahip = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const mevcut = safeObj(await planJsonOku(supabase, KILIT_KEY))
+  const t = Date.parse(mevcut.ts || '')
+  if (mevcut.sahip && Number.isFinite(t) && Date.now() - t < KILIT_MS) return null
+  const okYaz = await planJsonYaz(supabase, KILIT_KEY, { sahip, ts: new Date().toISOString() })
+  if (!okYaz) return null
+  await new Promise((r) => setTimeout(r, 400))
+  const dogrula = safeObj(await planJsonOku(supabase, KILIT_KEY))
+  return dogrula.sahip === sahip ? sahip : null
+}
+const kilitBirak = async (supabase, sahip) => {
+  try {
+    const m = safeObj(await planJsonOku(supabase, KILIT_KEY))
+    if (m.sahip === sahip) await planJsonYaz(supabase, KILIT_KEY, { sahip: '', ts: new Date().toISOString() })
+  } catch { /* yoksay */ }
+}
+
 // ---- Otomatik calistirma (VPS tetikleyicisi her dakika cagirir) ----
-// secenekler: { zorla:boolean (bugun gonderildiyse tekrar gonder), sadeceIdler:[...] }
+// secenekler: { zorla:boolean, manuel:boolean, sadeceIdler:[...], butceMs:number }
 export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, secenekler = {}) {
   const zaman = zamanGirdi || trZaman()
   const ayar = await ayarOku(supabase)
@@ -364,6 +388,17 @@ export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, s
     : ayar.secili
   if (!secili.length) return { ok: true, atlandi: 'musteri-secilmemis' }
 
+  // Ayni anda ikinci bir tetik calismasin (mukerrer mesaj engeli)
+  const kilimSahibi = await kilitAl(supabase)
+  if (!kilimSahibi) return { ok: true, atlandi: 'baska-gonderim-suruyor' }
+  try {
+    return await duyuruOtomatikCalistirGovde(env, supabase, zaman, secenekler, secili, ayar)
+  } finally {
+    await kilitBirak(supabase, kilimSahibi)
+  }
+}
+
+async function duyuruOtomatikCalistirGovde(env, supabase, zaman, secenekler, secili, ayar) {
   const bugun = utc(zaman.yil, zaman.ayIdx, zaman.gun)
   const yarin = gunEkle(bugun, 1)
   const yarinKey = isoGun(yarin)
@@ -383,7 +418,39 @@ export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, s
   const hatalar = []
   const atlananlar = []
   let gonderilenAdet = 0
+  let planlananAdet = 0
   const ayarRows = await ayarlariYukle(supabase)
+
+  // 2.8.484: Gonderim iki asamali "claim" (sahiplik) ile yapilir: gonderimden
+  // ONCE kayda 'claim:<iso>' yazilir; boylece ust uste binen tetikleyiciler
+  // (VPS her dakika + elle tetik) ayni musteriye ikinci kez mesaj atmaz.
+  // Claim 15 dakikadan eskiyse (yarida kalmis tetik) yeniden denenir.
+  const CLAIM_MS = 15 * 60 * 1000
+  const claimDurumu = (v) => {
+    if (!v) return ''
+    const s = String(v)
+    if (s.startsWith('claim:')) {
+      const t = Date.parse(s.slice(6))
+      return Number.isFinite(t) && Date.now() - t < CLAIM_MS ? 'islemde' : 'eski'
+    }
+    if (s.startsWith('hata:')) return 'hata'
+    return 'gonderildi'
+  }
+  // Worker tek tetikte cok uzun suremesin: butce dolunca kalanlar sonraki
+  // dakika tetiklemesine kalir.
+  const BUTCE_MS = Number.isFinite(Number(secenekler.butceMs)) && secenekler.butceMs !== null && secenekler.butceMs !== undefined
+    ? Math.max(0, Number(secenekler.butceMs))
+    : (secenekler.manuel ? 90000 : 45000)
+  const baslangic = Date.now()
+  const kaydet = async (sonSonuc) => {
+    await logYaz(supabase, {
+      gonderilen,
+      kayitlar: [...yeniKayitlar, ...log.kayitlar].slice(0, 150),
+      son_sonuc: sonSonuc || log.son_sonuc
+    })
+  }
+  let butceDoldu = false
+  let sirada = 0
 
   for (const c of clients) {
     if (!musteriAktifMi(c, zaman)) continue
@@ -391,12 +458,21 @@ export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, s
     if (!kalemler.length) continue
     const ad = musteriAdi(c)
     const anahtar = `${c.id}|${yarinKey}`
-    if (gonderilen[anahtar] && !secenekler.zorla) { atlananlar.push({ clientId: c.id, ad, neden: 'zaten-gonderildi' }); continue }
+    const oncekiDurum = claimDurumu(gonderilen[anahtar])
+    if (oncekiDurum === 'gonderildi' && !secenekler.zorla) { atlananlar.push({ clientId: c.id, ad, neden: 'zaten-gonderildi' }); continue }
+    if (oncekiDurum === 'islemde') { atlananlar.push({ clientId: c.id, ad, neden: 'gonderiliyor' }); continue }
+    if (oncekiDurum === 'hata' && !secenekler.manuel) { atlananlar.push({ clientId: c.id, ad, neden: 'onceki-deneme-basarisiz' }); continue }
     if (c.whatsapp_opt_out) { atlananlar.push({ clientId: c.id, ad, neden: 'whatsapp-otomatik-bildirim-kapali' }); continue }
     const telefonlar = whatsappNumaralari(c)
     if (!telefonlar.length) { atlananlar.push({ clientId: c.id, ad, neden: 'telefon-yok' }); continue }
+    // Butce dolduysa gonderime baslamadan birak; sonraki tetikte devam eder
+    if (Date.now() - baslangic > BUTCE_MS) { butceDoldu = true; sirada += 1; continue }
     const mesaj = hatirlatmaMesaji({ ad, satirlar: [vadeSatiri(yarin, kalemler)], imza: ayar.imza })
     const kalemAdlari = kalemler.map(k => k.etiket)
+    planlananAdet += 1
+    gonderilen[anahtar] = 'claim:' + new Date().toISOString()
+    // Claim'i hemen kalici yaz (eszamanli ikinci tetik gormeden yola cikmasin)
+    await kaydet(null)
     let basarili = 0
     let sonHata = ''
     for (const tel of telefonlar) {
@@ -414,24 +490,21 @@ export async function duyuruOtomatikCalistir(env, supabase, zamanGirdi = null, s
     }
     const durum = basarili ? 'gonderildi' : 'basarisiz'
     if (basarili) { gonderilen[anahtar] = new Date().toISOString(); gonderilenAdet += 1 }
-    else hatalar.push(`${ad}: ${sonHata || 'gönderilemedi'}`)
+    else { gonderilen[anahtar] = 'hata:' + new Date().toISOString(); hatalar.push(`${ad}: ${sonHata || 'gönderilemedi'}`) }
     yeniKayitlar.push({
       ts: new Date().toISOString(), clientId: c.id, ad, sonGun: yarinKey,
       kalemler: kalemAdlari, durum, hata: basarili ? '' : (sonHata || ''), mesaj, adet: basarili
     })
+    await kaydet(null)
   }
 
   const sonuc = {
     ok: true, tarih: zaman.anahtar, yarin: yarinKey, saat: zaman.saat,
-    gonderilen: gonderilenAdet, hatalar: hatalar.slice(0, 20), atlananlar: atlananlar.slice(0, 40),
+    gonderilen: gonderilenAdet, denenen: planlananAdet, sirada, hatalar: hatalar.slice(0, 20), atlananlar: atlananlar.slice(0, 40),
     toplamSecili: secili.length
   }
-  if (yeniKayitlar.length) {
-    await logYaz(supabase, {
-      gonderilen,
-      kayitlar: [...yeniKayitlar, ...log.kayitlar].slice(0, 150),
-      son_sonuc: sonuc
-    })
+  if (yeniKayitlar.length || planlananAdet > 0 || hatalar.length) {
+    await kaydet(sonuc)
   }
   if (gonderilenAdet > 0) {
     try {
@@ -502,8 +575,8 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
         telefonlar: tels,
         kalemler: kalemler.map(k => k.etiket),
         mesaj: hatirlatmaMesaji({ ad: musteriAdi(c), satirlar: [vadeSatiri(sonGun, kalemler)], imza: ayar.imza }),
-        gonderildi: !!log.gonderilen[anahtar],
-        gonderimZamani: log.gonderilen[anahtar] || null
+        gonderildi: typeof log.gonderilen[anahtar] === 'string' && !/^(claim|hata):/.test(log.gonderilen[anahtar]),
+        gonderimZamani: typeof log.gonderilen[anahtar] === 'string' && !/^(claim|hata):/.test(log.gonderilen[anahtar]) ? log.gonderilen[anahtar] : null
       })
     }
     if (!musteriler.length) continue
@@ -527,6 +600,42 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
   const gorulen = new Set(gruplar.flatMap(g => g.musteriler.map(m => String(m.id))))
   const seciliBos = ayar.secili.filter(id => !gorulen.has(String(id)))
 
+  // Kime ne mesaj gitti: whatsapp_logs (hatirlatma_otomatik) kayitlari.
+  // Otomatik gonderim kaydi sifirlansa bile gecmis buradan gorunur.
+  let gecmis = []
+  try {
+    const { data: wrows } = await supabase
+      .from('whatsapp_logs')
+      .select('id, client_id, phone, status, error_message, sent_at')
+      .eq('document_type', 'hatirlatma_otomatik')
+      .order('sent_at', { ascending: false })
+      .limit(200)
+    const adHaritasi = new Map(clients.map(c => [Number(c.id), musteriAdi(c)]))
+    const grupMesaj = new Map()
+    const grupKalem = new Map()
+    for (const g of gruplar) {
+      for (const m of g.musteriler) {
+        if (!grupMesaj.has(String(m.id))) grupMesaj.set(String(m.id), m.mesaj)
+        if (!grupKalem.has(String(m.id))) grupKalem.set(String(m.id), m.kalemler)
+      }
+    }
+    const kayitlarListesi = log.kayitlar || []
+    for (const w of (wrows || [])) {
+      const ts = w.sent_at ? new Date(w.sent_at).getTime() : 0
+      const yakin = kayitlarListesi.find(k => String(k.clientId) === String(w.client_id) && Math.abs(new Date(k.ts).getTime() - ts) < 5 * 60 * 1000)
+      const kalemler = (yakin && yakin.kalemler?.length ? yakin.kalemler : grupKalem.get(String(w.client_id))) || []
+      const mesaj = (yakin && yakin.mesaj) || grupMesaj.get(String(w.client_id)) || ''
+      gecmis.push({
+        id: w.id, clientId: w.client_id,
+        ad: adHaritasi.get(Number(w.client_id)) || `Müşteri #${w.client_id}`,
+        telefon: w.phone || '',
+        durum: w.status === 'sent' ? 'gonderildi' : 'basarisiz',
+        hata: w.error_message || '',
+        ts: w.sent_at, kalemler, mesaj, sonGun: yakin?.sonGun || ''
+      })
+    }
+  } catch { gecmis = [] }
+
   return {
     ok: true,
     bugun: bugunKey,
@@ -538,6 +647,7 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     varsayilanSaat: VARSAYILAN_SAAT,
     gruplar,
     seciliBos,
+    gecmis,
     kayitlar: log.kayitlar.slice(0, 60),
     son_calisma: log.son_calisma,
     son_sonuc: log.son_sonuc,

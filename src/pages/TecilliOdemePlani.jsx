@@ -82,6 +82,11 @@ function base64Bytes(b64) {
 
 const paraTl = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const unvan = (c) => c.company || c.name || c.shortName || `#${c.id}`
+// Liste satirina sigan kisa ad: kisa ad varsa o, yoksa unvan kisaltilarak
+const kisaUnvan = (c) => {
+  const ad = String(c.shortName || c.short_name || unvan(c)).trim()
+  return ad.length > 32 ? ad.slice(0, 31).trimEnd() + '…' : ad
+}
 const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
 // Plandaki ilk odenmemis taksit (liste sutunu icin)
 const sonrakiTaksit = (b) => {
@@ -97,9 +102,8 @@ export default function TecilliOdemePlani() {
   const { clients, loading, refresh } = useClients()
   const [ayarlar, setAyarlar] = useState({})
   const [aramaSecim, setAramaSecim] = useState('')
-  const [aramaPlan, setAramaPlan] = useState('')
+  const [filtrePlanDurumu, setFiltrePlanDurumu] = useState('hepsi') // liste filtresi: hepsi | var | yok
   const [seciliMusteri, setSeciliMusteri] = useState(() => new Set())
-  const [seciliBelge, setSeciliBelge] = useState(() => new Set()) // secili mukellef (plan grubu) id'leri
   const [tarama, setTarama] = useState(null) // { mesaj, yuzde }
   const [ozet, setOzet] = useState([])
   const [islemSatiri, setIslemSatiri] = useState(null) // gonderim/silme anahteri
@@ -112,14 +116,6 @@ export default function TecilliOdemePlani() {
   useEffect(() => { yukleAyarlar() }, [])
 
   const hatirlatmaAcik = (c) => ayarlar?.[String(c.id)]?.tecilli === true && c.tecilliTahsilat !== false
-
-  // ── Musteri secim listesi ──
-  const adayMusteriler = useMemo(() => clients.filter(aktifMi).sort((a, b) => unvan(a).localeCompare(unvan(b), 'tr')), [clients])
-  const filtrelimusteriler = useMemo(() => {
-    const q = aramaSecim.trim().toLocaleLowerCase('tr')
-    if (!q) return adayMusteriler
-    return adayMusteriler.filter(c => `${unvan(c)} ${c.vkn || ''} ${c.tc || ''}`.toLocaleLowerCase('tr').includes(q))
-  }, [adayMusteriler, aramaSecim])
 
   // ── Kayitli plan satirlari (belge bazinda) ──
   const planSatirlari = useMemo(() => clients
@@ -134,11 +130,23 @@ export default function TecilliOdemePlani() {
     planSatirlari.forEach(r => { const k = String(r.clientId); if (!m.has(k)) m.set(k, []); m.get(k).push(r) })
     return [...m.entries()].map(([clientId, satirlar]) => ({ clientId: Number(clientId), ad: satirlar[0].ad, satirlar }))
   }, [planSatirlari])
-  const filtreplanGruplari = useMemo(() => {
-    const q = aramaPlan.trim().toLocaleLowerCase('tr')
-    if (!q) return planGruplari
-    return planGruplari.filter(g => `${g.ad} ${g.satirlar.map(r => `${r.belge.belgeNo} ${r.belge.vergiDairesi || ''}`).join(' ')}`.toLocaleLowerCase('tr').includes(q))
-  }, [planGruplari, aramaPlan])
+  const planGrubuById = useMemo(() => new Map(planGruplari.map(g => [String(g.clientId), g])), [planGruplari])
+
+  // ── Tek liste: aktif mukellefler + plan durumu (plani olmayana '-') ──
+  const adayMusteriler = useMemo(() => clients.filter(aktifMi).sort((a, b) => unvan(a).localeCompare(unvan(b), 'tr')), [clients])
+  const filtrelimusteriler = useMemo(() => {
+    const q = aramaSecim.trim().toLocaleLowerCase('tr')
+    return adayMusteriler.filter(c => {
+      const g = planGrubuById.get(String(c.id))
+      if (filtrePlanDurumu === 'var' && !g) return false
+      if (filtrePlanDurumu === 'yok' && g) return false
+      if (!q) return true
+      const planMetni = g ? g.satirlar.map(r => `${r.belge.belgeNo} ${r.belge.vergiDairesi || ''}`).join(' ') : ''
+      return `${unvan(c)} ${c.vkn || ''} ${c.tc || ''} ${planMetni}`.toLocaleLowerCase('tr').includes(q)
+    })
+  }, [adayMusteriler, aramaSecim, planGrubuById, filtrePlanDurumu])
+  // Secili mukelleflerden plani olanlar (toplu gonderim butonlari icin)
+  const seciliPlanSayisi = planGruplari.reduce((n, g) => n + (seciliMusteri.has(String(g.clientId)) ? 1 : 0), 0)
 
   const toggleMusteri = (id) => setSeciliMusteri(prev => {
     const s = new Set(prev); const k = String(id)
@@ -146,12 +154,6 @@ export default function TecilliOdemePlani() {
     return s
   })
   const tumMusteriSec = (ac) => setSeciliMusteri(ac ? new Set(filtrelimusteriler.map(c => String(c.id))) : new Set())
-  const toggleBelge = (clientId) => setSeciliBelge(prev => {
-    const s = new Set(prev); const k = String(clientId)
-    if (s.has(k)) s.delete(k); else s.add(k)
-    return s
-  })
-  const tumBelgeSec = (ac) => setSeciliBelge(ac ? new Set(filtreplanGruplari.map(g => String(g.clientId))) : new Set())
 
   // ── DVS otomatik sorgu (secili musteriler, sirali) ──
   const dvsSorgula = async () => {
@@ -268,8 +270,8 @@ export default function TecilliOdemePlani() {
   }
   const topluGonder = async (kanal) => {
     if (islemSatiri || topluDurum) return
-    if (!seciliBelge.size) { setSonuc({ tip: 'hata', mesaj: 'Önce gönderilecek mükellefleri seçin.' }); return }
-    const secilenler = planGruplari.filter(g => seciliBelge.has(String(g.clientId)))
+    const secilenler = planGruplari.filter(g => seciliMusteri.has(String(g.clientId)))
+    if (!secilenler.length) { setSonuc({ tip: 'hata', mesaj: 'Önce gönderilecek mükellefleri seçin (yalnızca kayıtlı planı olanlar gönderilir).' }); return }
     let ok = 0
     const hatalar = []
     for (let i = 0; i < secilenler.length; i++) {
@@ -279,7 +281,7 @@ export default function TecilliOdemePlani() {
       catch (e) { hatalar.push(`${g.ad}: ${e?.message || 'hata'}`) }
     }
     setTopluDurum('')
-    setSeciliBelge(new Set())
+    setSeciliMusteri(new Set())
     setSonuc({ tip: hatalar.length ? 'hata' : 'basari', mesaj: `${ok}/${secilenler.length} mükellefin planları ${kanal === 'whatsapp' ? 'WhatsApp' : 'e-posta'} ile gönderildi${hatalar.length ? ` — ${hatalar.join('; ')}` : ''}` })
   }
 
@@ -290,7 +292,6 @@ export default function TecilliOdemePlani() {
     setIslemSatiri('grup:' + g.clientId)
     try {
       await apiCagir({ aksiyon: 'tecilli-plan-sil', clientId: g.clientId })
-      setSeciliBelge(prev => { const s = new Set(prev); s.delete(String(g.clientId)); return s })
       await refresh(true)
       setSonuc({ tip: 'basari', mesaj: `${g.ad} — tüm ödeme planları silindi` })
     } catch (e) { setSonuc({ tip: 'hata', mesaj: 'Silinemedi: ' + (e?.message || '') }) } finally { setIslemSatiri(null) }
@@ -336,18 +337,24 @@ export default function TecilliOdemePlani() {
         </div>
       )}
 
-      {/* ── MUSTERI SECIMI + DVS SORGU ── */}
+      {/* ── TEK LISTE: Mukellefler + odeme planlari + islemler ── */}
       <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
         <div className="px-5 py-4 border-b border-blue-700/30 flex flex-wrap items-center gap-3 justify-between">
           <div>
-            <h2 className="text-white font-semibold text-sm">Mükellef Seçimi ve Dijital Vergi Dairesi Sorgusu</h2>
-            <p className="text-gray-500 text-[11px]">Sorgu, seçili mükellefin DVS bilgileriyle yapılır ve “Tecil Dosyalarım”daki TÜM plan PDF’lerini kartına kaydeder.</p>
+            <h2 className="text-white font-semibold text-sm">Mükellefler ve Ödeme Planları ({planGruplari.length} mükellef / {planSatirlari.length} plan kayıtlı)</h2>
+            <p className="text-gray-500 text-[11px]">Kutucuğu işaretlediğiniz mükellefler için: DVS’ten İndir (“Tecil Dosyalarım”daki tüm plan PDF’leri kartına kaydedilir), hatırlatma aç/kapat ve toplu gönderim. Planı olmayanlar “—” görünür.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => dvsSorgula()} disabled={!!tarama || !seciliMusteri.size} className={`${btn} bg-amber-600 hover:bg-amber-500 text-white`}>
               <Globe className="w-3.5 h-3.5" /> DVS’ten İndir ({seciliMusteri.size})
             </button>
-            <button onClick={() => hatirlatmaDegistir([...seciliMusteri], true)} disabled={!!islemSatiri || !seciliMusteri.size} className={`${btn} bg-green-700 hover:bg-green-600 text-white`}>
+            <button onClick={() => topluGonder('whatsapp')} disabled={!!islemSatiri || !!topluDurum || !seciliPlanSayisi} className={`${btn} bg-green-700 hover:bg-green-600 text-white`}>
+              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp ile Gönder ({seciliPlanSayisi})
+            </button>
+            <button onClick={() => topluGonder('mail')} disabled={!!islemSatiri || !!topluDurum || !seciliPlanSayisi} className={`${btn} bg-indigo-700 hover:bg-indigo-600 text-white`}>
+              <Mail className="w-3.5 h-3.5" /> E-posta ile Gönder ({seciliPlanSayisi})
+            </button>
+            <button onClick={() => hatirlatmaDegistir([...seciliMusteri], true)} disabled={!!islemSatiri || !seciliMusteri.size} className={`${btn} bg-green-800 hover:bg-green-700 text-white`}>
               <Bell className="w-3.5 h-3.5" /> Hatırlatma Aç ({seciliMusteri.size})
             </button>
             <button onClick={() => hatirlatmaDegistir([...seciliMusteri], false)} disabled={!!islemSatiri || !seciliMusteri.size} className={`${btn} bg-gray-700 hover:bg-gray-600 text-white`}>
@@ -358,9 +365,15 @@ export default function TecilliOdemePlani() {
         <div className="px-5 py-3 flex flex-wrap items-center gap-2 border-b border-blue-700/20">
           <div className="relative flex-1 min-w-52">
             <Search className="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input value={aramaSecim} onChange={e => setAramaSecim(e.target.value)} placeholder="Ünvan / VKN ara…"
+            <input value={aramaSecim} onChange={e => setAramaSecim(e.target.value)} placeholder="Ünvan / VKN / belge no / vergi dairesi ara…"
               className="w-full bg-blue-900/40 border border-blue-700/40 rounded-lg pl-9 pr-3 py-1.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500" />
           </div>
+          <select value={filtrePlanDurumu} onChange={e => setFiltrePlanDurumu(e.target.value)} title="Ödeme planı durumuna göre filtrele"
+            className="bg-blue-900/40 border border-blue-700/40 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-blue-500">
+            <option value="hepsi">Ödeme planı: Tümü</option>
+            <option value="var">Ödeme planı: Var</option>
+            <option value="yok">Ödeme planı: Yok</option>
+          </select>
           <button onClick={() => tumMusteriSec(true)} className={`${btn} text-blue-300 hover:bg-blue-800/40`}><CheckSquare className="w-3.5 h-3.5" /> Tümünü Seç</button>
           <button onClick={() => tumMusteriSec(false)} className={`${btn} text-gray-400 hover:bg-blue-800/40`}><Square className="w-3.5 h-3.5" /> Temizle</button>
           <span className="text-gray-500 text-xs">{filtrelimusteriler.length} mükellef</span>
@@ -371,16 +384,27 @@ export default function TecilliOdemePlani() {
               <tr className="text-left text-[11px] text-gray-500 uppercase">
                 <th className="px-5 py-2 w-10"></th>
                 <th className="px-2 py-2">Mükellef</th>
-                <th className="px-2 py-2">VKN / TCKN</th>
-                <th className="px-2 py-2">DVS</th>
-                <th className="px-2 py-2">Kayıtlı Plan</th>
-                <th className="px-2 py-2">Hatırlatma</th>
+                <th className="px-2 py-2">Vergi Dairesi</th>
+                <th className="px-2 py-2">Belge No</th>
+                <th className="px-2 py-2 text-right">Plan</th>
+                <th className="px-2 py-2 text-right">Taksit</th>
+                <th className="px-2 py-2 text-right">Toplam</th>
+                <th className="px-2 py-2">Sonraki Taksit</th>
+                <th className="px-2 py-2 text-center">Hatırlatma</th>
+                <th className="px-2 py-2 text-right">İşlemler</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-blue-700/20">
               {filtrelimusteriler.slice(0, 150).map(c => {
                 const secili = seciliMusteri.has(String(c.id))
-                const planSayi = (Array.isArray(c.tecilliPlan) ? c.tecilliPlan : []).length
+                const g = planGrubuById.get(String(c.id))
+                const mesgul = islemSatiri === 'grup:' + c.id
+                const vd = g ? [...new Set(g.satirlar.map(r => r.belge.vergiDairesi).filter(Boolean))].join(', ') : ''
+                // Taksit sayilari plan bazinda ve sirayla gosterilir (ornek: "36 / 12") - toplanmaz
+                const taksitYazisi = g ? g.satirlar.map(r => Number(r.belge.taksitSayisi) || (r.belge.taksitler || []).length || '?').join(' / ') : ''
+                const tutarToplam = g ? g.satirlar.reduce((s, r) => s + (Number(r.belge.toplamTutar) || 0), 0) : 0
+                const st = g ? g.satirlar.map(r => sonrakiTaksit(r.belge)).filter(Boolean).sort((a, b) => String(a.vadeIso).localeCompare(String(b.vadeIso)))[0] : null
+                const pdfliPlanVar = g ? g.satirlar.some(r => r.belge.pdfYol || r.belge.pdfAd) : false
                 return (
                   <tr key={c.id} className={`hover:bg-blue-800/20 ${secili ? 'bg-blue-800/20' : ''}`}>
                     <td className="px-5 py-2">
@@ -389,107 +413,30 @@ export default function TecilliOdemePlani() {
                       </button>
                     </td>
                     <td className="px-2 py-2 text-white">
-                      <button onClick={() => toggleMusteri(c.id)} className="text-left">{unvan(c)}</button>
-                    </td>
-                    <td className="px-2 py-2 text-gray-400 font-mono text-xs">{c.vkn || c.tc || '—'}</td>
-                    <td className="px-2 py-2">
-                      {c.dvsUsername
-                        ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/10 border border-green-500/30 text-green-300">Var</span>
-                        : <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-500/10 border border-gray-500/30 text-gray-400" title="Kartına DVS kullanıcı kodu/şifresi girilmemiş">Yok</span>}
-                    </td>
-                    <td className="px-2 py-2">
-                      {planSayi > 0
-                        ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">{planSayi} belge</span>
-                        : <span className="text-gray-600 text-xs">—</span>}
-                    </td>
-                    <td className="px-2 py-2">
-                      <button onClick={() => hatirlatmaDegistir([c.id], !hatirlatmaAcik(c))} disabled={!!islemSatiri} title="Tecilli taksit hatırlatmasını aç/kapat"
-                        className={`text-[10px] px-2 py-0.5 rounded-full border transition ${hatirlatmaAcik(c) ? 'bg-green-500/10 border-green-500/30 text-green-300 hover:bg-green-500/20' : 'bg-gray-500/10 border-gray-500/30 text-gray-400 hover:bg-gray-500/20'}`}>
-                        {islemSatiri === 'hatirlatma-toplu' ? '…' : hatirlatmaAcik(c) ? 'Açık' : 'Kapalı'}
+                      <button onClick={() => toggleMusteri(c.id)} className="text-left whitespace-nowrap" title={unvan(c)}>
+                        {kisaUnvan(c)}
+                        <span className={`ml-1.5 inline-block w-1.5 h-1.5 rounded-full align-middle ${c.dvsUsername ? 'bg-green-400' : 'bg-gray-600'}`} title={c.dvsUsername ? 'DVS bilgisi var — sorgu yapılabilir' : 'DVS bilgisi yok — kartına kullanıcı kodu/şifre girin'} />
                       </button>
                     </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-          {filtrelimusteriler.length > 150 && <p className="px-5 py-2 text-[11px] text-gray-500">İlk 150 kayıt gösteriliyor — aramayla daraltın. (“Tümünü Seç” filtreyi uygular.)</p>}
-          {filtrelimusteriler.length === 0 && <p className="px-5 py-6 text-center text-gray-500 text-sm">{loading ? 'Müşteriler yükleniyor…' : 'Listelenecek aktif mükellef yok.'}</p>}
-        </div>
-      </div>
-
-      {/* ── KAYITLI ODEME PLANLARI ── */}
-      <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 overflow-hidden">
-        <div className="px-5 py-4 border-b border-blue-700/30 flex flex-wrap items-center gap-3 justify-between">
-          <div>
-            <h2 className="text-white font-semibold text-sm">Kayıtlı Ödeme Planları ({planGruplari.length} mükellef / {planSatirlari.length} plan)</h2>
-            <p className="text-gray-500 text-[11px]">Her mükellef tek satırda; her plan için ayrı görüntüle/indirme simgesi, tek gönderme ve tek silme. E-posta ile gönderim için satırı seçip üstteki düğmeyi kullanın.</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button onClick={() => topluGonder('whatsapp')} disabled={!!islemSatiri || !!topluDurum || !seciliBelge.size} className={`${btn} bg-green-700 hover:bg-green-600 text-white`}>
-              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp ile Gönder ({seciliBelge.size})
-            </button>
-            <button onClick={() => topluGonder('mail')} disabled={!!islemSatiri || !!topluDurum || !seciliBelge.size} className={`${btn} bg-indigo-700 hover:bg-indigo-600 text-white`}>
-              <Mail className="w-3.5 h-3.5" /> E-posta ile Gönder ({seciliBelge.size})
-            </button>
-          </div>
-        </div>
-        <div className="px-5 py-3 flex flex-wrap items-center gap-2 border-b border-blue-700/20">
-          <div className="relative flex-1 min-w-52">
-            <Search className="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input value={aramaPlan} onChange={e => setAramaPlan(e.target.value)} placeholder="Mükellef / belge no / vergi dairesi ara…"
-              className="w-full bg-blue-900/40 border border-blue-700/40 rounded-lg pl-9 pr-3 py-1.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500" />
-          </div>
-          <button onClick={() => tumBelgeSec(true)} className={`${btn} text-blue-300 hover:bg-blue-800/40`}><CheckSquare className="w-3.5 h-3.5" /> Tümünü Seç</button>
-          <button onClick={() => tumBelgeSec(false)} className={`${btn} text-gray-400 hover:bg-blue-800/40`}><Square className="w-3.5 h-3.5" /> Temizle</button>
-        </div>
-        {filtreplanGruplari.length === 0 ? (
-          <p className="px-5 py-8 text-center text-gray-500 text-sm">Kayıtlı ödeme planı yok — yukarıdan mükellef seçip “DVS’ten İndir” ile planları çekin.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-[11px] text-gray-500 uppercase">
-                  <th className="px-5 py-2 w-10"></th>
-                  <th className="px-2 py-2">Mükellef</th>
-                  <th className="px-2 py-2">Vergi Dairesi</th>
-                  <th className="px-2 py-2">Belge No</th>
-                  <th className="px-2 py-2 text-right">Plan</th>
-                  <th className="px-2 py-2 text-right">Taksit</th>
-                  <th className="px-2 py-2 text-right">Toplam</th>
-                  <th className="px-2 py-2">Sonraki Taksit</th>
-                  <th className="px-2 py-2 text-right">İşlemler</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-blue-700/20">
-                {filtreplanGruplari.map(g => {
-                  const secili = seciliBelge.has(String(g.clientId))
-                  const mesgul = islemSatiri === 'grup:' + g.clientId
-                  const vd = [...new Set(g.satirlar.map(r => r.belge.vergiDairesi).filter(Boolean))].join(', ') || '—'
-                  const taksitAdet = g.satirlar.reduce((s, r) => s + (Number(r.belge.taksitSayisi) || (r.belge.taksitler || []).length || 0), 0)
-                  const tutarToplam = g.satirlar.reduce((s, r) => s + (Number(r.belge.toplamTutar) || 0), 0)
-                  const vadeSirali = g.satirlar.map(r => sonrakiTaksit(r.belge)).filter(Boolean).sort((a, b) => String(a.vadeIso).localeCompare(String(b.vadeIso)))
-                  const st = vadeSirali[0]
-                  const pdfliPlanVar = g.satirlar.some(r => r.belge.pdfYol || r.belge.pdfAd)
-                  return (
-                    <tr key={g.clientId} className={`hover:bg-blue-800/20 ${secili ? 'bg-blue-800/20' : ''}`}>
-                      <td className="px-5 py-2">
-                        <button onClick={() => toggleBelge(g.clientId)} className="text-blue-300">
-                          {secili ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-500" />}
-                        </button>
-                      </td>
-                      <td className="px-2 py-2 text-white whitespace-nowrap">{g.ad}</td>
-                      <td className="px-2 py-2 text-gray-400 text-xs whitespace-nowrap">{vd}</td>
-                      <td className="px-2 py-2 text-gray-300 font-mono text-xs whitespace-nowrap">
-                        {g.satirlar.map(r => <div key={r.anahtar}>{r.belge.belgeNo}</div>)}
-                      </td>
-                      <td className="px-2 py-2 text-gray-300 text-right">{g.satirlar.length}</td>
-                      <td className="px-2 py-2 text-gray-300 text-right">{taksitAdet || '—'}</td>
-                      <td className="px-2 py-2 text-gray-200 text-right whitespace-nowrap">{paraTl(tutarToplam)} ₺</td>
-                      <td className="px-2 py-2 text-xs whitespace-nowrap">
-                        {st ? <span className="text-yellow-300">{st.vade} · {paraTl(st.tutar)} ₺</span> : <span className="text-green-400">Tüm taksitler ödendi</span>}
-                      </td>
-                      <td className="px-2 py-2">
+                    <td className="px-2 py-2 text-gray-400 text-xs whitespace-nowrap">{vd || <span className="text-gray-600">—</span>}</td>
+                    <td className="px-2 py-2 text-gray-300 font-mono text-xs whitespace-nowrap">
+                      {g ? g.satirlar.map(r => <div key={r.anahtar}>{r.belge.belgeNo}</div>) : <span className="text-gray-600">—</span>}
+                    </td>
+                    <td className="px-2 py-2 text-gray-300 text-right">{g ? g.satirlar.length : <span className="text-gray-600">—</span>}</td>
+                    <td className="px-2 py-2 text-gray-300 text-right whitespace-nowrap">{g ? (taksitYazisi || '—') : <span className="text-gray-600">—</span>}</td>
+                    <td className="px-2 py-2 text-gray-200 text-right whitespace-nowrap">{g ? `${paraTl(tutarToplam)} ₺` : <span className="text-gray-600">—</span>}</td>
+                    <td className="px-2 py-2 text-xs whitespace-nowrap">
+                      {g ? (st ? <span className="text-yellow-300">{st.vade} · {paraTl(st.tutar)} ₺</span> : <span className="text-green-400">Tüm taksitler ödendi</span>) : <span className="text-gray-600">—</span>}
+                    </td>
+                    <td className="px-2 py-2 text-center">
+                      <button onClick={() => hatirlatmaDegistir([c.id], !hatirlatmaAcik(c))} disabled={!!islemSatiri}
+                        title={`Tecilli taksit hatırlatması: ${hatirlatmaAcik(c) ? 'açık' : 'kapalı'} — değiştirmek için tıklayın`}
+                        className={`p-1.5 rounded-lg transition ${hatirlatmaAcik(c) ? 'bg-green-500/20 text-green-400 hover:bg-green-500/30' : 'bg-gray-500/10 text-gray-500 hover:bg-gray-500/20'}`}>
+                        {islemSatiri === 'hatirlatma-toplu' ? <Loader2 className="w-4 h-4 animate-spin" /> : hatirlatmaAcik(c) ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                      </button>
+                    </td>
+                    <td className="px-2 py-2">
+                      {g ? (
                         <div className="flex items-center justify-end gap-1 flex-wrap">
                           {/* Her plan icin ayri gor + indir simgesi */}
                           {g.satirlar.map(rr => {
@@ -514,14 +461,16 @@ export default function TecilliOdemePlani() {
                           <button onClick={() => musteriPlanlariSil(g)} disabled={mesgul} title="Bu mükellefin tüm planlarını ve PDF'lerini sil"
                             className="p-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 disabled:opacity-25"><Trash2 className="w-4 h-4" /></button>
                         </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                      ) : <span className="text-gray-600 text-xs block text-right">—</span>}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          {filtrelimusteriler.length > 150 && <p className="px-5 py-2 text-[11px] text-gray-500">İlk 150 kayıt gösteriliyor — aramayla veya “Ödeme planı” filtresiyle daraltın. (“Tümünü Seç” filtreyi uygular.)</p>}
+          {filtrelimusteriler.length === 0 && <p className="px-5 py-6 text-center text-gray-500 text-sm">{loading ? 'Müşteriler yükleniyor…' : 'Filtreyle eşleşen mükellef yok.'}</p>}
+        </div>
       </div>
     </div>
   )

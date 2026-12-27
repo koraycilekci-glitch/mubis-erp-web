@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, Fragment } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
 import { supabase } from '../lib/supabase'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { bulkAddClients, addClient, updateClient } from '../services/clientService'
 import { lucaFirmalariGetir } from '../services/lucaFirmaService'
@@ -13,7 +13,7 @@ import {
   Plus, Search, Filter, MapPin,
   Trash2, X, Eye, ListChecks, FileText,
   Users, Building2, UserCheck, ChevronLeft,
-  Upload, Download, RefreshCw, Loader2
+  Upload, Download, RefreshCw, Loader2, Shield, Pencil
 } from 'lucide-react'
 
 export default function MusteriListesi() {
@@ -52,6 +52,69 @@ export default function MusteriListesi() {
   const [selectedIds, setSelectedIds] = useState([])
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const fileInputRef = useRef(null)
+
+  // Hızlı erişim gibi bağlantılardan ?tax=gelir|kurumlar ile gelince filtre uygulanır
+  const [aramaParam] = useSearchParams()
+  useEffect(() => {
+    const tax = String(aramaParam.get('tax') || '')
+    if (tax === 'gelir' || tax === 'kurumlar') setFilterTax(tax)
+  }, [aramaParam])
+
+  // ===== e-IMZA / MALI MUHUR LISTESI (acilir pencere) =====
+  // e-imza tarihleri olan musteriler listelenir; "Duzelt" ile degistirilen
+  // tarihler updateClient ile clients.eimza_start/eimza_end'e yazilir,
+  // refresh() ile musterinin kartinda da ayni anda gorunur.
+  const [eimzaModalAcik, setEimzaModalAcik] = useState(false)
+  const [eimzaDuzenle, setEimzaDuzenle] = useState(false)
+  const [eimzaTaslak, setEimzaTaslak] = useState({})
+  const [eimzaKaydediliyor, setEimzaKaydediliyor] = useState(false)
+  const [eimzaMesaj, setEimzaMesaj] = useState('')
+
+  const tarihInputu = (v) => {
+    const s = String(v || '').trim()
+    if (!s) return ''
+    let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`
+    m = /^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/.exec(s)
+    if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`
+    return ''
+  }
+  const tarihGoster = (iso) => (iso ? `${String(iso).slice(8, 10)}.${String(iso).slice(5, 7)}.${String(iso).slice(0, 4)}` : '—')
+  const eimzaSatirDeger = (c) => {
+    const t = eimzaTaslak[String(c.id)] || {}
+    return {
+      bas: t.eimzaStart !== undefined ? t.eimzaStart : tarihInputu(c.eimzaStart),
+      bit: t.eimzaEnd !== undefined ? t.eimzaEnd : tarihInputu(c.eimzaEnd)
+    }
+  }
+  const eimzaTaslakDegistir = (id, alan, deger) => setEimzaTaslak(prev => ({ ...prev, [String(id)]: { ...(prev[String(id)] || {}), [alan]: deger } }))
+  const eimzaKaydet = async () => {
+    const degisen = Object.entries(eimzaTaslak).filter(([id, t]) => {
+      const c = clients.find(x => String(x.id) === id)
+      if (!c) return false
+      return (t.eimzaStart !== undefined && t.eimzaStart !== tarihInputu(c.eimzaStart))
+        || (t.eimzaEnd !== undefined && t.eimzaEnd !== tarihInputu(c.eimzaEnd))
+    })
+    if (!degisen.length) { setEimzaDuzenle(false); setEimzaMesaj('Değişiklik yapılmadı.'); return }
+    setEimzaKaydediliyor(true); setEimzaMesaj('')
+    const hatalar = []
+    for (const [id, t] of degisen) {
+      const govde = {}
+      if (t.eimzaStart !== undefined) govde.eimzaStart = t.eimzaStart || ''
+      if (t.eimzaEnd !== undefined) govde.eimzaEnd = t.eimzaEnd || ''
+      try {
+        const r = await updateClient(Number(id), govde)
+        if (!r?.success) hatalar.push(`#${id}: ${r?.error || 'kaydedilemedi'}`)
+      } catch (err) { hatalar.push(`#${id}: ${err?.message || 'hata'}`) }
+    }
+    await refresh()
+    setEimzaKaydediliyor(false)
+    setEimzaDuzenle(false)
+    setEimzaTaslak({})
+    setEimzaMesaj(hatalar.length
+      ? `${degisen.length - hatalar.length}/${degisen.length} kayıt güncellendi. Hatalar: ${hatalar.join(' | ')}`
+      : `${degisen.length} mükellefin e-imza tarihleri güncellendi — müşteri kartlarına da yansıdı.`)
+  }
 
   // 2.7.473: LUCA'DAN FIRMALARI GETIR — yardimci program Luca Musavir
   // Paketi'ndeki firma listesini okur; ici aktarma penceresinde her firma
@@ -457,6 +520,13 @@ export default function MusteriListesi() {
     individuals: clients.filter(c => c.type === 'individual').length,
     kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
     gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
+    serbest: clients.filter(c => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c)) && (c.serbestMeslek === true || /serbest/i.test(String(c.taxType || '')))).length,
+    apartmanDernek: clients.filter(c => {
+      if (c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c)) return false
+      const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`
+      return /\b(DERNEĞİ|DERNEK|DERNEGI|DERNEKİ)\b/i.test(ad)
+        || /\b(APARTMAN\s+YÖNETİMİ|APARTMAN\s+YONETIMI|SİTE\s+YÖNETİMİ|SITE\s+YONETIMI|APARTMAN|SİTESİ|SITESI)\b/i.test(ad)
+    }).length,
   }
 
   const istatistikBilinmiyor = !clients.length && (loading || !!error)
@@ -936,6 +1006,14 @@ export default function MusteriListesi() {
             onChange={handleFileUpload}
             className="hidden"
           />
+          <button
+            onClick={() => { setEimzaTaslak({}); setEimzaDuzenle(false); setEimzaMesaj(''); setEimzaModalAcik(true) }}
+            className="bg-amber-500/20 text-amber-300 px-4 py-2 rounded-lg font-semibold hover:bg-amber-500/30 transition-all duration-300 flex items-center justify-center space-x-2"
+            title="e-İmza / mali mührü olan müşteriler ve başlangıç/bitiş tarihleri"
+          >
+            <Shield className="w-5 h-5" />
+            <span>e-İmza Listesi</span>
+          </button>
           <Link 
             to="/admin/clients/new"
             className="bg-gradient-to-r from-yellow-400 to-yellow-600 text-blue-950 px-6 py-2 rounded-lg font-semibold hover:shadow-lg hover:shadow-yellow-500/30 transition-all duration-300 flex items-center justify-center space-x-2"
@@ -955,15 +1033,15 @@ export default function MusteriListesi() {
         </div>
       )}
 
-      {/* Istatistikler */}
+      {/* Istatistikler — vergi turu/ozellik bazli 6 kart */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
         {[
           { label: 'Toplam', value: stats.total, color: 'text-white' },
           { label: 'Aktif', value: stats.active, color: 'text-green-400' },
-          { label: 'Sirket', value: stats.companies, color: 'text-yellow-400' },
-          { label: 'Bireysel', value: stats.individuals, color: 'text-purple-400' },
           { label: 'Kurumlar', value: stats.kurumlar, color: 'text-blue-400' },
-          { label: 'Gelir', value: stats.gelir, color: 'text-orange-400' }
+          { label: 'Gelir', value: stats.gelir, color: 'text-orange-400' },
+          { label: 'Serbest M.', value: stats.serbest, color: 'text-purple-400' },
+          { label: 'Apartman/Dernek', value: stats.apartmanDernek, color: 'text-teal-400' }
         ].map(stat => (
           <div key={stat.label} className="bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 text-center">
             <div className={`text-2xl font-bold ${stat.color}`}>{istatistikBilinmiyor ? '—' : stat.value}</div>
@@ -1436,6 +1514,126 @@ export default function MusteriListesi() {
           </div>
         </div>
       )}
+      {/* e-IMZA / MALI MUHUR LISTESI MODALI */}
+      {eimzaModalAcik && (() => {
+        const liste = clients
+          .filter(c => (c.eimzaStart && String(c.eimzaStart).trim()) || (c.eimzaEnd && String(c.eimzaEnd).trim()))
+          .slice()
+          .sort((a, b) => String(a.eimzaEnd || '9999').localeCompare(String(b.eimzaEnd || '9999')))
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => { if (!eimzaKaydediliyor) setEimzaModalAcik(false) }}>
+            <div className="w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col bg-gradient-to-b from-blue-950 to-blue-900 border border-blue-700/50 rounded-2xl shadow-2xl" onClick={e => e.stopPropagation()}>
+              <div className="px-5 py-4 border-b border-blue-700/40 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 bg-amber-500/20 rounded-lg flex items-center justify-center">
+                    <Shield className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-white font-semibold">e-İmza / Mali Mühür Listesi</h3>
+                    <p className="text-gray-500 text-xs">{liste.length} mükellef — tarihler müşteri kartıyla eşzamanlıdır</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {eimzaDuzenle ? (
+                    <>
+                      <button
+                        onClick={eimzaKaydet}
+                        disabled={eimzaKaydediliyor}
+                        className="px-4 py-2 rounded-lg bg-gradient-to-r from-yellow-400 to-yellow-600 text-blue-950 text-sm font-semibold disabled:opacity-50 flex items-center gap-1.5"
+                      >
+                        {eimzaKaydediliyor && <Loader2 className="w-4 h-4 animate-spin" />}
+                        {eimzaKaydediliyor ? 'Kaydediliyor...' : 'Kaydet'}
+                      </button>
+                      <button
+                        onClick={() => { if (!eimzaKaydediliyor) { setEimzaTaslak({}); setEimzaDuzenle(false) } }}
+                        className="px-4 py-2 rounded-lg bg-blue-900/60 border border-blue-700/50 text-gray-300 hover:text-white text-sm"
+                      >
+                        Vazgeç
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => { setEimzaMesaj(''); setEimzaDuzenle(true) }}
+                      className="px-4 py-2 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-sm font-semibold flex items-center gap-1.5"
+                    >
+                      <Pencil className="w-4 h-4" /> Düzelt
+                    </button>
+                  )}
+                  <button
+                    onClick={() => { if (!eimzaKaydediliyor) setEimzaModalAcik(false) }}
+                    className="p-2 text-gray-400 hover:text-white"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+              {eimzaMesaj && (
+                <div className="px-5 py-2 text-xs text-cyan-300 bg-cyan-500/10 border-b border-cyan-500/20">{eimzaMesaj}</div>
+              )}
+              <div className="overflow-y-auto flex-1 px-5 py-4">
+                {liste.length === 0 ? (
+                  <p className="text-gray-500 text-sm text-center py-6">
+                    Kayıtlı e-imza / mali mühür tarihi bulunmuyor. Müşteri kartlarındaki
+                    {" "}"e-İmza Başlangıç / Bitiş" alanlarından tarihleri girebilirsiniz.
+                  </p>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-gray-500 text-xs border-b border-blue-700/30">
+                        <th className="py-2 pr-3 font-medium">Ad Soyad / Ünvan</th>
+                        <th className="py-2 pr-3 font-medium w-44">e-İmza Başlangıç</th>
+                        <th className="py-2 font-medium w-44">e-İmza Bitiş</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {liste.map(c => {
+                        const t = eimzaSatirDeger(c)
+                        return (
+                          <tr key={c.id} className="border-b border-blue-800/30 hover:bg-blue-800/10">
+                            <td className="py-2 pr-3">
+                              <Link
+                                to={`/admin/client/${c.id}`}
+                                onClick={() => { if (!eimzaKaydediliyor) setEimzaModalAcik(false) }}
+                                className="text-white hover:text-yellow-400 transition-colors"
+                              >
+                                {c.company || c.name || c.shortName || `#${c.id}`}
+                              </Link>
+                            </td>
+                            <td className="py-2 pr-3">
+                              {eimzaDuzenle ? (
+                                <input
+                                  type="date"
+                                  value={t.bas}
+                                  onChange={e => eimzaTaslakDegistir(c.id, 'eimzaStart', e.target.value)}
+                                  className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-2 py-1 text-white text-xs w-40 focus:outline-none focus:border-yellow-400"
+                                />
+                              ) : (
+                                <span className="text-gray-300 text-xs">{tarihGoster(t.bas)}</span>
+                              )}
+                            </td>
+                            <td className="py-2">
+                              {eimzaDuzenle ? (
+                                <input
+                                  type="date"
+                                  value={t.bit}
+                                  onChange={e => eimzaTaslakDegistir(c.id, 'eimzaEnd', e.target.value)}
+                                  className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-2 py-1 text-white text-xs w-40 focus:outline-none focus:border-yellow-400"
+                                />
+                              ) : (
+                                <span className="text-gray-300 text-xs">{tarihGoster(t.bit)}</span>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

@@ -147,6 +147,8 @@ export default function ClientDetail() {
   const [tecilliHatirlatma, setTecilliHatirlatma] = useState(false)
   const [tecilliHatirlatmaKaydediyor, setTecilliHatirlatmaKaydediyor] = useState(false)
   const [tecilliHatirlatmaYuklendi, setTecilliHatirlatmaYuklendi] = useState(false)
+  const [tecilliDvd, setTecilliDvd] = useState(null) // {mesaj,yuzde} — DVD otomatik sorgu ilerlemesi
+  const [tecilliGonderim, setTecilliGonderim] = useState(null) // {kanal} — PDF gonderimi suruyor
 
   useEffect(() => {
     let iptal = false
@@ -743,30 +745,182 @@ export default function ClientDetail() {
     }
   }
 
-  // Tecilli Tahsilat odeme plani yukle: GIB "Borc Taksitli Detay Listesi" PDF
-  // -> belge no, vergi dairesi ve taksit satirlari clients.tecilli_plan'a yazilir
+  // ---- Tecilli Tahsilat Odeme Plani: sunucu aksiyonlari ----
+  // PDF saklama + gonderim isleri sunucudadir (/api/duyuru-otomatik aksiyonlari):
+  // PDF'ler Storage'a kaydedilir, WhatsApp VPS uzerinden dosya olarak,
+  // e-posta SMTP ekiyle gonderilir.
+  const duyuruApiCagir = async (govde) => {
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session?.access_token) throw new Error('Oturum dogrulanamadi')
+    const r = await fetch('/api/duyuru-otomatik', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(govde)
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || j?.ok === false) throw new Error(j?.error || `Sunucu hatasi (${r.status})`)
+    return j
+  }
+  const tecilliPlaniYenile = async () => {
+    const { data } = await supabase.from('clients').select('tecilli_plan').eq('id', parseInt(id)).single()
+    const plan = Array.isArray(data?.tecilli_plan) ? data.tecilli_plan : []
+    setClient(prev => prev ? { ...prev, tecilliPlan: plan, tecilli_plan: plan } : prev)
+    return plan
+  }
+  const dosyaBase64 = async (file) => {
+    const buf = new Uint8Array(await file.arrayBuffer())
+    let ikili = ''
+    for (let i = 0; i < buf.length; i += 8192) ikili += String.fromCharCode(...buf.subarray(i, i + 8192))
+    return btoa(ikili)
+  }
+  const base64Bytes = (b64) => {
+    const ikili = atob(String(b64 || ''))
+    const buf = new Uint8Array(ikili.length)
+    for (let i = 0; i < ikili.length; i++) buf[i] = ikili.charCodeAt(i)
+    return buf
+  }
+
+  // Manuel PDF yukleme: taksitler tarayicida ayistirilir, plan + PDF sunucuya
+  // gonderilir (Storage + clients.tecilli_plan; "Odendi" isaretleri korunur).
   const handleTecilliPlanYukle = async (e) => {
-    const file = e.target.files?.[0]
+    const files = Array.from(e.target.files || [])
     e.target.value = ''
-    if (!file) return
+    if (!files.length) return
     setTecilliYukleniyor(true)
     setTecilliDurum('PDF okunuyor...')
     try {
-      const belgeler = await tecilliPlanPdfOku(file)
-      const ozet = belgeler.map(b => `${b.vergiDairesi} - ${b.belgeNo} (${b.taksitSayisi} taksit)`).join('\n')
-      if (!window.confirm(`${belgeler.length} belge bulundu:\n\n${ozet}\n\nOdeme plani kaydedilsin mi?`)) {
+      const kayitlar = []
+      const okunamayan = []
+      for (const file of files) {
+        try {
+          const belgeler = await tecilliPlanPdfOku(file)
+          kayitlar.push({ clientId: parseInt(id), belgeler, pdf: { ad: file.name, base64: await dosyaBase64(file) } })
+        } catch (err) { okunamayan.push(`${file.name}: ${err?.message || 'okunamadi'}`) }
+      }
+      if (!kayitlar.length) throw new Error(okunamayan.join(' | ') || 'Hiçbir PDF okunamadı')
+      const ozet = kayitlar.flatMap(k => k.belgeler).map(b => `${b.vergiDairesi} - ${b.belgeNo} (${b.taksitSayisi} taksit)`).join('\n')
+      if (!window.confirm(`${kayitlar.length} PDF bulundu:\n\n${ozet}\n\nÖdeme planı kaydedilsin mi?`)) {
         setTecilliYukleniyor(false)
         setTecilliDurum('')
         return
       }
-      const sonuc = await updateClient(parseInt(id), { tecilli_tahsilat: true, tecilli_plan: belgeler })
-      if (!sonuc.success) throw new Error(sonuc.error || 'Kaydedilemedi')
-      setClient(prev => prev ? { ...prev, tecilliTahsilat: true, tecilli_tahsilat: true, tecilliPlan: belgeler, tecilli_plan: belgeler } : prev)
-      setTecilliDurum(`Odeme plani yuklendi: ${belgeler.length} belge, ${belgeler.reduce((a, b) => a + b.taksitSayisi, 0)} taksit.`)
+      await duyuruApiCagir({ aksiyon: 'tecilli-plan-kaydet', kayitlar })
+      await tecilliPlaniYenile()
+      const taksit = kayitlar.reduce((a, k) => a + k.belgeler.reduce((x, b) => x + (b.taksitSayisi || 0), 0), 0)
+      setTecilliDurum(`Ödeme planı yüklendi: ${taksit} taksit, PDF(ler) saklandı.${okunamayan.length ? ' Uyarı: ' + okunamayan.join('; ') : ''}`)
     } catch (err) {
       setTecilliDurum('Hata: ' + (err.message || 'PDF okunamadi'))
     } finally {
       setTecilliYukleniyor(false)
+    }
+  }
+
+  // Otomatik sorgu: VPS yardimcisi musterinin DVS bilgileriyle giris yapar,
+  // "Tecil Dosyalarim" ekranindaki TUM odeme plani PDF'lerini indirir; plan
+  // ayistirilip bu karta kaydedilir (PDF'ler Storage'a gecer).
+  const handleTecilliDvdCek = async () => {
+    if (tecilliDvd) return
+    if (!window.confirm('Dijital Vergi Dairesi\'nde bu müşterinin "Tecil Dosyalarım" ekranındaki TÜM ödeme planı PDF\'leri indirilip karta yüklensin mi?')) return
+    setTecilliDvd({ mesaj: 'Dijital Vergi Dairesine giriliyor...', yuzde: 3 })
+    const yetki = async (yol, secenekler = {}) => {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) throw new Error('Oturum dogrulanamadi')
+      const r = await fetch(`/api/yardimci${yol}`, {
+        ...secenekler,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`, ...(secenekler.headers || {}) },
+        cache: 'no-store'
+      })
+      const metin = await r.text()
+      let j = {}
+      try { j = metin ? JSON.parse(metin) : {} } catch { j = { error: metin || `HTTP ${r.status}` } }
+      if (!r.ok || j?.success === false || j?.error) throw new Error(j?.error || j?.message || `VPS istegi basarisiz (HTTP ${r.status})`)
+      return j
+    }
+    try {
+      const basla = await yetki('/is', { method: 'POST', body: JSON.stringify({ is: 'dvs-tecil-odeme-plani', asenkron: true, clientId: parseInt(id) }) })
+      if (!basla.isId) throw new Error('VPS işlem numarası dönmeyince beklenemiyor.')
+      const basLangic = Date.now()
+      let sonucIs = null
+      let ardisikHata = 0
+      while (Date.now() - basLangic < 12 * 60 * 1000) {
+        await new Promise(r => setTimeout(r, 4000))
+        let s
+        try { s = await yetki(`/is-sonuc?id=${encodeURIComponent(basla.isId)}`); ardisikHata = 0 }
+        catch (err) { if (++ardisikHata >= 3) throw err; continue }
+        if (s.durum === 'hata') throw new Error(s.error || 'VPS işlemi tamamlanamadı.')
+        if (s.durum === 'bitti') { sonucIs = s; break }
+        setTecilliDvd({
+          mesaj: s.adim === 'odeme-plani-indiriliyor'
+            ? `Ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})`
+            : s.adim === 'tecil-dosyalari-aciliyor' ? 'Tecil dosyaları listeleniyor' : (s.adim || 'çalışıyor'),
+          yuzde: s.yuzde
+        })
+      }
+      if (!sonucIs) throw new Error('İşlem zaman aşımına uğradı (12 dk).')
+      const dosyalar = sonucIs.dosyalar || []
+      if (!dosyalar.length) {
+        await tecilliPlaniYenile()
+        setTecilliDurum(sonucIs.uyari || 'Bu müşterinin indirilebilir tecil dosyası bulunamadı.')
+        return
+      }
+      const kayitlar = []
+      const cozulemeyen = []
+      for (const d of dosyalar) {
+        setTecilliDvd({ mesaj: `${d.dosyaNo || d.ad || 'PDF'} ayrıştırılıyor...` })
+        try {
+          const file = new File([base64Bytes(d.base64)], d.ad || `${d.dosyaNo || 'tecil-odeme-plani'}.pdf`, { type: 'application/pdf' })
+          const belgeler = await tecilliPlanPdfOku(file)
+          kayitlar.push({ clientId: parseInt(id), belgeler, pdf: { ad: d.ad || `${d.dosyaNo || 'tecil'}.pdf`, base64: d.base64 } })
+        } catch (err) { cozulemeyen.push(`${d.dosyaNo || d.ad}: ${err?.message || 'çözülemedi'}`) }
+      }
+      if (!kayitlar.length) throw new Error('PDF içerikleri çözülemedi' + (cozulemeyen.length ? ` (${cozulemeyen.join('; ')})` : ''))
+      setTecilliDvd({ mesaj: 'Plan kaydediliyor...' })
+      const j = await duyuruApiCagir({ aksiyon: 'tecilli-plan-kaydet', kayitlar })
+      await tecilliPlaniYenile()
+      const ozet = (j.sonuclar || []).map(s => `${s.belgeAdedi} belge / ${s.taksitAdedi} taksit + PDF`).join('; ')
+      setTecilliDurum(`Dijital Vergi Dairesi'nden alındı: ${ozet}${cozulemeyen.length ? ` (${cozulemeyen.length} PDF çözülemedi)` : ''}${sonucIs.uyari ? ` — ${sonucIs.uyari}` : ''}`)
+    } catch (e) {
+      setTecilliDurum('Otomatik sorgu hatası: ' + (e?.message || 'başarısız'))
+    } finally {
+      setTecilliDvd(null)
+    }
+  }
+
+  // Kayitli plan PDF'ini yeni sekmede goster / cihaza indir
+  const handleTecilliPdfGor = async (belgeNo) => {
+    try {
+      const j = await duyuruApiCagir({ aksiyon: 'tecilli-pdf-url', clientId: parseInt(id), belgeNo })
+      window.open(j.url, '_blank', 'noopener')
+    } catch (e) { setTecilliDurum('Hata: ' + (e?.message || 'Belge açılamadı')) }
+  }
+  const handleTecilliPdfIndir = async (belgeNo, ad) => {
+    try {
+      const j = await duyuruApiCagir({ aksiyon: 'tecilli-pdf-url', clientId: parseInt(id), belgeNo })
+      const r = await fetch(j.url)
+      if (!r.ok) throw new Error('Belge indirilemedi')
+      const url = URL.createObjectURL(await r.blob())
+      const a = document.createElement('a')
+      a.href = url
+      a.download = ad || `${belgeNo}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+    } catch (e) { setTecilliDurum('Hata: ' + (e?.message || 'İndirilemedi')) }
+  }
+
+  // Plan PDF'lerini WhatsApp (VPS dosya mesajı) veya e-posta (SMTP eki) ile gonder
+  const handleTecilliGonder = async (kanal) => {
+    if (tecilliGonderim) return
+    setTecilliGonderim({ kanal })
+    setTecilliDurum('')
+    try {
+      const j = await duyuruApiCagir({ aksiyon: 'tecilli-gonder', clientId: parseInt(id), kanal })
+      setTecilliDurum(`${j.yapilan.join(' + ')} ile ${j.adet} ödeme planı PDF'i gönderildi.${j.hatalar?.length ? ` Uyarılar: ${j.hatalar.join('; ')}` : ''}`)
+    } catch (e) {
+      setTecilliDurum('Gönderim hatası: ' + (e?.message || 'gönderilemedi'))
+    } finally {
+      setTecilliGonderim(null)
     }
   }
 
@@ -2768,6 +2922,15 @@ export default function ClientDetail() {
               {(client.tecilliTahsilat || client.tecilli_tahsilat) && (
                 <>
                   <button
+                    onClick={handleTecilliDvdCek}
+                    disabled={tecilliYukleniyor || !!tecilliDvd}
+                    title="Dijital Vergi Dairesi'ndeki tüm tecil ödeme planı PDF'leri otomatik indirilip karta yüklenir"
+                    className="flex items-center gap-2 bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 text-purple-200 py-2 px-4 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
+                  >
+                    <Download className="w-4 h-4" />
+                    {tecilliDvd ? 'Dijital Vergi Dairesi Sorgusu...' : 'Otomatik Yükle (Dijital Vergi Dairesi)'}
+                  </button>
+                  <button
                     onClick={() => tecilliFileRef.current?.click()}
                     disabled={tecilliYukleniyor}
                     className="flex items-center gap-2 bg-blue-600/30 hover:bg-blue-600/50 border border-blue-500/40 text-blue-200 py-2 px-4 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
@@ -2776,24 +2939,71 @@ export default function ClientDetail() {
                     {tecilliYukleniyor ? 'Okunuyor...' : 'Ödeme Planı Yükle (PDF)'}
                   </button>
                   {(client.tecilliPlan?.length || client.tecilli_plan?.length) > 0 && (
-                    <button
-                      onClick={handleTecilliPlanSil}
-                      className="flex items-center gap-2 bg-red-600/20 hover:bg-red-600/40 border border-red-500/30 text-red-300 py-2 px-4 rounded-xl font-medium text-sm transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      Planı Sil
-                    </button>
+                    <>
+                      <button
+                        onClick={() => handleTecilliGonder('whatsapp')}
+                        disabled={!!tecilliGonderim}
+                        title="Yüklü ödeme planı PDF'lerini WhatsApp ile mükellefe gönder"
+                        className="flex items-center gap-2 bg-green-600/30 hover:bg-green-600/50 border border-green-500/40 text-green-200 py-2 px-4 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        {tecilliGonderim?.kanal === 'whatsapp' ? 'Gönderiliyor...' : 'WhatsApp ile Gönder'}
+                      </button>
+                      <button
+                        onClick={() => handleTecilliGonder('mail')}
+                        disabled={!!tecilliGonderim}
+                        title="Yüklü ödeme planı PDF'lerini e-posta eki olarak mükellefe gönder"
+                        className="flex items-center gap-2 bg-sky-600/30 hover:bg-sky-600/50 border border-sky-500/40 text-sky-200 py-2 px-4 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
+                      >
+                        <Mail className="w-4 h-4" />
+                        {tecilliGonderim?.kanal === 'mail' ? 'Gönderiliyor...' : 'E-posta ile Gönder'}
+                      </button>
+                      <button
+                        onClick={handleTecilliPlanSil}
+                        className="flex items-center gap-2 bg-red-600/20 hover:bg-red-600/40 border border-red-500/30 text-red-300 py-2 px-4 rounded-xl font-medium text-sm transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Planı Sil
+                      </button>
+                    </>
                   )}
                 </>
               )}
             </div>
-            <input ref={tecilliFileRef} type="file" accept="application/pdf" className="hidden" onChange={handleTecilliPlanYukle} />
+            {tecilliDvd && (
+              <div className="mt-3 bg-purple-500/10 border border-purple-500/30 rounded-lg px-3 py-2.5 text-xs text-purple-200 flex items-center justify-between gap-2">
+                <span className="animate-pulse">{tecilliDvd.mesaj}</span>
+                {tecilliDvd.yuzde != null && <span className="font-mono text-purple-300">{tecilliDvd.yuzde}%</span>}
+              </div>
+            )}
+            {tecilliGonderim && (
+              <div className="mt-3 bg-green-500/10 border border-green-500/30 rounded-lg px-3 py-2.5 text-xs text-green-200 animate-pulse">
+                Ödeme planı PDF'leri {tecilliGonderim.kanal === 'mail' ? 'e-posta ile' : 'WhatsApp ile'} gönderiliyor...
+              </div>
+            )}
+            <input ref={tecilliFileRef} type="file" accept="application/pdf" multiple className="hidden" onChange={handleTecilliPlanYukle} />
             {(client.tecilliPlan || client.tecilli_plan || []).length > 0 && (
               <div className="mt-3 space-y-1">
                 {(client.tecilliPlan || client.tecilli_plan).map(b => (
-                  <div key={b.belgeNo} className="text-xs text-gray-300 bg-blue-900/20 rounded-lg px-3 py-2 flex items-center justify-between">
+                  <div key={b.belgeNo} className="text-xs text-gray-300 bg-blue-900/20 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono">{b.belgeNo}</span>
                     <span>{b.vergiDairesi} • {b.taksitSayisi} taksit • {Number(b.toplamTutar || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL</span>
+                    <span className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleTecilliPdfGor(b.belgeNo)}
+                        title="Plan PDF'ini yeni sekmede aç"
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/45 border border-blue-500/30 text-blue-200 transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> PDF
+                      </button>
+                      <button
+                        onClick={() => handleTecilliPdfIndir(b.belgeNo, `${b.belgeNo}.pdf`)}
+                        title="Plan PDF'ini indir"
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-500/30 text-emerald-200 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" /> İndir
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>

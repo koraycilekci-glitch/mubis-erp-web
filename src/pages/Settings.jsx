@@ -1378,6 +1378,10 @@ export default function Settings() {
   const [hatirlatmaTur, setHatirlatmaTur] = useState('hepsi')
   const [hatirlatmaGonderiyor, setHatirlatmaGonderiyor] = useState(false)
   const [hatirlatmaIlerleme, setHatirlatmaIlerleme] = useState('')
+  // Otomatik gönderim yalnızca secili'deki mükelleflere yapılır; eimza = e-imza bitiş hatırlatması
+  const [hatirlatmaSecili, setHatirlatmaSecili] = useState([])
+  const [hatirlatmaEimza, setHatirlatmaEimza] = useState(false)
+  const [hatirlatmaSeciliArama, setHatirlatmaSeciliArama] = useState('')
   const hatirlatmaDurdurRef = useRef(false)
 
   const hatirlatmaYukle = async () => {
@@ -1395,6 +1399,8 @@ export default function Settings() {
         setHatirlatmaZamanlar(bolunmus.length ? bolunmus : [{ mod: 'gunluk', gunler_ay: [1], hafta_gunleri: [], saat: '09:00' }])
         setHatirlatmaBugun(Array.isArray(j.bugun?.kayitlar) ? j.bugun.kayitlar : [])
         setHatirlatmaMusteriler(Array.isArray(j.musteriler) ? j.musteriler : [])
+        setHatirlatmaSecili(Array.isArray(j.plan?.secili) ? j.plan.secili.map(Number) : [])
+        setHatirlatmaEimza(j.plan?.eimzaAktif === true)
       }
     } catch { /* yoksay */ }
     finally { setHatirlatmaYukleniyor(false) }
@@ -1416,7 +1422,7 @@ export default function Settings() {
       const r = await fetch('/api/hatirlatma-cron', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
-        body: JSON.stringify({ aksiyon: 'plan', aktif: hatirlatmaAktif, zamanlar })
+        body: JSON.stringify({ aksiyon: 'plan', aktif: hatirlatmaAktif, zamanlar, secili: hatirlatmaSecili, eimzaAktif: hatirlatmaEimza })
       })
       const j = await r.json().catch(() => ({}))
       if (j.ok) {
@@ -1444,8 +1450,11 @@ export default function Settings() {
 
   const hatirlatmaSimdiGonder = async () => {
     if (!hatirlatmaMusteriler.length) { setHatirlatmaMesaj({ ok: false, t: 'Aktif mükellef bulunamadı.' }); return }
-    const hedefler = hatirlatmaHedef === 'hepsi' ? hatirlatmaMusteriler.map(m => m.id) : [Number(hatirlatmaHedef)]
-    if (hatirlatmaHedef === 'hepsi' && hedefler.length > 5 && !window.confirm(`${hedefler.length} mükellefe hatırlatma gönderilecek. Devam edilsin mi?`)) return
+    const hedefler = hatirlatmaHedef === 'hepsi' ? hatirlatmaMusteriler.map(m => m.id)
+      : hatirlatmaHedef === 'secili' ? [...hatirlatmaSecili]
+      : [Number(hatirlatmaHedef)]
+    if (hatirlatmaHedef === 'secili' && !hedefler.length) { setHatirlatmaMesaj({ ok: false, t: 'Seçili mükellef yok. Yukarıdan mükellef seçin ve planı kaydedin.' }); return }
+    if ((hatirlatmaHedef === 'hepsi' || hatirlatmaHedef === 'secili') && hedefler.length > 5 && !window.confirm(`${hedefler.length} mükellefe hatırlatma gönderilecek. Devam edilsin mi?`)) return
     setHatirlatmaGonderiyor(true); hatirlatmaDurdurRef.current = false; setHatirlatmaMesaj(null)
     let basarili = 0, atlanan = 0, toplamGonderim = 0
     const hatalar = []
@@ -2348,6 +2357,80 @@ export default function Settings() {
                       onSil={hatirlatmaDilimSil}
                     />
                   </div>
+
+                  {/* OTOMATİK GÖNDERİM YAPILACAK MÜKELLEFLER — seçim boşsa otomatik gönderilmez */}
+                  <div className="rounded-xl border border-blue-800/50 bg-blue-950/40 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <p className="text-[11px] uppercase tracking-wide text-gray-500">Otomatik Gönderim Yapılacak Mükellefler</p>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[11px] ${hatirlatmaSecili.length ? 'text-cyan-300' : 'text-red-400'}`}>{hatirlatmaSecili.length}/{hatirlatmaMusteriler.length} seçili</span>
+                        <button type="button" onClick={() => setHatirlatmaSecili(hatirlatmaMusteriler.map(m => m.id))}
+                          className="px-2 py-1 rounded-lg bg-cyan-600/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-medium hover:bg-cyan-600/25">Tümü</button>
+                        <button type="button" onClick={() => setHatirlatmaSecili([])}
+                          className="px-2 py-1 rounded-lg bg-red-600/15 border border-red-500/40 text-red-300 text-[10px] font-medium hover:bg-red-600/25">Temizle</button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-gray-400 mb-2">
+                      Otomatik hatırlatmalar <span className="text-white font-medium">yalnızca seçilen mükelleflere</span> gönderilir;
+                      liste boşken otomatik gönderim yapılmaz. Seçim, “Kaydet / Planı Güncelle” ile kaydedilir.
+                    </p>
+                    <div className="relative mb-2 max-w-xs">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
+                      <input
+                        value={hatirlatmaSeciliArama}
+                        onChange={e => setHatirlatmaSeciliArama(e.target.value)}
+                        placeholder="Mükellef ara..."
+                        className="w-full bg-blue-900/40 border border-blue-700/50 rounded-lg pl-8 pr-3 py-1.5 text-white text-xs focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    {(() => {
+                      const seciliSet = new Set(hatirlatmaSecili.map(String))
+                      const q = hatirlatmaSeciliArama.trim().toLocaleLowerCase('tr')
+                      const liste = q ? hatirlatmaMusteriler.filter(m => String(m.ad || '').toLocaleLowerCase('tr').includes(q)) : hatirlatmaMusteriler
+                      return (
+                        <div className="max-h-56 overflow-y-auto rounded-lg border border-blue-800/40 divide-y divide-blue-800/30 bg-blue-950/30">
+                          {liste.length === 0 ? (
+                            <p className="px-2.5 py-2 text-xs text-gray-500">{hatirlatmaMusteriler.length ? 'Aramaya uygun mükellef yok.' : 'Aktif mükellef bulunamadı.'}</p>
+                          ) : liste.map(m => (
+                            <label key={m.id} className="flex items-center gap-2 px-2.5 py-1.5 text-xs text-gray-300 hover:bg-blue-900/40 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={seciliSet.has(String(m.id))}
+                                onChange={() => setHatirlatmaSecili(prev => prev.some(id => String(id) === String(m.id))
+                                  ? prev.filter(id => String(id) !== String(m.id))
+                                  : [...prev, m.id])}
+                                className="accent-cyan-500"
+                              />
+                              <span className="truncate">{m.ad}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )
+                    })()}
+                  </div>
+
+                  {/* e-IMZA / MALİ MÜHÜR HATIRLATMASI */}
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-white text-sm font-medium flex items-center gap-2"><Shield className="w-4 h-4 text-amber-400" /> e-İmza / Mali Mühür Bitiş Hatırlatması</p>
+                        <p className="text-[11px] text-gray-400 mt-1">
+                          Açıksa; yukarıda seçilen mükelleflerden e-imza/mali mühür bitişine <span className="text-amber-300">30, 15 ve 7 gün</span> kalanlara
+                          her sabah <span className="text-amber-300">09:00</span>&#39;da tercih ettiği kanaldan (WhatsApp / E-posta) otomatik hatırlatma gider:
+                          {" "}"Sayın X. e-imza/mali mührünüzün bitmesine N gün kalmıştır. Herhangi bir cezai durumla karşılaşmamak için yenilemeyi unutmayınız. Son tarih : gg.aa.yyyy".
+                          Kapanan ve devir giden müşterilere gönderilmez.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHatirlatmaEimza(p => !p)}
+                        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${hatirlatmaEimza ? 'bg-amber-500' : 'bg-blue-800/80'}`}
+                        title={hatirlatmaEimza ? 'e-İmza hatırlatmaları açık' : 'e-İmza hatırlatmaları kapalı'}
+                      >
+                        <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${hatirlatmaEimza ? 'left-[22px]' : 'left-0.5'}`} />
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 mt-4">
@@ -2383,6 +2466,7 @@ export default function Settings() {
                       className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-xs max-w-[260px]"
                     >
                       <option value="hepsi">Tüm mükellefler ({hatirlatmaMusteriler.length})</option>
+                      <option value="secili">Plan seçimi ({hatirlatmaSecili.length} mükellef)</option>
                       {hatirlatmaMusteriler.map(m => <option key={m.id} value={String(m.id)}>{m.ad}</option>)}
                     </select>
                     <select
@@ -2431,12 +2515,14 @@ export default function Settings() {
                     <div className="mt-2 space-y-1 max-h-56 overflow-y-auto">
                       {hatirlatmaBugun.map(k => (
                         <div key={k.key} className="flex flex-wrap items-center gap-x-2 text-xs text-gray-300 bg-blue-900/20 rounded-lg px-2.5 py-1.5">
-                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${k.tur === 'tecilli' ? 'bg-purple-500/20 text-purple-200' : 'bg-cyan-500/20 text-cyan-200'}`}>
-                            {k.tur === 'tecilli' ? 'Tecilli ödeme' : 'Vergi takvimi'}
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${k.tur === 'tecilli' ? 'bg-purple-500/20 text-purple-200' : k.tur === 'eimza' ? 'bg-amber-500/20 text-amber-200' : 'bg-cyan-500/20 text-cyan-200'}`}>
+                            {k.tur === 'tecilli' ? 'Tecilli ödeme' : k.tur === 'eimza' ? 'e-İmza' : 'Vergi takvimi'}
                           </span>
                           <span className="font-medium text-white">{k.ad}</span>
                           <span className="text-gray-500">{k.saat}</span>
-                          <span className="text-emerald-300">{(k.yapilan || []).join(' + ')}</span>
+                          {k.hata
+                            ? <span className="text-red-400">hata: {k.hata}</span>
+                            : <span className="text-emerald-300">{(k.yapilan || []).join(' + ')}</span>}
                         </div>
                       ))}
                     </div>

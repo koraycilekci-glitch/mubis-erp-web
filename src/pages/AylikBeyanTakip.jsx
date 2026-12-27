@@ -142,7 +142,9 @@ const EDEFTER_DURUM_SECENEKLERI = [
   { v: 'yuklendi', label: 'Yüklendi', cls: 'bg-gradient-to-b from-green-400 to-green-600 text-white border-green-700 shadow-[0_2px_0_#166534,0_4px_8px_rgba(34,197,94,0.35)]' }
 ]
 
-const edefterDurumu = durum => !durum ? 'belirlenmedi' : durum === 'yapilamadi' ? 'yapilmadi' : durum
+// e-Defter'de durumu hic belirlenmemis mukellef "Yapilmadi" sayilir (beyan
+// gercekten verilmedigi icin varsayilan durum budur; "belirlenmedi" degil).
+const edefterDurumu = durum => !durum ? 'yapilmadi' : durum === 'yapilamadi' ? 'yapilmadi' : durum
 
 // KDV2 otomatik acilma: secili yilda TEVKIFATLI ALIS faturasi olan musteri
 // icin ilgili ay KDV2 beyan satiri, beyan profilinde secili olmasa da acilir.
@@ -289,15 +291,21 @@ export default function AylikBeyanTakip() {
   }
   const baslangicBeyan = normalizeBeyanParam(searchParams.get('beyan'))
   const baslangicEdefter = baslangicBeyan === 'edefter'
+  // Ana ekran "Yaklaşan Son Tarihler" satırından ek parametreler:
+  //   ?durum=yapilamadi  -> Durum filtresi seçili açılır (Yapılmadı beyanlar öne gelir)
+  //   ?gorunum=matris    -> e-Defter için de matris görünümü açılır (bildirimde ?beyan=edefter yine liste açar)
+  const DURUM_SECENEKLERI = ['all', 'kapandi', 'yapilamadi', 'yapilmadi', 'eksik', 'yuklendi', 'evrak_alindi', 'dilekce', 'hazir', 'onaylandi', 'gonderildi']
+  const baslangicDurum = String(searchParams.get('durum') || '')
+  const baslangicGorunum = String(searchParams.get('gorunum') || '')
   const [selectedYear, setSelectedYear] = useState(varsayilanYil)
   const [selectedMonth, setSelectedMonth] = useState(varsayilanAy)
   
   const [selectedBeyan, setSelectedBeyan] = useState(baslangicBeyan || 'kdv')
-  const [selectedStatus, setSelectedStatus] = useState('all')
+  const [selectedStatus, setSelectedStatus] = useState(DURUM_SECENEKLERI.includes(baslangicDurum) ? baslangicDurum : (baslangicEdefter ? 'yapilmadi' : 'all'))
   // e-Defter listesi icin ayri durum filtresi (Yapılmadı/Eksik/Hazır/Yüklendi).
-  const [edefterDurum, setEdefterDurum] = useState('all')
+  const [edefterDurum, setEdefterDurum] = useState(baslangicEdefter ? 'yapilmadi' : 'all')
   const [searchTerm, setSearchTerm] = useState('')
-  const [viewMode, setViewMode] = useState(baslangicEdefter ? 'edefter' : 'matris')
+  const [viewMode, setViewMode] = useState(baslangicGorunum === 'matris' ? 'matris' : baslangicGorunum === 'edefter' ? 'edefter' : (baslangicEdefter ? 'edefter' : 'matris'))
   
   const [currentPage, setCurrentPage] = useState(1)
   // Varsayılan 500: müşteri listesi kırpılmadan görünsün (en yüksek seçenek).
@@ -2986,7 +2994,6 @@ export default function AylikBeyanTakip() {
             {viewMode === 'edefter' ? (
               <select value={edefterDurum} onChange={(e) => setEdefterDurum(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
                 <option value="all">Tüm Durumlar</option>
-                <option value="belirlenmedi">Durum belirlenmedi</option>
                 {EDEFTER_DURUM_SECENEKLERI.map(d => (
                   <option key={d.v} value={d.v}>{d.label}</option>
                 ))}
@@ -2994,7 +3001,7 @@ export default function AylikBeyanTakip() {
             ) : (
               <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="w-full bg-blue-900/30 border border-blue-700/50 rounded-lg py-2 px-3 text-white text-sm focus:outline-none focus:border-yellow-400 transition-colors">
                 {(selectedBeyan === 'edefter'
-                  ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'kapandi', label: 'KAPANDI' }, { id: 'belirlenmedi', label: 'Durum belirlenmedi' }, ...EDEFTER_DURUM_SECENEKLERI.map(d => ({ id: d.v, label: d.label }))]
+                  ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'kapandi', label: 'KAPANDI' }, ...EDEFTER_DURUM_SECENEKLERI.map(d => ({ id: d.v, label: d.label }))]
                   : selectedBeyan === 'muhtasar'
                     // Muhtasar: Aylık / 3 Aylık dönem filtresi de Durum kutusunda
                     ? [{ id: 'all', label: 'Tüm Durumlar' }, { id: 'muhtasar_aylik', label: 'Aylık' }, { id: 'muhtasar_3aylik', label: '3 Aylık' }, ...statusOptions.filter(s => s.id !== 'all')]
@@ -3729,7 +3736,8 @@ export default function AylikBeyanTakip() {
                       <button onClick={() => setMatrisCell(null)} className="text-gray-400 hover:text-white p-1"><X className="w-5 h-5" /></button>
                     </div>
                     <div className="p-5 space-y-4">
-                      {/* WhatsApp / Mail gönderim zamanı */}
+                      {/* WhatsApp / Mail gönderim zamanı — e-Defter'de tahakkuk gonderimi olmadigi icin gosterilmez */}
+                      {mType !== 'edefter' && (
                       <div className="bg-blue-800/30 rounded-xl p-3 border border-blue-700/30">
                         <p className="text-xs text-gray-300 font-semibold mb-2">WhatsApp / Mail gönderimi</p>
                         <div className="flex flex-wrap items-center gap-3">
@@ -3761,6 +3769,7 @@ export default function AylikBeyanTakip() {
                         </div>
                         <p className="text-[10px] text-gray-400 mt-2">Sonra seçilirse tahakkuklar seçilen günde gönderilir; durum ancak gönderimden sonra “Gönderildi” olur.</p>
                       </div>
+                      )}
                       <div>
                         <p className="text-xs text-gray-400 mb-2">Durum</p>
                         <div className="grid grid-cols-2 gap-3">

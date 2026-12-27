@@ -2,7 +2,11 @@
 //
 // Plan: app_settings.hatirlatma_cron_v1
 //   { aktif, zamanlar:[{ mod:'gunluk'|'haftalik', gunler_ay:[1..31], hafta_gunleri:[1..7], saat:'09:00' }],
+//     secili:[clientId,...], eimzaAktif:true|false,
 //     son_dilimler:{ 'YYYY-MM-DD_i0': iso }, son_calisma, son_sonuc }
+// secili: otomatik gönderimin YAPILACAĞI mükellef listesi. Boşsa otomatik gönderim yapılmaz.
+// eimzaAktif: açıksa her sabah 09:00'dan sonra, e-imza/mali mühür bitişine 30/15/7 gün kalan
+//   seçili mükelleflere (kapanmış/devir giden hariç) tercih ettiği kanaldan hatırlatma gider.
 // Mükellef bazlı ayarlar: app_settings.hatirlatma_musteri_v1
 //   { '2006': { tecilli: true } }
 // Günlük otomatik gönderim kaydı: app_settings.hatirlatma_log_v1
@@ -22,7 +26,7 @@
 import nodemailer from 'nodemailer'
 import { json, supabaseAdmin, normalizePhone, whatsappNumaralari, epostaAdresleri } from './_lib.js'
 import { planJsonOku, planJsonYaz, zamanlariNormalize } from './plan-store.js'
-import { duyuruOtomatikCalistir } from './_duyuru-otomatik.js'
+import { duyuruOtomatikCalistir, VARSAYILAN_IMZA } from './_duyuru-otomatik.js'
 
 const PLAN_KEY = 'hatirlatma_cron_v1'
 const MUSTERI_KEY = 'hatirlatma_musteri_v1'
@@ -360,7 +364,7 @@ async function gonderimYap(env, supabase, ayar, g) {
 }
 
 async function musteriListesiYukle(supabase, ids = null) {
-  let q = supabase.from('clients').select('id, name, short_name, company, type, email, emails, phone, phonenumbers, whatsapp_opt_out, email_opt_out, close_date, transfer_out_date, edefter, edefter_period, beyan_profile, beyan_durumlari, tecilli_tahsilat, tecilli_plan')
+  let q = supabase.from('clients').select('id, name, short_name, company, type, email, emails, phone, phonenumbers, whatsapp_opt_out, email_opt_out, close_date, transfer_out_date, edefter, edefter_period, beyan_profile, beyan_durumlari, tecilli_tahsilat, tecilli_plan, eimza_end')
   const { data, error } = await q
   if (error) throw error
   let liste = data || []
@@ -394,7 +398,10 @@ async function planOku(supabase) {
   return {
     ...ham,
     aktif: ham.aktif !== false,
-    zamanlar: zamanlariNormalize(ham.zamanlar)
+    zamanlar: zamanlariNormalize(ham.zamanlar),
+    // secili: otomatik gönderim yapılacak mükellefler (boşsa gönderim yapılmaz)
+    secili: Array.isArray(ham.secili) ? ham.secili.map(n => Number(n)).filter(n => Number.isFinite(n)) : [],
+    eimzaAktif: ham.eimzaAktif === true
   }
 }
 
@@ -447,9 +454,16 @@ export async function onRequestPost({ env, request }) {
       duyuruSonuc = { ok: false, error: e?.message || String(e) }
     }
     const anaYanit = await calistir(env, supabase)
+    // e-Imza / mali muhur bitis hatirlatmasi (09:00 sonrasi, gunde bir kez; kendi ayari var)
+    let eimzaSonuc = null
+    try {
+      eimzaSonuc = await eimzaHatirlatmaKontrol(env, supabase)
+    } catch (e) {
+      eimzaSonuc = { ok: false, error: e?.message || String(e) }
+    }
     try {
       const govde = await anaYanit.clone().json()
-      return json({ ...govde, duyuru: duyuruSonuc })
+      return json({ ...govde, duyuru: duyuruSonuc, eimza: eimzaSonuc })
     } catch {
       return anaYanit
     }
@@ -468,6 +482,9 @@ export async function onRequestPost({ env, request }) {
       ...eski,
       aktif: govde.aktif !== false,
       zamanlar,
+      // Otomatik gönderim yalnızca "secili"deki mükelleflere yapılır; boşsa gönderim durur.
+      secili: Array.isArray(govde.secili) ? govde.secili.map(n => Number(n)).filter(n => Number.isFinite(n)) : [],
+      eimzaAktif: govde.eimzaAktif === true,
       guncelleme: new Date().toISOString()
     }
     const yazildi = await planJsonYaz(supabase, PLAN_KEY, plan)
@@ -493,7 +510,15 @@ export async function onRequestPost({ env, request }) {
   if (aksiyon === 'gonder') {
     const zaman = trZaman()
     const tur = ['vergi', 'tecilli', 'hepsi'].includes(govde.tur) ? govde.tur : 'hepsi'
-    const hedef = govde.hedef === 'hepsi' || !govde.hedef ? 'hepsi' : (Array.isArray(govde.hedef) ? govde.hedef : [govde.hedef])
+    let hedef
+    if (govde.hedef === 'secili') {
+      // Plan altında seçilen mükellefler
+      const p = await planOku(supabase)
+      hedef = p.secili || []
+      if (!hedef.length) return json({ ok: false, error: 'Plan altında seçili mükellef yok. Ayarlar > Hatırlatmalar bölümünden seçin.' }, 400)
+    } else {
+      hedef = govde.hedef === 'hepsi' || !govde.hedef ? 'hepsi' : (Array.isArray(govde.hedef) ? govde.hedef : [govde.hedef])
+    }
     let clients
     try { clients = await musteriListesiYukle(supabase, Array.isArray(hedef) ? hedef : null) } catch (e) { return json({ ok: false, error: e?.message || 'Mükellefler alınamadı' }, 500) }
     const musteriAyarlar = safeObj(await planJsonOku(supabase, MUSTERI_KEY))
@@ -520,6 +545,9 @@ async function calistir(env, supabase) {
   if (!plan.aktif) return json({ ok: true, atlandi: 'plan-pasif' })
   const zamanlar = plan.zamanlar || []
   if (!zamanlar.length) return json({ ok: true, atlandi: 'zaman-yok' })
+  // Otomatik gönderim yalnızca Ayarlar > Hatırlatmalar altında seçilen mükelleflere yapılır.
+  const secili = Array.isArray(plan.secili) ? plan.secili : []
+  if (!secili.length) return json({ ok: true, atlandi: 'secili-yok' })
   const son = safeObj(plan.son_dilimler)
   // bugün koşan dilimler
   const vadesiGelenler = []
@@ -548,7 +576,7 @@ async function calistir(env, supabase) {
   try { clients = await musteriListesiYukle(supabase) } catch (e) { return json({ ok: false, error: e?.message || 'Mükellefler alınamadı' }, 500) }
   const musteriAyarlar = safeObj(await planJsonOku(supabase, MUSTERI_KEY))
   const log = await gunlukLogOku(supabase, zaman.anahtar)
-  const gonderimler = hatirlatmalariHazirla(clients, musteriAyarlar, zaman, { tur: 'hepsi' })
+  const gonderimler = hatirlatmalariHazirla(clients, musteriAyarlar, zaman, { tur: 'hepsi', hedef: secili })
   // Bugün aynı hatırlatma gönderildiyse tekrar gönderme (gün içinde birden fazla dilim olabilir)
   const bekleyen = gonderimler.filter(g => !log.kayitlar[g.key])
   if (!bekleyen.length) {
@@ -603,4 +631,83 @@ async function calistir(env, supabase) {
   } catch { /* yoksay */ }
 
   return json({ ok: true, tarih: zaman.anahtar, saat: zaman.saat, gonderilen: sonuclar.length, hatalar: hatalar.slice(0, 10) })
+}
+
+// ---- e-Imza / Mali Muhur bitis hatirlatmasi ----
+// Plan.eimzaAktif aciksa, her gun 09:00'dan sonraki ilk tetiklemede (VPS dakikada
+// bir cagirmaktadir; gunluk log anahtariyla yinelenme engellenir) plan.secili'deki
+// mukelleflerden e-imza/mali muhur bitisine 30/15/7 gun kalanlara, tercih ettigi
+// kanaldan (beyan_durumlari.tahakkukGonderim) hatirlatma gonderilir.
+// Kapanmis veya devir giden musterilere gonderilmez.
+const EIMZA_KALAN_GUNLER = [30, 15, 7]
+const gunFarki = (bitisIso, bugunIso) => Math.round((Date.parse(`${bitisIso}T00:00:00Z`) - Date.parse(`${bugunIso}T00:00:00Z`)) / 86400000)
+
+async function eimzaHatirlatmaKontrol(env, supabase) {
+  const zaman = trZaman()
+  if (zaman.saat < '09:00') return { ok: true, atlandi: 'saat-erkendi' }
+  const plan = await planOku(supabase)
+  if (!plan.aktif || !plan.eimzaAktif) return { ok: true, atlandi: 'eimza-kapali' }
+  const secili = Array.isArray(plan.secili) ? plan.secili : []
+  if (!secili.length) return { ok: true, atlandi: 'secili-yok' }
+  let clients
+  try { clients = await musteriListesiYukle(supabase, secili) } catch (e) { return { ok: false, error: e?.message || 'Mükellefler alınamadı' } }
+  const log = await gunlukLogOku(supabase, zaman.anahtar)
+  const gonderimler = []
+  for (const c of clients) {
+    if (!musteriAktifMi(c, zaman)) continue // firma kapali / devir giden -> gonderilmez
+    const bitis = String(c.eimza_end || '').slice(0, 10)
+    if (!bitis) continue
+    const kalan = gunFarki(bitis, zaman.anahtar)
+    if (!EIMZA_KALAN_GUNLER.includes(kalan)) continue
+    if (log.kayitlar[`eimza:${c.id}`]) continue // bugun zaten gonderildi
+    const dm = safeObj(c.beyan_durumlari)
+    const tercih = ['whatsapp', 'mail', 'ikisi', 'yok'].includes(dm.tahakkukGonderim) ? dm.tahakkukGonderim : 'whatsapp'
+    if (tercih === 'yok') continue
+    const telefonlar = whatsappNumaralari(c)
+    const epostalar = epostaAdresleri(c)
+    const waKullan = tercih === 'whatsapp' || tercih === 'ikisi'
+    const mailKullan = tercih === 'mail' || tercih === 'ikisi'
+    if (waKullan && !telefonlar.length && !(mailKullan && epostalar.length)) continue
+    if (mailKullan && !epostalar.length && !(waKullan && telefonlar.length)) continue
+    const ad = c.company || c.name || c.short_name || 'Müşterimiz'
+    const mesaj = [
+      `Sayın ${ad}. e-imza/mali mührünüzün bitmesine ${kalan} gün kalmıştır.`,
+      'Herhangi bir cezai durumla karşılaşmamak için yenilemeyi unutmayınız.',
+      `Son tarih : ${trTarihIso(bitis)}`,
+      '',
+      VARSAYILAN_IMZA
+    ].join('\n')
+    gonderimler.push({
+      key: `eimza:${c.id}`, clientId: c.id, ad, tur: 'eimza', kanal: tercih,
+      telefonlar, epostalar,
+      konu: `e-İmza / Mali Mühür Bitiş Hatırlatması — Kalan ${kalan} gün`, mesaj
+    })
+  }
+  if (!gonderimler.length) return { ok: true, gonderilen: 0 }
+  const ayar = await ayarlariYukle(supabase, ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from', 'smtp_secure'])
+  const sonuclar = [], hatalar = []
+  for (const g of gonderimler) {
+    try {
+      const r = await gonderimYap(env, supabase, ayar, g)
+      log.kayitlar[g.key] = { key: g.key, clientId: g.clientId, ad: g.ad, tur: 'eimza', kanal: g.kanal, yapilan: r.yapilan, saat: zaman.saat }
+      sonuclar.push({ clientId: g.clientId, ad: g.ad, kanal: g.kanal })
+    } catch (e) {
+      hatalar.push(`${g.ad}: ${e?.message || e}`)
+      // Hata da gunluk loga isaretlenir; ayni gun icerisinde tekrar denenmez (VPS capraz)
+      log.kayitlar[g.key] = { key: g.key, clientId: g.clientId, ad: g.ad, tur: 'eimza', kanal: g.kanal, yapilan: [], hata: String(e?.message || e).slice(0, 200), saat: zaman.saat }
+    }
+  }
+  await planJsonYaz(supabase, LOG_KEY, { tarih: zaman.anahtar, kayitlar: log.kayitlar })
+  if (sonuclar.length) {
+    try {
+      await supabase.from('notifications').insert({
+        audience: 'admin',
+        type: 'eimza_hatirlatma',
+        title: 'e-İmza / mali mühür hatırlatması',
+        message: `${zaman.tarih} ${zaman.saat}: ${sonuclar.length} mükellefe bitiş hatırlatması gönderildi` + (hatalar.length ? `, ${hatalar.length} hata.` : '.'),
+        route: '/admin/ayarlar?tab=otomatik&alt=hatirlatma'
+      })
+    } catch { /* yoksay */ }
+  }
+  return { ok: true, gonderilen: sonuclar.length, hatalar: hatalar.slice(0, 10) }
 }

@@ -13,7 +13,7 @@ import {
   Calculator, MessageSquareText, Inbox, Wallet
 } from 'lucide-react'
 import { getMonthName, getFormattedBeyanDeadline, getBeyanDeadline, getFormattedSgkOdemeGunu, getSgkOdemeGunu, formatDateTR } from '../utils/dateUtils'
-import { beyanDonemiKapandi, beyanDonemiAcilmadi, GECICI_VERGI_DONEMLERI } from '../utils/beyanKapanis'
+import { beyanDonemiKapandi, beyanDonemiAcilmadi, devirGidenTarihi, GECICI_VERGI_DONEMLERI } from '../utils/beyanKapanis'
 import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/musteriYilBilgileri'
 import { muhtasarAylikMi, muhtasarUcAylikMi } from '../utils/muhtasarProfil'
 import { yardimciIsYerel } from '../utils/gibOdemeHelper'
@@ -463,6 +463,8 @@ export default function AdminDashboard() {
   // beyan bazında liste penceresi ('bekleyen' | 'tamamlanan' | null)
   const [beyanModal, setBeyanModal] = useState(null)
   const [beyanModalArama, setBeyanModalArama] = useState('')
+  // Mali Mühür / e-İmza uyarı listesi normalde kapalı; karta veya başlığa tıklayınca açılır
+  const [maliMuhurAcik, setMaliMuhurAcik] = useState(false)
 
   // ── Beyan istatistikleri hesapla ──
   // Aylık beyanlar bir sonraki ayda verilir. Aylık Beyan Takip ekranı hangi
@@ -684,6 +686,17 @@ export default function AdminDashboard() {
     })
     const groupedDeadlineList = Object.values(groupedDeadlines).sort((a, b) => a.daysLeft - b.daysLeft)
 
+    // Tamamlananlarin beyan turu bazinda ozeti ("KDV 12, Muhtasar 8, SGK 10" gibi)
+    const tamamlananTurOzeti = (() => {
+      const m = {}
+      tamamlananList.forEach(t => {
+        if (!m[t.typeId]) m[t.typeId] = { typeId: t.typeId, type: t.type, count: 0 }
+        m[t.typeId].count++
+      })
+      const sira = (id) => { const i = BEYAN_TYPES.findIndex(b => b.id === id); return i < 0 ? 99 : i }
+      return Object.values(m).sort((a, b) => sira(a.typeId) - sira(b.typeId) || b.count - a.count)
+    })()
+
     todaysTasks.sort((a, b) => a.daysLeft - b.daysLeft)
     maliMuhurList.sort((a, b) => a.daysLeft - b.daysLeft)
 
@@ -694,19 +707,30 @@ export default function AdminDashboard() {
       toplamBeyanlar,
       deadlines,
       tamamlananList,
+      tamamlananTurOzeti,
       groupedDeadlines: groupedDeadlineList,
       todaysTasks,
       maliMuhurUyari,
       maliMuhurList,
-      clientStats: {
-        total: clients.length,
-        active: clients.filter(c => c.status === 'active').length,
-        inactive: clients.filter(c => c.status === 'inactive').length,
-        companies: clients.filter(c => c.type === 'company').length,
-        individuals: clients.filter(c => c.type === 'individual').length,
-        kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
-        gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
-      }
+      clientStats: (() => {
+        // Müşteri Yönetimi listesiyle aynı kurallar: aktif = kapalı/devir giden değil;
+        // serbest meslek bayrağı; apartman/dernek unvan regex'i (MusteriListesi ile aynı).
+        const aktifMi = (c) => !(c.status === 'inactive' || (c.closeDate && String(c.closeDate).trim()) || devirGidenTarihi(c))
+        const serbestMi = (c) => c.serbestMeslek === true || /serbest/i.test(String(c.taxType || ''))
+        const dernekApartmanMi = (c) => {
+          const ad = `${c.company || ''} ${c.name || ''} ${c.shortName || ''}`
+          return /\b(DERNEĞİ|DERNEK|DERNEGI|DERNEKİ)\b/i.test(ad)
+            || /\b(APARTMAN\s+YÖNETİMİ|APARTMAN\s+YONETIMI|SİTE\s+YÖNETİMİ|SITE\s+YONETIMI|APARTMAN|SİTESİ|SITESI)\b/i.test(ad)
+        }
+        return {
+          total: clients.length,
+          active: clients.filter(aktifMi).length,
+          kurumlar: clients.filter(c => c.taxType === 'Kurumlar Vergisi').length,
+          gelir: clients.filter(c => c.taxType === 'Gelir Vergisi').length,
+          serbest: clients.filter(c => aktifMi(c) && serbestMi(c)).length,
+          apartmanDernek: clients.filter(c => aktifMi(c) && dernekApartmanMi(c)).length,
+        }
+      })()
     }
   }, [clients])
 
@@ -959,23 +983,30 @@ export default function AdminDashboard() {
           <div className="text-gray-400 text-[10px]">Bu hafta</div>
         </button>
 
-        {/* Mali Muhur Uyarlari */}
-        <div className={`group bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}>
+        {/* Mali Muhur Uyarlari — tıklayınca aşağıdaki uyarı listesi açılır/kapanır */}
+        <button
+          type="button"
+          onClick={() => setMaliMuhurAcik(p => !p)}
+          title="Mali mühür / e-imza uyarılarını aç-kapat"
+          className={`group text-left bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 cursor-pointer ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}
+        >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-amber-500 rounded-lg flex items-center justify-center shadow-md shadow-amber-500/30">
               <Shield className="w-4.5 h-4.5 text-white" />
             </div>
-            {dashboardData.maliMuhurUyari > 0 && (
+            {dashboardData.maliMuhurUyari > 0 ? (
               <span className="relative flex h-2.5 w-2.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-400"></span>
               </span>
+            ) : (
+              <ChevronRight className={`w-4 h-4 text-gray-300 group-hover:text-amber-500 transition-all ${maliMuhurAcik ? 'rotate-90' : ''}`} />
             )}
           </div>
           <div className="text-2xl font-bold text-white">{ozetDeger(dashboardData.maliMuhurUyari)}</div>
           <div className="text-amber-600 text-xs font-medium mt-0.5">Mali Mühür / e-İmza</div>
-          <div className="text-gray-400 text-[10px]">Kontrol gerekli</div>
-        </div>
+          <div className="text-gray-400 text-[10px]">{maliMuhurAcik ? 'Listeyi kapatmak için tıklayın' : 'Listeyi görmek için tıklayın'}</div>
+        </button>
 
         {/* Musteri Sayisi */}
         <Link
@@ -988,9 +1019,9 @@ export default function AdminDashboard() {
             </div>
             <ChevronRight className="w-4 h-4 text-gray-300 group-hover:text-blue-500 group-hover:translate-x-0.5 transition-all" />
           </div>
-          <div className="text-2xl font-bold text-white">{ozetDeger(dashboardData.clientStats.total)}</div>
-          <div className="text-blue-600 text-xs font-medium mt-0.5">Toplam Müşteri</div>
-          <div className="text-gray-400 text-[10px]">{ozetDeger(dashboardData.clientStats.active)} aktif</div>
+          <div className="text-2xl font-bold text-white">{ozetDeger(dashboardData.clientStats.active)}</div>
+          <div className="text-blue-600 text-xs font-medium mt-0.5">Aktif Müşteri</div>
+          <div className="text-gray-400 text-[10px]">kapanan ve devir gidenler hariç</div>
         </Link>
 
         {/* Toplam Is */}
@@ -1050,7 +1081,9 @@ export default function AdminDashboard() {
                   return (
                     <div
                       key={group.typeId}
-                      onClick={() => navigate(`/admin/aylik-beyan-takip?beyan=${group.typeId}`)}
+                      onClick={() => navigate(group.typeId === 'edefter'
+                        ? '/admin/aylik-beyan-takip?beyan=edefter&gorunum=matris&durum=yapilmadi'
+                        : `/admin/aylik-beyan-takip?beyan=${group.typeId}&durum=yapilamadi`)}
                       className={`px-5 py-3.5 flex items-center gap-3 hover:bg-blue-800/20 transition-colors cursor-pointer ${
                         group.daysLeft <= 0 ? 'bg-red-500/5' : ''
                       }`}
@@ -1099,40 +1132,47 @@ export default function AdminDashboard() {
             )}
           </div>
 
-          {/* MALİ MUHUR / e-IMZA UYARILARI */}
+          {/* MALİ MUHUR / e-IMZA UYARILARI — normalde kapalı, başlığa tıklayınca açılır */}
           {dashboardData.maliMuhurList.length > 0 && (
             <div className="bg-yellow-500/5 rounded-2xl border border-yellow-500/20 overflow-hidden">
-              <div className="px-5 py-4 border-b border-yellow-500/20 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMaliMuhurAcik(p => !p)}
+                className="w-full text-left px-5 py-4 border-b border-yellow-500/20 flex items-center gap-2.5 hover:bg-yellow-500/5 transition-colors"
+              >
                 <div className="w-8 h-8 bg-yellow-500/20 rounded-lg flex items-center justify-center">
                   <Shield className="w-4 h-4 text-yellow-400" />
                 </div>
-                <div>
+                <div className="flex-1 min-w-0">
                   <h2 className="text-white font-semibold text-sm">Mali Mühür / e-İmza Uyarıları</h2>
-                  <p className="text-yellow-500/60 text-[11px]">60 gun icinde suresi dolacaklar</p>
+                  <p className="text-yellow-500/60 text-[11px]">60 gun icinde suresi dolacaklar — {dashboardData.maliMuhurList.length} mükellef</p>
                 </div>
-              </div>
-              <div className="divide-y divide-yellow-500/10">
-                {dashboardData.maliMuhurList.map((item, i) => (
-                  <div
-                    key={i}
-                    onClick={() => navigate(`/admin/client/${item.clientId}`)}
-                    className="px-5 py-3 flex items-center gap-3 hover:bg-yellow-500/5 transition-colors cursor-pointer"
-                  >
-                    <AlertTriangle className={`w-4 h-4 flex-shrink-0 ${
-                      item.daysLeft <= 15 ? 'text-red-400' : item.daysLeft <= 30 ? 'text-orange-400' : 'text-yellow-400'
-                    }`} />
-                    <div className="flex-1 min-w-0">
-                      <span className="text-white text-sm font-medium truncate block">{item.client}</span>
-                       <span className="text-gray-500 text-[11px]">{item.type} - Bitis: {formatDateTR(item.endDate)}</span>
+                <ChevronRight className={`w-4 h-4 text-yellow-400 transition-transform ${maliMuhurAcik ? 'rotate-90' : ''}`} />
+              </button>
+              {maliMuhurAcik && (
+                <div className="divide-y divide-yellow-500/10">
+                  {dashboardData.maliMuhurList.map((item, i) => (
+                    <div
+                      key={i}
+                      onClick={() => navigate(`/admin/client/${item.clientId}`)}
+                      className="px-5 py-3 flex items-center gap-3 hover:bg-yellow-500/5 transition-colors cursor-pointer"
+                    >
+                      <AlertTriangle className={`w-4 h-4 flex-shrink-0 ${
+                        item.daysLeft <= 15 ? 'text-red-400' : item.daysLeft <= 30 ? 'text-orange-400' : 'text-yellow-400'
+                      }`} />
+                      <div className="flex-1 min-w-0">
+                        <span className="text-white text-sm font-medium truncate block">{item.client}</span>
+                         <span className="text-gray-500 text-[11px]">{item.type} - Bitis: {formatDateTR(item.endDate)}</span>
+                      </div>
+                      <div className={`text-xs font-bold ${
+                        item.daysLeft <= 15 ? 'text-red-400' : item.daysLeft <= 30 ? 'text-orange-400' : 'text-yellow-400'
+                      }`}>
+                        {item.daysLeft} gun
+                      </div>
                     </div>
-                    <div className={`text-xs font-bold ${
-                      item.daysLeft <= 15 ? 'text-red-400' : item.daysLeft <= 30 ? 'text-orange-400' : 'text-yellow-400'
-                    }`}>
-                      {item.daysLeft} gun
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1145,7 +1185,7 @@ export default function AdminDashboard() {
                 </div>
                 <div>
                   <h2 className="text-white font-semibold text-sm">Musteriler</h2>
-                  <p className="text-gray-500 text-[11px]">{dashboardData.clientStats.total} kayitli musteri</p>
+                  <p className="text-gray-500 text-[11px]">{dashboardData.clientStats.active} aktif müşteri</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -1166,21 +1206,43 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* Mini musteri istatistikleri */}
+            {/* Mini musteri istatistikleri — vergi turu/ozellik bazli 6 kart */}
             <div className="grid grid-cols-3 sm:grid-cols-6 divide-x divide-blue-700/20 border-b border-blue-700/20">
               {[
                 { label: 'Toplam', value: dashboardData.clientStats.total, color: 'text-white' },
                 { label: 'Aktif', value: dashboardData.clientStats.active, color: 'text-green-400' },
-                { label: 'Pasif', value: dashboardData.clientStats.inactive, color: 'text-red-400' },
-                { label: 'Sirket', value: dashboardData.clientStats.companies, color: 'text-yellow-400' },
                 { label: 'Kurumlar', value: dashboardData.clientStats.kurumlar, color: 'text-blue-400' },
                 { label: 'Gelir', value: dashboardData.clientStats.gelir, color: 'text-orange-400' },
+                { label: 'Serbest M.', value: dashboardData.clientStats.serbest, color: 'text-purple-400' },
+                { label: 'Apartman/Dernek', value: dashboardData.clientStats.apartmanDernek, color: 'text-teal-400' },
               ].map((stat, i) => (
                 <div key={i} className="px-3 py-2.5 text-center">
                   <div className={`text-lg font-bold ${stat.color}`}>{stat.value}</div>
                   <div className="text-gray-500 text-[10px]">{stat.label}</div>
                 </div>
               ))}
+            </div>
+
+            {/* Bekleyen / suresi gecmis beyanlar — Ay Durumu panelinden tasindi */}
+            <div className="grid grid-cols-2 divide-x divide-blue-700/20 border-b border-blue-700/20">
+              <button
+                type="button"
+                onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
+                className="px-3 py-2.5 text-center hover:bg-blue-800/20 transition-colors"
+                title="Bekleyen beyan listesini aç"
+              >
+                <div className="text-lg font-bold text-yellow-400">{ozetDeger(dashboardData.bekleyenBeyanlar)}</div>
+                <div className="text-gray-500 text-[10px]">Bekleyen Beyan</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setBeyanModalArama(''); setBeyanModal('bekleyen') }}
+                className="px-3 py-2.5 text-center hover:bg-blue-800/20 transition-colors"
+                title="Süresi geçmiş beyanlar için bekleyen listesini aç"
+              >
+                <div className={`text-lg font-bold ${dashboardData.gecmisBeyanlar > 0 ? 'text-red-400' : 'text-gray-500'}`}>{ozetDeger(dashboardData.gecmisBeyanlar)}</div>
+                <div className="text-gray-500 text-[10px]">Süresi Geçmiş</div>
+              </button>
             </div>
 
             {/* Son eklenen musteriler */}
@@ -1251,10 +1313,11 @@ export default function AdminDashboard() {
                 { to: '/admin/musteriler', icon: Users, label: 'Müşteriler', color: 'from-blue-500 to-blue-600' },
                 { to: '/admin/clients/new', icon: Plus, label: 'Yeni Müşteri', color: 'from-yellow-400 to-yellow-600' },
                 { to: '/admin/aylik-beyan-takip', icon: CalendarDays, label: 'Aylık Beyan', color: 'from-emerald-500 to-emerald-600' },
-                { to: '/admin/aylik-beyan-takip', icon: FileCheck, label: 'Beyan Takip', color: 'from-teal-500 to-teal-600' },
-                { to: '/admin/gonderim-merkezi', icon: Send, label: 'Gönderim Merkezi', color: 'from-pink-500 to-pink-600' },
+                { to: '/admin/etebligatlar', icon: Inbox, label: 'e-Tebligat', color: 'from-sky-500 to-sky-600' },
+                { to: '/admin/kdv-dokumleri', icon: BarChart3, label: 'KDV Dökümleri', color: 'from-teal-500 to-teal-600' },
+                { to: '/admin/fatura-sorgulama', icon: Receipt, label: 'Fatura Sorgulama', color: 'from-violet-500 to-violet-600' },
+                { to: '/admin/musteriler?tax=gelir', icon: TrendingUp, label: 'Gelir', color: 'from-orange-500 to-orange-600' },
                 { to: '/admin/duyuru-merkezi', icon: Megaphone, label: 'Duyuru Merkezi', color: 'from-purple-500 to-purple-600' },
-                { to: '/admin/borc-bildirim', icon: DollarSign, label: 'Borç Bildirim', color: 'from-red-500 to-red-600' },
                 { to: '/admin/smart-import', icon: Brain, label: 'AI Import', color: 'from-purple-500 to-purple-600' },
                 { to: '/admin/e-invoice', icon: Receipt, label: 'e-Fatura', color: 'from-indigo-500 to-indigo-600' },
                 { to: '/admin/documents', icon: FolderOpen, label: 'Evrak Merkezi', color: 'from-pink-500 to-pink-600' },
@@ -1312,7 +1375,7 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Detay */}
+              {/* Detay — Bekleyen/Süresi geçmiş satırları Müşteriler kartının altına taşındı */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1321,20 +1384,15 @@ export default function AdminDashboard() {
                   </div>
                   <span className="text-green-400 text-sm font-bold">{dashboardData.tamamlananBeyanlar}</span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-2 h-2 rounded-full bg-yellow-400" />
-                    <span className="text-gray-400 text-xs">Bekleyen</span>
+                {dashboardData.tamamlananTurOzeti.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pl-4">
+                    {dashboardData.tamamlananTurOzeti.map(t => (
+                      <span key={t.typeId} className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/10 border border-green-500/30 text-green-300">
+                        {t.type} <span className="font-bold text-green-200">{t.count}</span>
+                      </span>
+                    ))}
                   </div>
-                  <span className="text-yellow-400 text-sm font-bold">{dashboardData.bekleyenBeyanlar}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-2 h-2 rounded-full bg-red-400" />
-                    <span className="text-gray-400 text-xs">Suresi Gecmis</span>
-                  </div>
-                  <span className="text-red-400 text-sm font-bold">{dashboardData.gecmisBeyanlar}</span>
-                </div>
+                )}
                 <div className="flex items-center justify-between pt-2 border-t border-blue-700/30">
                   <div className="flex items-center gap-2">
                     <div className="w-2 h-2 rounded-full bg-white" />

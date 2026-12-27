@@ -28,6 +28,7 @@ const ClientDetail = lazy(() => import('./pages/ClientDetail'))
 const NewClient = lazy(() => import('./pages/NewClient'))
 const Notifications = lazy(() => import('./pages/Notifications'))
 const TaxCalendar = lazy(() => import('./pages/TaxCalendar'))
+const Institutions = lazy(() => import('./pages/Institutions'))
 const MevzuatKaynaklari = lazy(() => import('./pages/MevzuatKaynaklari'))
 const KdvMuavinKontrol = lazy(() => import('./pages/KdvMuavinKontrol'))
 import HataSiniri from './components/HataSiniri'
@@ -294,6 +295,7 @@ function AppContent() {
           <Route path="/admin/clients/new" element={<NewClient />} />
           <Route path="/admin/notifications" element={<Notifications />} />
           <Route path="/admin/tax-calendar" element={<TaxCalendar />} />
+          <Route path="/admin/institutions" element={<Institutions />} />
           <Route path="/admin/mevzuat-kaynaklari" element={<MevzuatKaynaklari />} />
           <Route path="/admin/kdv-muavin-kontrol" element={<KdvMuavinKontrol />} />
           <Route path="/admin/kdv-tahakkuk-kontrol" element={<Navigate to="/admin" replace />} />

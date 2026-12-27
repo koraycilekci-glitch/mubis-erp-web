@@ -38073,7 +38073,7 @@ async function canliEkranFotograf(oturum) {
   try {
     const p = oturum && oturum.page;
     if (!p || oturum.pencere || oturum.kapandi || (p.isClosed && p.isClosed())) return;
-    const b64 = await p.screenshot({ type: "jpeg", quality: 60, encoding: "base64" });
+    const b64 = await p.screenshot({ type: "jpeg", quality: 72, encoding: "base64" });
     let en = oturum.kareEn || 1280;
     let boy = oturum.kareBoy || 720;
     try {
@@ -38154,8 +38154,8 @@ async function canliEkraniBagla(oturum, page) {
     });
     await cdp.send("Page.startScreencast", {
       format: "jpeg",
-      quality: 60,
-      maxWidth: 1280,
+      quality: 66,
+      maxWidth: 1440,
       maxHeight: 900,
       everyNthFrame: 2
     });

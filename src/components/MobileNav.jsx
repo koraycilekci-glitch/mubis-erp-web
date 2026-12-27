@@ -19,7 +19,7 @@ export default function MobileNav() {
     { path: '/admin', icon: LayoutDashboard, label: 'Panel' },
     { path: '/admin/musteriler', icon: Users, label: 'Musteriler' },
     { path: '/admin/aylik-beyan-takip', icon: FileText, label: 'Beyanlar' },
-    { path: '/admin/gonderim-merkezi', icon: Send, label: 'Gonderim' },
+    { path: '/admin/duyuru-merkezi', icon: Send, label: 'Duyuru' },
   ]
 
   const clientLinks = [

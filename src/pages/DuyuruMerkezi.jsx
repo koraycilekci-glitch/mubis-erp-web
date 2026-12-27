@@ -1,9 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useClients } from '../hooks/useClients'
 import {
   Megaphone, Send, MessageCircle, Mail, CheckSquare, Square,
   Search, RefreshCw, CheckCircle, XCircle, Clock, Trash2,
-  ChevronDown, ChevronUp, Bell, FileText, AlertTriangle
+  ChevronDown, ChevronUp, Bell, FileText, AlertTriangle, X
 } from 'lucide-react'
 import {
   createAnnouncement, getAnnouncements, deleteAnnouncement,
@@ -28,6 +28,12 @@ export default function DuyuruMerkezi() {
   const [searchTerm, setSearchTerm] = useState('')
   const [sending, setSending] = useState(false)
   const [sendResult, setSendResult] = useState(null)
+  // 2.8.484: Canli gonderim takip ekrani (alici bazli durum + iptal).
+  // gonderim: { announcementId, baslik, channels, liste:[{id, clientId, ad, kanal, hedef, durum, hata}],
+  //             toplam, sent, failed, islenen, kalan, aktif, iptalEdiliyor, iptal, bitti, hata }
+  const [gonderim, setGonderim] = useState(null)
+  const gonderimRef = useRef(null)
+  const iptalRef = useRef(false)
 
   // Gecmis
   const [announcements, setAnnouncements] = useState([])
@@ -168,6 +174,131 @@ export default function DuyuruMerkezi() {
     setMessage(template.message)
   }
 
+  // ---- Gonderim takip ekrani yardimcilari (2.8.484) ----
+  const gonderimGuncelle = (degistirici) => {
+    setGonderim(prev => {
+      if (!prev) return prev
+      const yeni = typeof degistirici === 'function' ? degistirici(prev) : { ...prev, ...degistirici }
+      gonderimRef.current = yeni
+      return yeni
+    })
+  }
+
+  const hedefBilgisi = (c, kanal) => {
+    if (!c) return '-'
+    if (kanal === 'whatsapp') {
+      const numaralar = [
+        c.phone,
+        ...(Array.isArray(c.phoneNumbers) ? c.phoneNumbers.filter(pn => pn && pn.isWhatsapp !== false).map(pn => pn.phone) : [])
+      ].filter(Boolean)
+      const tekil = [...new Set(numaralar.map(n => String(n).replace(/\s+/g, ' ').trim()).filter(Boolean))]
+      return tekil.length ? tekil.join(', ') : 'Telefon yok'
+    }
+    const postalar = [
+      c.email,
+      ...(Array.isArray(c.emails) ? c.emails.map(item => item.email) : [])
+    ].map(e => String(e || '').trim()).filter(Boolean)
+    const tekil = [...new Set(postalar)]
+    return tekil.length ? tekil.join(', ') : 'E-posta yok'
+  }
+
+  const gonderimIlerleme = (olay) => {
+    if (!olay) return
+    if (olay.tip === 'alici-basladi') {
+      gonderimGuncelle(prev => ({
+        ...prev,
+        aktif: true,
+        hata: '',
+        liste: prev.liste.map(s => s.id === olay.id ? { ...s, durum: 'gonderiliyor' } : s)
+      }))
+    } else if (olay.tip === 'alici-bitti') {
+      gonderimGuncelle(prev => {
+        const liste = prev.liste.map(s => s.id === olay.id ? { ...s, durum: olay.durum, hata: olay.hata || '' } : s)
+        const sent = liste.filter(s => s.durum === 'gonderildi').length
+        const failed = liste.filter(s => s.durum === 'basarisiz').length
+        return { ...prev, liste, sent, failed, islenen: sent + failed }
+      })
+    } else if (olay.tip === 'bitti') {
+      gonderimGuncelle(prev => {
+        const liste = prev.liste.map(s => {
+          if (s.durum === 'gonderiliyor') return { ...s, durum: 'basarisiz', hata: s.hata || 'Sonuç alınamadı' }
+          if (s.durum === 'bekliyor') return olay.iptal ? { ...s, durum: 'iptal' } : s
+          return s
+        })
+        const sent = liste.filter(s => s.durum === 'gonderildi').length
+        const failed = liste.filter(s => s.durum === 'basarisiz').length
+        return {
+          ...prev,
+          liste,
+          aktif: false,
+          bitti: true,
+          iptal: !!olay.iptal,
+          iptalEdiliyor: false,
+          sent: olay.sent ?? sent,
+          failed: olay.failed ?? failed,
+          islenen: sent + failed,
+          kalan: Math.max(0, liste.filter(s => s.durum === 'iptal' || s.durum === 'bekliyor').length),
+          hata: ''
+        }
+      })
+    } else if (olay.tip === 'hata') {
+      gonderimGuncelle(prev => ({
+        ...prev,
+        aktif: false,
+        bitti: true,
+        iptalEdiliyor: false,
+        hata: olay.hata || 'Gönderim sırasında hata oluştu',
+        liste: prev.liste.map(s => s.durum === 'gonderiliyor' ? { ...s, durum: 'basarisiz', hata: s.hata || 'Sonuç alınamadı' } : (s.durum === 'bekliyor' ? { ...s, durum: 'iptal' } : s))
+      }))
+    }
+  }
+
+  // Ayni duyurunun bekleyen alicilarini gonderir (ilk gonderim ve "Kalanları Gönder").
+  const gonderimiCalistir = async (announcementId) => {
+    iptalRef.current = false
+    gonderimGuncelle(prev => ({
+      ...prev,
+      aktif: true,
+      bitti: false,
+      iptal: false,
+      iptalEdiliyor: false,
+      hata: '',
+      liste: prev.liste.map(s => (s.durum === 'iptal' || s.durum === 'bekliyor') ? { ...s, durum: 'bekliyor', hata: '' } : s)
+    }))
+    try {
+      const result = await sendAnnouncementToRecipients(announcementId, settings, {
+        onIlerleme: gonderimIlerleme,
+        iptalKontrol: () => iptalRef.current
+      })
+      setSendResult(result)
+      loadAnnouncements()
+      return result
+    } catch (err) {
+      console.error('Gonderim hatasi:', err)
+      gonderimGuncelle(prev => ({
+        ...prev,
+        aktif: false,
+        bitti: true,
+        iptalEdiliyor: false,
+        hata: err?.message || 'Gönderim sırasında hata oluştu'
+      }))
+      loadAnnouncements()
+      return null
+    }
+  }
+
+  const gonderimiIptalEt = () => {
+    iptalRef.current = true
+    gonderimGuncelle(prev => ({ ...prev, iptalEdiliyor: true }))
+  }
+
+  const gonderimiKapat = () => {
+    if (gonderimRef.current?.aktif) return
+    gonderimRef.current = null
+    setGonderim(null)
+    loadAnnouncements()
+  }
+
   const handleSend = async () => {
     if (!title.trim() || !message.trim()) {
       alert('Lutfen baslik ve mesaj girin')
@@ -181,9 +312,11 @@ export default function DuyuruMerkezi() {
       alert('Lutfen en az bir kanal secin')
       return
     }
+    if (gonderimRef.current?.aktif) return
 
     setSending(true)
     setSendResult(null)
+    iptalRef.current = false
 
     try {
       // Duyuru olustur
@@ -194,27 +327,59 @@ export default function DuyuruMerkezi() {
         channels: selectedChannels
       })
 
-      // Alicilari ekle (her kanal icin)
+      // Alicilari ekle (her kanal icin) + takip listesi satirlarini olustur
       const clientIds = Array.from(selectedClients)
+      const liste = []
       for (const channel of selectedChannels) {
-        await addRecipients(announcement.id, clientIds, channel)
+        const eklenen = await addRecipients(announcement.id, clientIds, channel)
+        for (const r of eklenen) {
+          const c = (clients || []).find(x => x.id === r.client_id) || null
+          liste.push({
+            id: r.id,
+            clientId: r.client_id,
+            ad: c ? clientDisplayName(c) : `Müşteri #${r.client_id}`,
+            kanal: channel,
+            hedef: hedefBilgisi(c, channel),
+            durum: 'bekliyor',
+            hata: ''
+          })
+        }
       }
 
-      // Gonder
-      const result = await sendAnnouncementToRecipients(announcement.id, settings)
-      setSendResult(result)
+      // Takip ekrani hemen acilir; alici durumlari gonderim sirasinda canli guncellenir.
+      const ilk = {
+        announcementId: announcement.id,
+        baslik: announcement.title,
+        channels: selectedChannels,
+        liste,
+        toplam: liste.length,
+        sent: 0,
+        failed: 0,
+        islenen: 0,
+        kalan: liste.length,
+        aktif: true,
+        iptalEdiliyor: false,
+        iptal: false,
+        bitti: false,
+        hata: ''
+      }
+      gonderimRef.current = ilk
+      setGonderim(ilk)
 
-      // Formu temizle
-      setTitle('')
-      setMessage('')
-      setSelectedClients(new Set())
-      setSelectAll(false)
+      // Gonder (canli ilerleme + iptal destekli)
+      const result = await gonderimiCalistir(announcement.id)
 
-      // Gecmisi yenile
-      loadAnnouncements()
+      // Tamamlandiysa formu temizle; iptal edildiyse metin kalsin (kullanici devam edebilsin)
+      if (result && !result.iptal) {
+        setTitle('')
+        setMessage('')
+        setSelectedClients(new Set())
+        setSelectAll(false)
+      }
     } catch (err) {
       console.error('Gonderim hatasi:', err)
       alert('Gonderim sirasinda hata: ' + err.message)
+      gonderimGuncelle(prev => prev ? { ...prev, aktif: false, bitti: true, iptalEdiliyor: false, hata: err?.message || 'Gönderim başlatılamadı' } : prev)
     } finally {
       setSending(false)
     }
@@ -249,10 +414,28 @@ export default function DuyuruMerkezi() {
 
   const getStatusText = (status) => {
     switch (status) {
-      case 'gonderildi': return 'Gonderildi'
-      case 'basarisiz': return 'Basarisiz'
+      case 'gonderildi': return 'Gönderildi'
+      case 'basarisiz': return 'Başarısız'
+      case 'gonderiliyor': return 'Gönderiliyor'
+      case 'iptal': return 'İptal edildi (gönderilmedi)'
       default: return 'Bekliyor'
     }
+  }
+
+  // Takip ekrani satir ikonu (canli gonderim + gecmis)
+  const takipIkonu = (durum) => {
+    if (durum === 'gonderildi') return <CheckCircle className="w-4 h-4 shrink-0 text-green-400" />
+    if (durum === 'basarisiz') return <XCircle className="w-4 h-4 shrink-0 text-red-400" />
+    if (durum === 'gonderiliyor') return <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-blue-300" />
+    if (durum === 'iptal') return <XCircle className="w-4 h-4 shrink-0 text-gray-500" />
+    return <Clock className="w-4 h-4 shrink-0 text-yellow-400" />
+  }
+  const takipDurumSinifi = (durum) => {
+    if (durum === 'gonderildi') return 'text-green-300'
+    if (durum === 'basarisiz') return 'text-red-300'
+    if (durum === 'gonderiliyor') return 'text-blue-200'
+    if (durum === 'iptal') return 'text-gray-500'
+    return 'text-yellow-300'
   }
 
   return (
@@ -673,6 +856,147 @@ export default function DuyuruMerkezi() {
           </div>
         </div>
       )}
+
+      {/* 2.8.484: CANLI GONDERIM TAKIP EKRANI (muhasebe odeme mesaji gonderimi gibi) */}
+      {gonderim && (() => {
+        const beklemede = gonderim.liste.filter(s => s.durum === 'bekliyor').length
+        const gonderiliyor = gonderim.liste.filter(s => s.durum === 'gonderiliyor').length
+        const iptalAdet = gonderim.liste.filter(s => s.durum === 'iptal').length
+        const yuzde = gonderim.toplam ? Math.round(((gonderim.sent + gonderim.failed) / gonderim.toplam) * 100) : 0
+        const devamEdebilir = !gonderim.aktif && gonderim.iptal && (iptalAdet + beklemede) > 0
+        return (
+          <div
+            className="fixed inset-0 z-[90] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="duyuru-gonderim-baslik"
+            onClick={(e) => { if (e.target === e.currentTarget && !gonderim.aktif) gonderimiKapat() }}
+          >
+            <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-blue-700/40 bg-[#0b1a33] text-white shadow-2xl sm:rounded-2xl">
+              {/* Baslik */}
+              <div className="flex items-start justify-between gap-3 border-b border-blue-700/40 bg-[#0d1f3c] px-4 py-3">
+                <div className="min-w-0">
+                  <h3 id="duyuru-gonderim-baslik" className="flex items-center gap-2 text-base font-bold text-white">
+                    {gonderim.aktif ? <RefreshCw className="w-5 h-5 shrink-0 animate-spin text-yellow-400" /> : <Megaphone className="w-5 h-5 shrink-0 text-yellow-400" />}
+                    Duyuru Gönderim Takibi
+                  </h3>
+                  <p className="mt-0.5 truncate text-sm text-blue-200">“{gonderim.baslik}”</p>
+                  <p className="text-xs text-blue-300/80">
+                    {gonderim.toplam} alıcı • {gonderim.islenen} işlendi • {gonderim.aktif ? `${beklemede + gonderiliyor} sırada` : (gonderim.iptal ? 'İptal edildi' : 'Tamamlandı')}
+                  </p>
+                </div>
+                {!gonderim.aktif && (
+                  <button type="button" onClick={gonderimiKapat} aria-label="Takip penceresini kapat" className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-blue-800/50 hover:text-white">
+                    <X className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Ozet / ilerleme */}
+              <div className="border-b border-blue-800/40 px-4 py-3">
+                <div className="mb-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-xl border border-green-500/30 bg-green-500/10 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-green-300/80">Gönderildi</div>
+                    <div className="text-lg font-bold text-green-300">{gonderim.sent}</div>
+                  </div>
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-red-300/80">Başarısız</div>
+                    <div className="text-lg font-bold text-red-300">{gonderim.failed}</div>
+                  </div>
+                  <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-yellow-300/80">Bekliyor</div>
+                    <div className="text-lg font-bold text-yellow-300">{beklemede + gonderiliyor}</div>
+                  </div>
+                  <div className="rounded-xl border border-gray-500/30 bg-gray-500/10 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">İptal / Toplam</div>
+                    <div className="text-lg font-bold text-gray-300">{iptalAdet} / {gonderim.toplam}</div>
+                  </div>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-blue-950/70">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${gonderim.aktif ? 'bg-yellow-400' : gonderim.failed ? 'bg-orange-400' : 'bg-green-400'}`}
+                    style={{ width: `${Math.max(0, Math.min(100, yuzde))}%` }}
+                  />
+                </div>
+                {gonderim.hata && (
+                  <div className="mt-2 flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {gonderim.hata}
+                  </div>
+                )}
+              </div>
+
+              {/* Alici listesi */}
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+                <div className="divide-y divide-blue-900/60">
+                  {gonderim.liste.map((s) => (
+                    <div key={s.id} className="flex items-start gap-2.5 py-2">
+                      {takipIkonu(s.durum)}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-white">{s.ad}</div>
+                        <div className="truncate text-[11px] text-blue-300/70">
+                          {s.kanal === 'whatsapp' ? 'WhatsApp' : 'E-Posta'} • {s.hedef}
+                        </div>
+                        {s.hata && <div className="mt-0.5 break-words text-[11px] text-red-300">{s.hata}</div>}
+                      </div>
+                      <span className={`shrink-0 text-right text-[11px] font-medium ${takipDurumSinifi(s.durum)}`}>{getStatusText(s.durum)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Alt butonlar */}
+              <div className="border-t border-blue-700/40 bg-[#0d1f3c] px-4 py-3">
+                {gonderim.aktif ? (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-xs text-blue-300/80">
+                      {gonderim.iptalEdiliyor
+                        ? 'İptal istendi: başlamış olan gönderimin sonucu bekleniyor, kalanlar gönderilmeyecek.'
+                        : 'Mesajlar sırayla gönderiliyor; durumlar yukarıda canlı güncellenir.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={gonderimiIptalEt}
+                      disabled={gonderim.iptalEdiliyor}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" /> {gonderim.iptalEdiliyor ? 'İptal ediliyor...' : 'İptal Et (Gönderimi Durdur)'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <p className={`text-xs ${gonderim.iptal ? 'text-yellow-300' : gonderim.failed ? 'text-orange-300' : 'text-green-300'}`}>
+                      {gonderim.iptal
+                        ? `Gönderim iptal edildi: ${gonderim.sent} mesaj gönderildi, ${iptalAdet} alıcıya gönderilmedi.`
+                        : gonderim.failed
+                          ? `Tamamlandı: ${gonderim.sent} gönderildi, ${gonderim.failed} başarısız.`
+                          : `Tamamlandı: ${gonderim.sent} mesajın tümü gönderildi.`}
+                    </p>
+                    <div className="flex shrink-0 items-center justify-end gap-2">
+                      {devamEdebilir && (
+                        <button
+                          type="button"
+                          onClick={() => gonderimiCalistir(gonderim.announcementId)}
+                          disabled={sending}
+                          className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-green-500 disabled:opacity-50"
+                        >
+                          <Send className="w-4 h-4" /> Kalanları Gönder ({iptalAdet + beklemede})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={gonderimiKapat}
+                        className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-600"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

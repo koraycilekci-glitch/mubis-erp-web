@@ -179,7 +179,21 @@ async function sendEmailMessage({ to, subject, body, settings }) {
   return sendEmail({ toEmail: to, subject, message: body, settings, emailStyle: 'announcement' })
 }
 
-export async function sendAnnouncementToRecipients(announcementId, settings = null) {
+/**
+ * Bekleyen alicilara duyuruyu gonderir.
+ * secenekler:
+ *   onIlerleme(olay): canli takip ekrani icin olay bildirimi.
+ *     { tip:'basladi', toplam }
+ *     { tip:'alici-basladi', id, sira, toplam }
+ *     { tip:'alici-bitti', id, durum:'gonderildi'|'basarisiz', hata, sira, toplam }
+ *     { tip:'bitti', sent, failed, total, iptal, kalan, errors }
+ *   iptalKontrol(): true donerse kalan alicilar gonderilmeden durur; gonderilmeyenler
+ *     'bekliyor' olarak kalir (daha sonra "Kalanları Gönder" ile devam edilebilir).
+ */
+export async function sendAnnouncementToRecipients(announcementId, settings = null, secenekler = {}) {
+  const onIlerleme = typeof secenekler?.onIlerleme === 'function' ? secenekler.onIlerleme : null
+  const iptalKontrol = typeof secenekler?.iptalKontrol === 'function' ? secenekler.iptalKontrol : null
+  const bildir = (olay) => { try { if (onIlerleme) onIlerleme(olay) } catch { /* takip ekrani hatasi gonderimi bozmaz */ } }
   try {
     // Eger settings disaridan gelmediyse, veritabanindan cek
     if (!settings) {
@@ -218,9 +232,16 @@ export async function sendAnnouncementToRecipients(announcementId, settings = nu
 
     let sent = 0
     let failed = 0
+    let islenen = 0
+    let iptal = false
     const errors = []
+    bildir({ tip: 'basladi', toplam: recipients.length })
 
     for (const rec of recipients) {
+      // Kullanici "Iptal"e bastiysa kalanlar gonderilmez; DB'de 'bekliyor' kalir.
+      if (iptalKontrol && iptalKontrol()) { iptal = true; break }
+      islenen += 1
+      bildir({ tip: 'alici-basladi', id: rec.id, sira: islenen, toplam: recipients.length })
       const client = rec.clients
       const message = formatAnnouncementMessage(announcement.message, client?.name || client?.company)
       let errorMessage = ''
@@ -278,8 +299,10 @@ export async function sendAnnouncementToRecipients(announcementId, settings = nu
       if (errorMessage) {
         failed++
         errors.push({ client: client?.name || client?.company || 'Bilinmeyen müşteri', channel: rec.channel, message: errorMessage })
+        bildir({ tip: 'alici-bitti', id: rec.id, durum: 'basarisiz', hata: errorMessage, sira: islenen, toplam: recipients.length })
       } else {
         sent++
+        bildir({ tip: 'alici-bitti', id: rec.id, durum: 'gonderildi', hata: '', sira: islenen, toplam: recipients.length })
       }
     }
 
@@ -292,9 +315,13 @@ export async function sendAnnouncementToRecipients(announcementId, settings = nu
       .eq('id', announcementId)
     if (summaryError) throw new Error('Gönderim özeti kaydedilemedi; tekrar göndermeden önce geçmişi kontrol edin: ' + summaryError.message)
 
-    return { sent, failed, total: recipients.length, errors }
+    const kalan = Math.max(0, recipients.length - islenen)
+    const sonuc = { sent, failed, total: recipients.length, errors, iptal, islenen, kalan }
+    bildir({ tip: 'bitti', ...sonuc })
+    return sonuc
   } catch (e) {
     console.error('Gonderim hatasi:', e)
+    bildir({ tip: 'hata', hata: e?.message || String(e) })
     throw e
   }
 }

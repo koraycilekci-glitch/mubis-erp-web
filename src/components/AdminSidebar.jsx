@@ -96,7 +96,6 @@ export const MENU = [
   {
     id: 'gonderim', icon: Send, label: 'Gönderim',
     children: [
-      { to: '/admin/gonderim-merkezi', icon: Send, label: 'Gönderim Merkezi' },
       { to: '/admin/duyuru-merkezi', icon: Megaphone, label: 'Duyuru Merkezi' },
       { to: '/admin/mesaj-merkezi', icon: MessageSquareText, label: 'Mesaj Merkezi' }
     ]

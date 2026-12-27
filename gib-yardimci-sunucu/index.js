@@ -372,9 +372,20 @@ function kuyruktaCalistir(isAdi, fn, zamanAsimiMs = 60 * 60 * 1000, secenek = {}
     const elleDus = () => {
       if (elle && !elleDusuldu) { elleDusuldu = true; elleBekleyen = Math.max(0, elleBekleyen - 1) }
     }
+    let beklemeBildirimYoklayici = null
     try {
-      if (kuyruktaBekleyen > 1) console.log(`[kuyruk] ${isAdi} sirada; onundeki isler bitince baslayacak`)
+      if (kuyruktaBekleyen > 1) {
+        console.log(`[kuyruk] ${isAdi} sirada; onundeki isler bitince baslayacak`)
+        // 2.8.9xx: kuyrukta bekleyen asenkron is, durum kaydina "kuyrukta-bekliyor"
+        // adimini yazabilsin diye periyodik bildir (istemci %2'de takili goruyor)
+        if (typeof secenek.beklerken === "function") {
+          const bildir = () => { try { secenek.beklerken(Math.max(1, kuyruktaBekleyen - 1)) } catch (e) {} }
+          bildir()
+          beklemeBildirimYoklayici = setInterval(bildir, 5000)
+        }
+      }
       await onceki.catch(() => {})
+      if (beklemeBildirimYoklayici) { clearInterval(beklemeBildirimYoklayici); beklemeBildirimYoklayici = null }
       elleDus()
       // 2.8.32: "Tum isleri durdur" basilmissa siradaki isler HIC baslamaz.
       if (TUM_ISLER_DURDUR) throw new Error('KULLANICI_DURDURDU: tum isler durduruldu')
@@ -401,6 +412,7 @@ function kuyruktaCalistir(isAdi, fn, zamanAsimiMs = 60 * 60 * 1000, secenek = {}
         if (yoklayici) clearInterval(yoklayici)
       }
     } finally {
+      if (beklemeBildirimYoklayici) clearInterval(beklemeBildirimYoklayici)
       elleDus()
       const kuyruguSerbestBirak = () => {
         kuyruktaBekleyen = Math.max(0, kuyruktaBekleyen - 1)
@@ -40140,7 +40152,7 @@ document.getElementById('gir').addEventListener('click', async () => {
               if (aktifIsSayisi === 1) { otomasyonSeansAktif = true; indirmeModuUygula(true).catch(() => {}); }
               let sonuc2;
               try {
-                sonuc2 = await kuyruktaCalistir(p.is, () => isFonksiyonu(isParams), undefined, { elle: !OTOMATIK_ISLER.has(p.is) });
+                sonuc2 = await kuyruktaCalistir(p.is, () => isFonksiyonu(isParams), undefined, { elle: !OTOMATIK_ISLER.has(p.is), ...(isParams._ilerleme ? { beklerken: (onUndeki) => { try { isParams._ilerleme("kuyrukta-bekliyor", 3, { onUndeki }); } catch (e) {} } } : {}) });
               } finally {
                 if (elleIs2) elleIsAktif = Math.max(0, elleIsAktif - 1);
                 aktifIsSayisi = Math.max(0, aktifIsSayisi - 1);

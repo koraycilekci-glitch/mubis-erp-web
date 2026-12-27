@@ -81,6 +81,14 @@ function base64Bytes(b64) {
   return buf
 }
 
+// Sorgunun baslangicindan beri gecen sure (ss formatinda, her saniye yenilenir)
+function GecenSure({ basladi }) {
+  const [, tick] = useState(0)
+  useEffect(() => { const id = setInterval(() => tick(x => x + 1), 1000); return () => clearInterval(id) }, [])
+  const sn = Math.max(0, Math.floor((Date.now() - (basladi || Date.now())) / 1000))
+  return <span className="text-gray-400 text-xs whitespace-nowrap tabular-nums" title="Sorgunun başlangıcından geçen süre">{String(Math.floor(sn / 60)).padStart(2, '0')}:{String(sn % 60).padStart(2, '0')}</span>
+}
+
 const paraTl = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const unvan = (c) => c.company || c.name || c.shortName || `#${c.id}`
 // Liste satirina sigan kisa ad: kisa ad varsa o, yoksa unvan kisaltilarak
@@ -107,6 +115,7 @@ export default function TecilliOdemePlani() {
   const [seciliMusteri, setSeciliMusteri] = useState(() => new Set())
   const [tarama, setTarama] = useState(null) // { mesaj, yuzde }
   const durdurRef = useRef(false) // sorgu dongusunu elle durdurmak icin
+  const taramaBasladiRef = useRef(0) // gecen sure gosterimi icin baslangic ani
   const [ozet, setOzet] = useState([])
   const [islemSatiri, setIslemSatiri] = useState(null) // gonderim/silme anahteri
   const [topluDurum, setTopluDurum] = useState('')
@@ -163,6 +172,7 @@ export default function TecilliOdemePlani() {
     const hedefler = [...seciliMusteri]
     if (!hedefler.length) { setSonuc({ tip: 'hata', mesaj: 'Önce sorgulanacak müşterileri seçin.' }); return }
     durdurRef.current = false
+    taramaBasladiRef.current = Date.now()
     setOzet([])
     const parcalar = []
     setTarama({ mesaj: 'Başlatılıyor…', yuzde: 2 })
@@ -180,7 +190,7 @@ export default function TecilliOdemePlani() {
         const sonucIs = await vpsIsBekle(basla.isId, {
           iptal: () => durdurRef.current,
           ilerleme: (s) => setTarama(t => ({
-            mesaj: `${ad} (${i + 1}/${hedefler.length}): ${s.adim === 'odeme-plani-indiriliyor' ? `ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})` : s.adim === 'tecil-dosyalari-aciliyor' ? 'tecil dosyaları listeleniyor' : (s.adim || 'işleniyor')}`,
+            mesaj: `${ad} (${i + 1}/${hedefler.length}): ${s.adim === 'kuyrukta-bekliyor' ? `sunucu kuyruğunda bekliyor — önünde ${s.ek?.onUndeki || 1} işlem var…` : s.adim === 'odeme-plani-indiriliyor' ? `ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})` : s.adim === 'tecil-dosyalari-aciliyor' ? 'tecil dosyaları listeleniyor' : (s.adim || 'işleniyor')}`,
             yuzde: Math.max(t?.yuzde || 0, Math.round(((i + Math.min(100, Math.max(0, Number(s.yuzde) || 0))) / 100 / hedefler.length) * 100))
           }))
         })
@@ -336,6 +346,7 @@ export default function TecilliOdemePlani() {
           <div className="flex items-center gap-2 text-blue-200 text-sm mb-2 flex-wrap">
             <Loader2 className="w-4 h-4 animate-spin" /> <span>{tarama.mesaj}</span>
             <span className="ml-auto font-bold text-cyan-300 text-base whitespace-nowrap">%{Math.max(0, Math.min(100, Number(tarama.yuzde) || 0))}</span>
+            <GecenSure basladi={taramaBasladiRef.current} />
             <button onClick={() => { durdurRef.current = true }} title="Sorgulamayı durdurur — önceki mükelleflerin inen planları kayıtlı kalır, mevcut müşteri tamamlanmaz"
               className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 hover:bg-red-600 px-3 py-1 text-xs font-semibold text-white transition">
               <Square className="w-3.5 h-3.5" /> Sorgulamayı Durdur

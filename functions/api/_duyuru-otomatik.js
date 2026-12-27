@@ -307,26 +307,33 @@ async function logYaz(supabase, log) {
 
 const MUSTERI_KOLONLARI = 'id, name, company, short_name, phone, whatsapp, phonenumbers, whatsapp_opt_out, close_date, transfer_out_date, open_date, transfer_date, beyan_profile, beyan_durumlari, tecilli_tahsilat, tecilli_plan'
 
+// Tecilli tahsilat planini (clients.tecilli_plan) normalize eder:
+// [{ belgeNo, vergiDairesi, taksitler: [{ no, vade(YYYY-MM-DD), tutar }] }]
+export function tecilliBelgeler(client) {
+  const planDeger = client?.tecilli_plan
+  let arr = planDeger
+  if (!Array.isArray(arr)) {
+    const parsed = safeObj(planDeger)
+    arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.belgeler) ? parsed.belgeler : [])
+  }
+  return arr.map(b => ({
+    belgeNo: String(b?.belgeNo || '').trim(),
+    vergiDairesi: String(b?.vergiDairesi || '').trim(),
+    taksitler: (Array.isArray(b?.taksitler) ? b.taksitler : [])
+      .map(t => ({ no: t?.no, vade: String(t?.vade || '').slice(0, 10), tutar: Number(t?.toplam ?? t?.tutar ?? 0) || 0 }))
+  })).filter(b => b.taksitler.length)
+}
+
 // Tecilli tahsilat planindan (musteri kartindaki tecilli_plan) verilen GUNE
 // denk gelen taksitler. Müşteri kartinda "Tecilli Tahsilat" kapaliysa bos doner.
 export function tecilliVadeTaksitleri(client, sonGunDate) {
   if (client?.tecilli_tahsilat === false) return []
-  const planDeger = client?.tecilli_plan
-  const belgeler = Array.isArray(planDeger) ? planDeger : (Array.isArray(safeObj(planDeger).belgeler) ? safeObj(planDeger).belgeler : [])
   const hedef = isoGun(sonGunDate)
   const liste = []
-  for (const belge of belgeler) {
-    const taksitler = Array.isArray(belge?.taksitler) ? belge.taksitler : []
-    for (const taksit of taksitler) {
-      const vade = String(taksit?.vade || '').slice(0, 10)
-      if (vade !== hedef) continue
-      const tutar = Number(taksit?.toplam ?? taksit?.tutar ?? 0) || 0
-      if (tutar <= 0) continue
-      liste.push({
-        belgeNo: String(belge?.belgeNo || '').trim(),
-        vergiDairesi: String(belge?.vergiDairesi || '').trim(),
-        no: taksit?.no, tutar
-      })
+  for (const belge of tecilliBelgeler(client)) {
+    for (const taksit of belge.taksitler) {
+      if (taksit.vade !== hedef || taksit.tutar <= 0) continue
+      liste.push({ belgeNo: belge.belgeNo, vergiDairesi: belge.vergiDairesi, no: taksit.no, tutar: taksit.tutar })
     }
   }
   return liste
@@ -652,6 +659,39 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
   const gorulen = new Set(gruplar.flatMap(g => g.musteriler.map(m => String(m.id))))
   const seciliBos = ayar.secili.filter(id => !gorulen.has(String(id)))
 
+  // Tecilli Tahsilat Odeme Plani: kartinda plan kaydi olan musteriler.
+  // Hatirlatma koşullari: musteri secili listesinde + kartta "Tecilli Tahsilat" acik
+  // + taksit vadesinden bir gun once. Rozetler eksigi gosterir.
+  const tecilliPlanlari = []
+  for (const c of clients) {
+    const belgeler = tecilliBelgeler(c)
+    if (!belgeler.length) continue
+    let kalanAdet = 0
+    let kalanTutar = 0
+    let gecenAdet = 0
+    let sonrakiVade = null
+    let sonrakiTutar = 0
+    for (const b of belgeler) {
+      for (const t of b.taksitler) {
+        if (t.tutar <= 0 || !t.vade) continue
+        if (t.vade < bugunKey) { gecenAdet += 1; continue }
+        kalanAdet += 1
+        kalanTutar += t.tutar
+        if (!sonrakiVade || t.vade < sonrakiVade) { sonrakiVade = t.vade; sonrakiTutar = t.tutar }
+      }
+    }
+    tecilliPlanlari.push({
+      clientId: c.id,
+      ad: musteriAdi(c),
+      secili: seciliSet.has(String(c.id)),
+      kartAcik: c.tecilli_tahsilat !== false,
+      kalanAdet, kalanTutar, gecenAdet, sonrakiVade, sonrakiTutar,
+      telefonlar: whatsappNumaralari(c),
+      belgeler
+    })
+  }
+  tecilliPlanlari.sort((a, b) => String(a.sonrakiVade || '9999-99-99').localeCompare(String(b.sonrakiVade || '9999-99-99')) || a.ad.localeCompare(b.ad, 'tr'))
+
   // Kime ne mesaj gitti: whatsapp_logs (hatirlatma_otomatik) kayitlari.
   // Otomatik gonderim kaydi sifirlansa bile gecmis buradan gorunur.
   let gecmis = []
@@ -699,6 +739,7 @@ export async function duyuruOtomatikDurum(supabase, zamanGirdi = null) {
     varsayilanSaat: VARSAYILAN_SAAT,
     gruplar,
     seciliBos,
+    tecilliPlanlari,
     gecmis,
     kayitlar: log.kayitlar.slice(0, 60),
     son_calisma: log.son_calisma,

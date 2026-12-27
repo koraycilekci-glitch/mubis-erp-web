@@ -9,7 +9,9 @@ import { supabase } from '../lib/supabase'
 // Aylik beyan takibindeki mukellefiyetlere gore, son odeme gununden BIR GUN
 // ONCE secili musterilere odeme hatirlatmasi gonderir:
 //   KDV (28), KDV2 (25), aylik Muhtasar (26), Poset (25), Gecici Vergi (17),
-//   SGK Sigorta Primi (ay sonu) ve musteri kartinda BAGKUR=Var ise BAGKUR Primi.
+//   SGK Sigorta Primi (ay sonu), musteri kartinda BAGKUR=Var ise BAGKUR Primi
+//   ve kartinda plani kayitliysa Tecilli Tahsilat taksitleri (vade gununden
+//   1 gun once; ayni gun gelen kalemler tek mesajda birlesir).
 // Ayar + gonderim kaydi + otomatik calistirma sunucudadir (functions/api/_duyuru-otomatik.js);
 // VPS yardimcisi her dakika /api/hatirlatma-cron?calistir=1 tetikler.
 
@@ -40,9 +42,12 @@ const seciliIsaretle = (veri, id, secili) => {
     gruplar: veri.gruplar.map(g => ({
       ...g,
       musteriler: g.musteriler.map(m => (String(m.id) === idStr ? { ...m, secili } : m))
-    }))
+    })),
+    tecilliPlanlari: (veri.tecilliPlanlari || []).map(t => (String(t.clientId) === idStr ? { ...t, secili } : t))
   }
 }
+
+const paraTl = (n) => Number(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 export default function OtomatikMesajSekmesi() {
   const [veri, setVeri] = useState(null)
@@ -54,6 +59,7 @@ export default function OtomatikMesajSekmesi() {
   const [onizleme, setOnizleme] = useState(null) // `${clientId}|${sonGun}`
   const [gecmisOnizleme, setGecmisOnizleme] = useState(null) // whatsapp_logs id
   const [silinenId, setSilinenId] = useState(null) // siliniyor olan whatsapp_logs id
+  const [tecilliGenis, setTecilliGenis] = useState(null) // acik olan tecilli plan clientId
   const [imza, setImza] = useState('')
   const [saat, setSaat] = useState('09:00')
   const kayitZamanlayiciRef = useRef(null)
@@ -474,6 +480,82 @@ export default function OtomatikMesajSekmesi() {
                 <span className={`shrink-0 font-medium ${k.durum === 'gonderildi' ? 'text-green-300' : 'text-red-300'}`}>{k.durum === 'gonderildi' ? 'Gönderildi' : 'Başarısız'}</span>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* TECİLLİ TAHSİLAT ÖDEME PLANI */}
+      <div className="rounded-2xl border border-amber-600/30 bg-amber-950/20 p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold text-white flex items-center gap-2"><Clock className="h-4 w-4 text-amber-400" /> Tecilli Tahsilat Ödeme Planı</div>
+            <p className="text-[11px] text-gray-400">Kartında tecilli taksit planı kayıtlı müşteriler. Taksit vadesinden <b className="text-amber-200">bir gün önce</b> hatırlatma mesajı gider (vade günü beyan ödemesi varsa tek mesajda birleşir). Kırmızı etiketli müşterilere mesaj gitmez: kutuyu işaretleyip seçili listeye ekleyin veya müşteri kartındaki “Tecilli Tahsilat” anahtarını açın.</p>
+          </div>
+          <span className="shrink-0 rounded-full border border-amber-600/40 bg-amber-950/50 px-2.5 py-1 text-[11px] text-amber-200">{(veri.tecilliPlanlari || []).length} müşteri</span>
+        </div>
+        {(!veri.tecilliPlanlari || veri.tecilliPlanlari.length === 0) ? (
+          <div className="rounded-xl border border-dashed border-amber-600/40 p-5 text-center text-xs text-amber-200/70">
+            Henüz tecilli ödeme planı kayıtlı müşteri yok.<br />
+            Eklemek için: <b>Müşteri Kartı → Tecilli Tahsilat → Var</b> seçip vergi dairesinden taksit planını içe aktarın; plan burada otomatik görünür.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(veri.tecilliPlanlari || []).map(t => {
+              const acik = tecilliGenis === t.clientId
+              const uyari = !t.secili || !t.kartAcik
+              return (
+                <div key={t.clientId} className={`rounded-xl border p-0 ${uyari ? 'border-red-500/30 bg-red-950/10' : 'border-amber-700/30 bg-amber-900/10'}`}>
+                  <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => secimDegistir(t.clientId, !t.secili)}
+                      className="shrink-0 text-amber-200 hover:text-white"
+                      title={t.secili ? 'Seçili listeden çıkar' : 'Seçili listeye ekle (hatırlatma gönderilir)'}
+                    >
+                      {t.secili ? <CheckSquare className="h-4 w-4 text-green-400" /> : <Square className="h-4 w-4" />}
+                    </button>
+                    <span className="min-w-[140px] flex-1 truncate font-medium text-gray-100" title={t.ad}>{t.ad}</span>
+                    {!t.secili && <span className="shrink-0 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] text-red-300">Seçili değil — mesaj gitmez</span>}
+                    {!t.kartAcik && <span className="shrink-0 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] text-red-300">Kartta anahtar kapalı — mesaj gitmez</span>}
+                    {t.sonrakiVade && (
+                      <span className="shrink-0 text-amber-200">
+                        Sıradaki: {new Date(`${t.sonrakiVade}T00:00:00`).toLocaleDateString('tr-TR')} · ₺ {paraTl(t.sonrakiTutar)}
+                      </span>
+                    )}
+                    <span className="shrink-0 text-gray-400">{t.kalanAdet} taksit · ₺ {paraTl(t.kalanTutar)}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTecilliGenis(acik ? null : t.clientId)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-700/40 bg-amber-900/40 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-800/60"
+                    >
+                      {acik ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />} Plan
+                    </button>
+                  </div>
+                  {acik && (
+                    <div className="space-y-2 border-t border-amber-800/30 px-3 py-2">
+                      {t.belgeler.map((b, bi) => (
+                        <div key={bi}>
+                          <div className="text-[11px] font-medium text-amber-200/90">{[b.vergiDairesi, b.belgeNo].filter(Boolean).join(' · ') || 'Belge'}</div>
+                          <div className="mt-1 overflow-hidden rounded-lg border border-amber-800/30">
+                            {b.taksitler.map((tak, ti) => {
+                              const gecen = tak.vade && tak.vade < (veri.bugun || '')
+                              return (
+                                <div key={ti} className={`flex items-center gap-3 px-2.5 py-1 text-[11px] ${gecen ? 'text-gray-500 line-through' : ti === 0 ? 'text-gray-200' : 'text-gray-300'} ${ti % 2 ? 'bg-amber-950/20' : ''}`}>
+                                  <span className="w-20 shrink-0">{tak.no ? `${tak.no}. taksit` : 'Taksit'}</span>
+                                  <span className="w-24 shrink-0">{tak.vade ? new Date(`${tak.vade}T00:00:00`).toLocaleDateString('tr-TR') : '-'}</span>
+                                  <span className="ml-auto shrink-0 tabular-nums">₺ {paraTl(tak.tutar)}</span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                      {t.gecenAdet > 0 && <p className="text-[10px] text-gray-500">{t.gecenAdet} taksit vadesi geçtiği için listeden düşüldü (üstü çizili gösterilir).</p>}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
       </div>

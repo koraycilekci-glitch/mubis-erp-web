@@ -35348,7 +35348,7 @@ async function canliAcIstek(req, res) {
     return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz istek" });
   }
   const portal = String(body && body.portal || "").toLowerCase();
-  if (["dvs", "ebildirge", "ebildirgev2"].indexOf(portal) < 0) {
+  if (["dvs", "ebildirge", "ebildirgev2", "sgk-tescil", "sgk-isveren"].indexOf(portal) < 0) {
     return canliJsonCevap(res, 400, { ok: false, error: "Geçersiz portal" });
   }
   const kimlik = canliKimlikDogrula(portal, body || {});
@@ -35910,6 +35910,8 @@ async function canliEbv2BasariliMi(oturum, tercih) {
 async function canliGirisBasariliMi(oturum, portal, tercih) {
   if (portal === "dvs") return await canliDvsBasariliMi(oturum, tercih);
   if (portal === "ebildirge") return await canliEbildirgeBasariliMi(oturum, tercih);
+  if (portal === "sgk-tescil") return await canliSgkTescilBasariliMi(oturum, tercih);
+  if (portal === "sgk-isveren") return await canliSgkIsverenBasariliMi(oturum, tercih);
   return await canliEbv2BasariliMi(oturum, tercih);
 }
 
@@ -36364,6 +36366,262 @@ async function canliEbildirgeV2Giris(oturum, bilgi) {
   canliManuelBirak(oturum, "e-BildirgeV2", sonHata);
 }
 
+// 2.8.484: 4/A Is'e Giris/Cikis (SigortaliTescil) ve SGK Isveren Sistemi.
+// Ikisi de SGK AMP giris ekranidir; SigortaliTescil e-Bildirge (WPEB) ile ayni
+// formu kullanir (formA / j_username / isyeri_kod / j_password / isyeri_sifre /
+// isyeri_guvenlik + /SigortaliTescil/PG, ayni sayfada POST, kod BUYUK harf),
+// Isveren Sistemi ise e-BildirgeV2 sablonunu kullanir (kullaniciIlkKontrollerGiris
+// / username / isyeri_kod / password / isyeri_sifre / isyeri_guvenlik +
+// #guvenlik_kod /IsverenSistemi/PG, button.button-block, harf duyarli).
+async function canliSgkTescilBasariliMi(oturum, tercih) {
+  const sayfalar = canliSayfalariListele(oturum);
+  const sirali = [];
+  if (tercih) sirali.push(tercih);
+  for (const s of sayfalar) if (s !== tercih) sirali.push(s);
+  for (const s of sirali) {
+    let url = "";
+    try { url = String(s.url() || ""); } catch (e) { continue; }
+    if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+    if (!/uyg\.sgk\.gov\.tr/i.test(url) || !/SigortaliTescil|SgkTescil/i.test(url)) continue;
+    if (/loginldap/i.test(url)) continue;
+    const durum = await s.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 4000) : "";
+      return {
+        url: location.href,
+        form: !!document.querySelector('input[name="j_username"], #formA input[name="j_password"], input[name="isyeri_guvenlik"]'),
+        waf: /what code is in the image|testing whether you are a human/i.test(t),
+        bos: t.trim().length < 5,
+        anaMenu: /Ana Men[üu]|[Çc][ıi]k[ıi][şs]|Oturumu Kapat|[İI][şs]lemler|Ho[şs] Geldiniz|Ho[şs]geldiniz|[İI][şs]e Giri[şs]|[İI][şs]ten Ayr[ıi]l[ıi][şs]/i.test(t)
+      };
+    }).catch(function () { return null; });
+    if (!durum) continue;
+    if (durum.waf || durum.bos) continue;
+    if (durum.form) continue;
+    if (durum.anaMenu) return true;
+    if (!/loginldap/i.test(durum.url)) return true;
+  }
+  return false;
+}
+
+async function canliSgkIsverenBasariliMi(oturum, tercih) {
+  const sayfalar = canliSayfalariListele(oturum);
+  const sirali = [];
+  if (tercih) sirali.push(tercih);
+  for (const s of sayfalar) if (s !== tercih) sirali.push(s);
+  for (const s of sirali) {
+    let url = "";
+    try { url = String(s.url() || ""); } catch (e) { continue; }
+    if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
+    if (!/uyg\.sgk\.gov\.tr/i.test(url) || !/IsverenSistemi/i.test(url)) continue;
+    const durum = await s.evaluate(function () {
+      const t = document.body ? document.body.innerText.substring(0, 4000) : "";
+      return {
+        url: location.href,
+        form: !!document.querySelector('#kullaniciIlkKontrollerGiris, input[name="username"], input[name="isyeri_guvenlik"]'),
+        waf: /what code is in the image|testing whether you are a human/i.test(t),
+        bos: t.trim().length < 5,
+        anaMenu: /Ana Sayfa|Ho[şs] Geldiniz|Ho[şs]geldiniz|[Çc][ıi]k[ıi][şs]|Oturumu Kapat|[İI][şs]yeri Se[çc]|[İI][şs]lem Men[üu]s[üu]|Kullan[ıi]c[ıi] Bilgileri|Bildirge/i.test(t)
+      };
+    }).catch(function () { return null; });
+    if (!durum) continue;
+    if (durum.waf || durum.bos) continue;
+    if (durum.form) continue;
+    if (/\/login/i.test(durum.url)) continue;
+    if (durum.anaMenu) return true;
+    return true;
+  }
+  return false;
+}
+
+async function canliSgkGiris(oturum, bilgi, ayar) {
+  const P = ayar.portal;
+  if (oturum.kapandi) return;
+  canliDurumYaz(oturum, { durum: "hazirlaniyor", adim: ayar.ad + " açılıyor..." }, true);
+  const page = await sayfaAc(ayar.url, { context: oturum.context });
+  await canliEkraniBagla(oturum, page);
+  if (oturum.kapandi) return;
+  await canliSayfaHazirBekle(page, 12000);
+  if (oturum.kapandi) return;
+
+  let aktif = oturum.page || page;
+  if (await canliWafVarMi(aktif)) {
+    await canliWafGec(oturum, aktif, "canli-" + P);
+    await canliUyu(1500);
+    if (oturum.kapandi) return;
+  }
+  let formGeldi = await canliGorunurBekle(oturum.page || page, ayar.formSecici, 20000);
+  if (!formGeldi) {
+    aktif = oturum.page || page;
+    if (await canliGirisBasariliMi(oturum, P, aktif)) { await canliGirisBasarili(oturum); return; }
+    if (await canliWafVarMi(aktif)) {
+      const gecti = await canliWafGec(oturum, aktif, "canli-" + P);
+      if (gecti) {
+        await canliUyu(1500);
+        formGeldi = await canliGorunurBekle(oturum.page || page, ayar.formSecici, 20000);
+      }
+    }
+  }
+  if (!formGeldi) {
+    if (await canliGirisBasariliMi(oturum, P, oturum.page || page)) { await canliGirisBasarili(oturum); return; }
+    throw new Error(ayar.ad + " giriş formu açılamadı");
+  }
+
+  let sonHata = "";
+  for (let deneme = 1; deneme <= 4; deneme++) {
+    if (oturum.kapandi) return;
+    aktif = oturum.page || page;
+    if (!(await canliGorunurBekle(aktif, ayar.formSecici, 3000))) {
+      if (await canliGirisBasariliMi(oturum, P, aktif)) { await canliGirisBasarili(oturum); return; }
+      const sayfalar = canliSayfalariListele(oturum);
+      let bulunan = null;
+      for (const s of sayfalar) {
+        if (await canliGorunurBekle(s, ayar.formSecici, 800)) { bulunan = s; break; }
+      }
+      if (bulunan) { aktif = bulunan; await canliSayfaDegistir(oturum, bulunan); }
+      else if (await canliGirisBasariliMi(oturum, P, aktif)) { await canliGirisBasarili(oturum); return; }
+      else { throw new Error(sonHata || ayar.ad + " giriş sayfası beklenmedik durumda"); }
+    }
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Giriş bilgileri dolduruluyor (" + deneme + ". deneme)..." }, true);
+    const alanlar = [
+      [ayar.kullaniciSecici, bilgi.kullaniciAdi],
+      ['input[name="isyeri_kod"]', bilgi.isyeriKodu],
+      [ayar.sifreSecici, bilgi.sistemSifre],
+      ['input[name="isyeri_sifre"]', bilgi.isyeriSifre]
+    ];
+    for (const alan of alanlar) {
+      if (oturum.kapandi) return;
+      await canliAlanYaz(aktif, alan[0], alan[1]);
+    }
+    // Sayfa yenilendiyse captcha resminin yuklenmesini bekle
+    await aktif.evaluate(function () {
+      return new Promise(function (coz) {
+        const img = document.getElementById("guvenlik_kod") || document.querySelector('img[src*="/PG"]');
+        if (!img || img.complete) { coz(); return; }
+        let bitti = false;
+        const bitir = function () { if (!bitti) { bitti = true; coz(); } };
+        img.addEventListener("load", bitir, { once: true });
+        img.addEventListener("error", bitir, { once: true });
+        setTimeout(bitir, 4000);
+      });
+    }).catch(function () {});
+    canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor (" + deneme + ". deneme)..." }, true);
+    const b64 = await canliCaptchaResmi(aktif, ayar.captchaYolu, ayar.captchaSecici);
+    if (!b64) { sonHata = "Güvenlik kodu resmi okunamadı"; break; }
+    const cozum = await canliCaptchaCoz(b64, aktif, ayar.captchaUzunluk, ayar.buyukHarf);
+    if (!cozum.kod) { sonHata = "Güvenlik kodu otomatik okunamadı"; break; }
+    console.log("[canli-" + P + "] captcha deneme " + deneme + " (" + cozum.yontem + "):", cozum.ham, "->", cozum.kod);
+    await canliAlanYaz(aktif, 'input[name="isyeri_guvenlik"]', cozum.kod);
+    if (oturum.kapandi) return;
+    const sayfaSayisiOnce = canliSayfalariListele(oturum).length;
+    let navBitti = false;
+    const navSozu = aktif.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 })
+      .then(function () { navBitti = true; return true; })
+      .catch(function () { navBitti = true; return false; });
+    await canliUyu(150);
+    let tiklandi = false;
+    for (const sel of ayar.butonSeciciler) {
+      try {
+        const el = await aktif.$(sel);
+        if (el) { await el.click().catch(function () {}); tiklandi = true; break; }
+      } catch (e) {}
+    }
+    if (!tiklandi) {
+      await aktif.evaluate(function (seciciler) {
+        for (const sel of seciciler) {
+          const b = document.querySelector(sel);
+          if (b) { b.click(); return; }
+        }
+        const f = document.querySelector("form");
+        if (f && f.requestSubmit) f.requestSubmit(); else if (f) f.submit();
+      }, ayar.butonSeciciler).catch(function () {});
+    }
+    const bitis = Date.now() + 15000;
+    let yeni = null;
+    while (Date.now() < bitis) {
+      await canliUyu(250);
+      if (oturum.kapandi) return;
+      const sayfalar = canliSayfalariListele(oturum);
+      if (sayfalar.length > sayfaSayisiOnce) {
+        const aday = sayfalar[sayfalar.length - 1];
+        const u = canliSayfaUrl(aday);
+        if (u && !/^about:blank/i.test(u)) { yeni = aday; break; }
+        continue;
+      }
+      if (navBitti) break;
+    }
+    navSozu.catch(function () {});
+    if (yeni) {
+      for (let i = 0; i < 25; i++) {
+        const u = canliSayfaUrl(yeni);
+        if (u && !/^about:blank/i.test(u)) {
+          const hazir = await yeni.evaluate(function () { return document.readyState; }).catch(function () { return "loading"; });
+          if (hazir === "complete" || hazir === "interactive") break;
+        }
+        await canliUyu(300);
+      }
+      if (yeni !== oturum.page) await canliSayfaDegistir(oturum, yeni);
+    }
+    let basarili = false;
+    for (let i = 0; i < 10; i++) {
+      await canliUyu(400);
+      if (oturum.kapandi) return;
+      if (await canliGirisBasariliMi(oturum, P, oturum.page || yeni || aktif)) { basarili = true; break; }
+    }
+    if (basarili) { await canliGirisBasarili(oturum); return; }
+    const sonSayfa = oturum.page || yeni || aktif;
+    if (await canliWafVarMi(sonSayfa)) {
+      await canliWafGec(oturum, sonSayfa, "canli-" + P);
+      await canliUyu(2000);
+      if (oturum.kapandi) return;
+      if (await canliGirisBasariliMi(oturum, P, oturum.page || sonSayfa)) { await canliGirisBasarili(oturum); return; }
+    }
+    await canliSayfaHazirBekle(oturum.page || sonSayfa, 6000);
+    const hata = await canliHataMetni(oturum.page || sonSayfa);
+    sonHata = hata || "Güvenlik kodu kabul edilmedi";
+    console.log("[canli-" + P + "] deneme " + deneme + " basarisiz:", sonHata);
+    if (canliKimlikHatasiMi(hata)) {
+      canliManuelBirak(oturum, ayar.kisaAd, hata);
+      return;
+    }
+    await canliUyu(600);
+  }
+  canliManuelBirak(oturum, ayar.kisaAd, sonHata);
+}
+
+async function canliSgkTescilGiris(oturum, bilgi) {
+  return await canliSgkGiris(oturum, bilgi, {
+    portal: "sgk-tescil",
+    ad: "4/A İşe Giriş/Çıkış",
+    kisaAd: "4/A İşe Giriş/Çıkış",
+    url: "https://uyg.sgk.gov.tr/SigortaliTescil/amp/loginldap",
+    formSecici: 'input[name="j_username"]',
+    kullaniciSecici: 'input[name="j_username"]',
+    sifreSecici: 'input[name="j_password"]',
+    captchaYolu: "/SigortaliTescil/PG",
+    captchaSecici: 'img[src="/SigortaliTescil/PG"]',
+    captchaUzunluk: 4,
+    buyukHarf: true,
+    butonSeciciler: ["#buttonOK", 'input[name="buttonOK"]', 'input[name="btnSubmit"]', 'input[type="submit"]']
+  });
+}
+
+async function canliSgkIsverenGiris(oturum, bilgi) {
+  return await canliSgkGiris(oturum, bilgi, {
+    portal: "sgk-isveren",
+    ad: "SGK İşveren Sistemi",
+    kisaAd: "SGK İşveren Sistemi",
+    url: "https://uyg.sgk.gov.tr/IsverenSistemi",
+    formSecici: '#kullaniciIlkKontrollerGiris, input[name="username"]',
+    kullaniciSecici: 'input[name="username"]',
+    sifreSecici: 'input[name="password"]',
+    captchaYolu: "/IsverenSistemi/PG",
+    captchaSecici: "#guvenlik_kod",
+    captchaUzunluk: 10,
+    buyukHarf: false,
+    butonSeciciler: ["#kullaniciIlkKontrollerGiris button.button-block", "#kullaniciIlkKontrollerGiris button", "button.button-block"]
+  });
+}
+
 async function canliOturumCalistir(oturum, bilgi) {
   if (!oturum || oturum.kapandi) return;
   try {
@@ -36387,6 +36645,8 @@ async function canliOturumCalistir(oturum, bilgi) {
     if (bilgi.portal === "dvs") await canliDvsGiris(oturum, bilgi);
     else if (bilgi.portal === "ebildirge") await canliEbildirgeGiris(oturum, bilgi);
     else if (bilgi.portal === "ebildirgev2") await canliEbildirgeV2Giris(oturum, bilgi);
+    else if (bilgi.portal === "sgk-tescil") await canliSgkTescilGiris(oturum, bilgi);
+    else if (bilgi.portal === "sgk-isveren") await canliSgkIsverenGiris(oturum, bilgi);
     else throw new Error("Bilinmeyen portal");
   } catch (e) {
     if (!oturum.kapandi) {

@@ -165,7 +165,7 @@ export async function onRequest({ env, request }) {
       let body
       try { body = await request.json() } catch { return yanit('Geçersiz istek', 400) }
       const portal = String(body?.portal || '').toLowerCase()
-      if (!['dvs', 'ebildirge', 'ebildirgev2'].includes(portal)) return yanit('Geçersiz portal', 400)
+      if (!['dvs', 'ebildirge', 'ebildirgev2', 'sgk-tescil', 'sgk-isveren'].includes(portal)) return yanit('Geçersiz portal', 400)
       const cid = Number(body?.clientId)
       if (!Number.isSafeInteger(cid) || cid <= 0) return yanit('Geçersiz müşteri', 400)
       let client, clientError

@@ -18,6 +18,8 @@ const PORTAL_ADLARI = {
   dvs: 'Dijital Vergi Dairesi',
   ebildirge: 'e-Bildirge',
   ebildirgev2: 'e-BildirgeV2',
+  'sgk-tescil': '4/A İşe Giriş/Çıkış',
+  'sgk-isveren': 'SGK İşveren Sistemi',
 }
 
 const DURUM_ETIKETLERI = {

@@ -1180,7 +1180,7 @@ export async function borcSonucuGetir(clientId, tip) {
 // bilgileri sunucu tarafinda musteri kaydindan enjekte edilir.
 // ------------------------------------------------------------
 const CANLI_MIN_SURUM = '2.8.484'
-const CANLI_PORTALLER = ['dvs', 'ebildirge', 'ebildirgev2']
+const CANLI_PORTALLER = ['dvs', 'ebildirge', 'ebildirgev2', 'sgk-tescil', 'sgk-isveren']
 
 // Yerel yardimci canli tarayici uclarini destekliyor mu?
 export async function yerelCanliYardimciUygunMu() {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router-dom'
-import { Building2, KeyRound, Landmark, Search, ShieldCheck } from 'lucide-react'
+import { Briefcase, Building2, KeyRound, Landmark, Search, ShieldCheck, UserPlus } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useClients } from '../hooks/useClients'
 import EHacizPaneli from '../components/EHacizPaneli'
@@ -22,7 +22,7 @@ const BASLIKLAR = {
   tecil: { baslik: 'Taksitlendirme / Tecil Dilekçesi', alt: 'Seri:B Sıra No:21 Tahsilat Tebliği kapsamında DVS tecil dilekçesi başvurusu.' },
   ito: { baslik: 'İTO İşlemleri', alt: 'İstanbul Ticaret Odası faaliyet belgesi ve aidat sorgulama/ödeme.' },
   eyoklama: { baslik: 'e-Yoklama', alt: 'Dijital Vergi Dairesi (Bilgilerim > e-Yoklamalarım) üzerinden e-Yoklama ve e-Denetim tutanakları sorgulanır, görüntülenir ve indirilir.' },
-  'vergi-sgk': { baslik: 'Vergi / SGK Girişleri', alt: 'Seçilen müşterinin Dijital Vergi Dairesi, e-Bildirge ve e-BildirgeV2 sayfaları MUBİS içinde canlı tarayıcı paneliyle açılır.' },
+  'vergi-sgk': { baslik: 'Vergi / SGK Girişleri', alt: 'Seçilen müşterinin Dijital Vergi Dairesi, e-Bildirge, e-BildirgeV2, 4/A İşe Giriş/Çıkış ve SGK İşveren Sistemi sayfaları açılır; bilgisayarda normal Chrome, telefon/tablette MUBİS içi canlı panel kullanılır.' },
 }
 
 // 2.8.484: Vergi / SGK girisleri — MUBiS icindeki canli tarayici paneli.
@@ -51,6 +51,22 @@ const VERGI_SGK_PORTALLERI = [
     Ikon: ShieldCheck,
     kart: 'from-violet-500/20 to-violet-600/5 border-violet-500/30',
     buton: 'bg-violet-600 hover:bg-violet-500'
+  },
+  {
+    portal: 'sgk-tescil',
+    baslik: '4/A İşe Giriş/Çıkış',
+    aciklama: 'SGK Sigortalı İşe Giriş ve İşten Ayrılış (SigortaliTescil) girişi: kullanıcı bilgileri doldurulup güvenlik kodu çözülerek giriş yapılır.',
+    Ikon: UserPlus,
+    kart: 'from-teal-500/20 to-teal-600/5 border-teal-500/30',
+    buton: 'bg-teal-600 hover:bg-teal-500'
+  },
+  {
+    portal: 'sgk-isveren',
+    baslik: 'SGK İşveren Sistemi',
+    aciklama: 'SGK İşveren Sistemi (uyg.sgk.gov.tr/IsverenSistemi) girişi: kullanıcı bilgileri doldurulup güvenlik kodu çözülerek giriş yapılır.',
+    Ikon: Briefcase,
+    kart: 'from-amber-500/20 to-amber-600/5 border-amber-500/30',
+    buton: 'bg-amber-600 hover:bg-amber-500'
   },
 ]
 
@@ -86,7 +102,7 @@ function VergiSgkPaneli({ client }) {
           ))}
         </div>
         <p className="mt-4 text-xs text-blue-300/70">
-          Girişler MUBİS içindeki canlı tarayıcı panelinde açılır. Önce bu bilgisayardaki MUBİS yardımcı programı kullanılır; yüklü veya güncel değilse İstanbul sunucusu üzerinden otomatik giriş yapılır.
+          Bu bilgisayarda MUBİS yardımcı programı yüklü ve güncelse giriş normal Chrome penceresinde açılır. Yardımcı yoksa (telefon/tablet dahil) giriş MUBİS içindeki canlı tarayıcı panelinde açılır.
         </p>
       </div>
 

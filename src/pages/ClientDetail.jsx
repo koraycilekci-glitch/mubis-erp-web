@@ -3888,11 +3888,15 @@ export default function ClientDetail() {
             <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
               <span className="text-lg">🏥</span> SGK / Sigorta Islemleri
             </h3>
-            {/* 2.8.484: e-Bildirge / e-BildirgeV2 canli panelde; Borc Sorgula / Borc Yoktur ilgili MUBiS sayfasina gider */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {/* 2.8.484: SGK girisleri (e-Bildirge, e-BildirgeV2, 4/A Is'e Giris/Cikis, Isveren Sistemi) acilir:
+                bilgisayarda yerel yardimci varsa normal Chrome penceresi, yoksa (telefon/tablet) MUBiS ici canli panel.
+                Borc Sorgula / Borc Yoktur ilgili MUBiS sayfasina gider. */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 gap-3">
               {[
                 { label: 'e-Bildirge', canli: 'ebildirge', icon: '🔑', color: 'from-blue-500/20 to-blue-600/20 border-blue-500/30' },
                 { label: 'e-BildirgeV2', canli: 'ebildirgev2', icon: '🔐', color: 'from-indigo-500/20 to-indigo-600/20 border-indigo-500/30' },
+                { label: '4/A İşe Giriş/Çıkış', canli: 'sgk-tescil', icon: '📝', color: 'from-teal-500/20 to-teal-600/20 border-teal-500/30' },
+                { label: 'SGK İşveren Sistemi', canli: 'sgk-isveren', icon: '💼', color: 'from-amber-500/20 to-amber-600/20 border-amber-500/30' },
                 { label: 'Borc Sorgula', git: `/admin/musteri-borc-dokumu?clientId=${client.id}&tip=sgk`, icon: '💰', color: 'from-red-500/20 to-red-600/20 border-red-500/30' },
                 { label: 'Borc Yoktur', git: `/admin/sgk-vergi-sorgulamalar/borcu-yok?clientId=${client.id}&sekme=sgk`, icon: '📋', color: 'from-green-500/20 to-green-600/20 border-green-500/30' },
               ].map((item, i) => (

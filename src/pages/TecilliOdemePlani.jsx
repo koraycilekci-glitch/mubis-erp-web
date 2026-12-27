@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Search, RefreshCw, Eye, Download, Trash2, MessageCircle, Mail, Globe,
   Loader2, Bell, BellOff, CheckSquare, Square, FolderOpen
@@ -50,11 +50,12 @@ async function yardimciIstek(yol, secenekler = {}) {
   return j
 }
 
-// VPS isini 'bitti'/'hata' olana kadar kulekle bekler.
-async function vpsIsBekle(isId, { ilerleme, sureMs = 12 * 60 * 1000 } = {}) {
+// VPS isini 'bitti'/'hata' olana kadar kulekle bekler. iptal() true donerse kulele birakilir.
+async function vpsIsBekle(isId, { ilerleme, iptal, sureMs = 12 * 60 * 1000 } = {}) {
   const baslangic = Date.now()
   let ardisikHata = 0
   while (Date.now() - baslangic < sureMs) {
+    if (iptal?.()) throw new Error('Sorgulama elle durduruldu')
     let sonuc
     try {
       sonuc = await yardimciIstek(`/is-sonuc?id=${encodeURIComponent(isId)}`)
@@ -105,6 +106,7 @@ export default function TecilliOdemePlani() {
   const [filtrePlanDurumu, setFiltrePlanDurumu] = useState('hepsi') // liste filtresi: hepsi | var | yok
   const [seciliMusteri, setSeciliMusteri] = useState(() => new Set())
   const [tarama, setTarama] = useState(null) // { mesaj, yuzde }
+  const durdurRef = useRef(false) // sorgu dongusunu elle durdurmak icin
   const [ozet, setOzet] = useState([])
   const [islemSatiri, setIslemSatiri] = useState(null) // gonderim/silme anahteri
   const [topluDurum, setTopluDurum] = useState('')
@@ -160,36 +162,42 @@ export default function TecilliOdemePlani() {
     if (tarama) return
     const hedefler = [...seciliMusteri]
     if (!hedefler.length) { setSonuc({ tip: 'hata', mesaj: 'Önce sorgulanacak müşterileri seçin.' }); return }
+    durdurRef.current = false
     setOzet([])
     const parcalar = []
-    setTarama({ mesaj: 'Başlatılıyor…', yuzde: 0 })
+    setTarama({ mesaj: 'Başlatılıyor…', yuzde: 2 })
     for (let i = 0; i < hedefler.length; i++) {
+      if (durdurRef.current) { parcalar.push(`Sorgulama durduruldu — ${hedefler.length - i} mükellef atlandı`); break }
       const cid = hedefler[i]
       const c = clients.find(x => String(x.id) === String(cid))
       const ad = c ? unvan(c) : `#${cid}`
-      if (!c?.dvsUsername) { parcalar.push(`${ad}: DVS kullanıcı bilgisi yok — atlandı`); setOzet([...parcalar]); continue }
+      const taban = Math.round((i / hedefler.length) * 100) // bu musterinin baslangic yuzdesi
+      if (!c?.dvsUsername) { parcalar.push(`${ad}: DVS kullanıcı bilgisi yok — atlandı`); setOzet([...parcalar]); setTarama({ mesaj: `${ad} (${i + 1}/${hedefler.length}): atlandı`, yuzde: Math.round(((i + 1) / hedefler.length) * 100) }); continue }
       try {
-        setTarama({ mesaj: `${ad}: Dijital Vergi Dairesi’ne giriliyor…`, yuzde: Math.round((i / hedefler.length) * 100) })
+        setTarama({ mesaj: `${ad} (${i + 1}/${hedefler.length}): Dijital Vergi Dairesi’ne giriliyor…`, yuzde: taban })
         const basla = await yardimciIstek('/is', { method: 'POST', body: JSON.stringify({ is: 'dvs-tecil-odeme-plani', asenkron: true, clientId: Number(cid) }) })
         if (!basla.isId) throw new Error('VPS işlem numarası döndürmedi.')
         const sonucIs = await vpsIsBekle(basla.isId, {
-          ilerleme: (s) => setTarama({
-            mesaj: `${ad}: ${s.adim === 'odeme-plani-indiriliyor' ? `ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})` : s.adim === 'tecil-dosyalari-aciliyor' ? 'tecil dosyaları listeleniyor' : (s.adim || 'işleniyor')}`,
-            yuzde: Math.round(((i + (Number(s.yuzde) || 0) / 100) / hedefler.length) * 100)
-          })
+          iptal: () => durdurRef.current,
+          ilerleme: (s) => setTarama(t => ({
+            mesaj: `${ad} (${i + 1}/${hedefler.length}): ${s.adim === 'odeme-plani-indiriliyor' ? `ödeme planı indiriliyor (${s.ek?.sira || '?'}/${s.ek?.toplam || '?'})` : s.adim === 'tecil-dosyalari-aciliyor' ? 'tecil dosyaları listeleniyor' : (s.adim || 'işleniyor')}`,
+            yuzde: Math.max(t?.yuzde || 0, Math.round(((i + Math.min(100, Math.max(0, Number(s.yuzde) || 0))) / 100 / hedefler.length) * 100))
+          }))
         })
         const dosyalar = sonucIs.dosyalar || []
         if (!dosyalar.length) { parcalar.push(`${ad}: indirilebilir ödeme planı bulunamadı${sonucIs.uyari ? ` (${sonucIs.uyari})` : ''}`); setOzet([...parcalar]); continue }
         const kayitlar = []
         const cozulemeyen = []
         for (const d of dosyalar) {
+          if (durdurRef.current) break
           try {
-            setTarama({ mesaj: `${ad}: ${d.dosyaNo || d.ad || 'PDF'} ayrıştırılıyor…` })
+            setTarama(t => ({ ...t, mesaj: `${ad} (${i + 1}/${hedefler.length}): ${d.dosyaNo || d.ad || 'PDF'} ayrıştırılıyor…` }))
             const file = new File([base64Bytes(d.base64)], d.ad || `${d.dosyaNo || 'tecil-odeme-plani'}.pdf`, { type: 'application/pdf' })
             const belgeler = await tecilliPlanPdfOku(file)
             kayitlar.push({ clientId: Number(cid), belgeler, pdf: { ad: d.ad || `${d.dosyaNo || 'tecil'}.pdf`, base64: d.base64 } })
           } catch { cozulemeyen.push(d.dosyaNo || d.ad || 'PDF') }
         }
+        if (durdurRef.current) { parcalar.push(`${ad}: sorgulama durduruldu — bu müşteri kaydedilmedi`); setOzet([...parcalar]); break }
         if (!kayitlar.length) { parcalar.push(`${ad}: PDF içerikleri çözülemedi (${cozulemeyen.join(', ')})`); setOzet([...parcalar]); continue }
         const j = await apiCagir({ aksiyon: 'tecilli-plan-kaydet', kayitlar })
         const oz = (j.sonuclar || []).map(s => `${s.belgeAdedi} belge / ${s.taksitAdedi} taksit + PDF`).join('; ')
@@ -198,11 +206,15 @@ export default function TecilliOdemePlani() {
         parcalar.push(`${ad}: ${e?.message || 'sorgu başarısız'}`)
       }
       setOzet([...parcalar])
+      if (durdurRef.current) { parcalar.push(`Kalan mükellefler atlandı.`); setOzet([...parcalar]); break }
     }
-    setTarama(null)
+    const durduruldu = durdurRef.current
+    durdurRef.current = false
+    setTarama({ mesaj: durduruldu ? 'Durduruldu — kayıtlar yenileniyor…' : 'Tamamlandı — kayıtlar yenileniyor…', yuzde: 100 })
     await refresh(true)
-    const hataVar = parcalar.some(p => /başarısız|bulunamadı|çözülemedi|yok|uyarı/i.test(p))
-    setSonuc({ tip: hataVar ? 'hata' : 'basari', mesaj: parcalar.join(' • ') || 'Tamamlandı' })
+    setTarama(null)
+    const hataVar = parcalar.some(p => /başarısız|bulunamadı|çözülemedi|yok|uyarı|durduruldu|atlandı/i.test(p))
+    setSonuc({ tip: hataVar ? 'hata' : 'basari', mesaj: `${durduruldu ? 'Sorgulama durduruldu. ' : ''}${parcalar.join(' • ') || 'Tamamlandı'}` })
   }
 
   // ── Hatirlatma ac/kapa (tek tek veya toplu) ──
@@ -321,11 +333,16 @@ export default function TecilliOdemePlani() {
 
       {tarama && (
         <div className="bg-blue-800/20 rounded-2xl border border-blue-700/30 p-4">
-          <div className="flex items-center gap-2 text-blue-200 text-sm mb-2">
-            <Loader2 className="w-4 h-4 animate-spin" /> {tarama.mesaj}
+          <div className="flex items-center gap-2 text-blue-200 text-sm mb-2 flex-wrap">
+            <Loader2 className="w-4 h-4 animate-spin" /> <span>{tarama.mesaj}</span>
+            <span className="ml-auto font-bold text-cyan-300 text-base whitespace-nowrap">%{Math.max(0, Math.min(100, Number(tarama.yuzde) || 0))}</span>
+            <button onClick={() => { durdurRef.current = true }} title="Sorgulamayı durdurur — önceki mükelleflerin inen planları kayıtlı kalır, mevcut müşteri tamamlanmaz"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 hover:bg-red-600 px-3 py-1 text-xs font-semibold text-white transition">
+              <Square className="w-3.5 h-3.5" /> Sorgulamayı Durdur
+            </button>
           </div>
           <div className="w-full bg-blue-900/50 rounded-full h-2 mb-3">
-            <div className="bg-gradient-to-r from-blue-400 to-cyan-400 h-2 rounded-full transition-all" style={{ width: `${tarama.yuzde || 5}%` }} />
+            <div className="bg-gradient-to-r from-blue-400 to-cyan-400 h-2 rounded-full transition-all" style={{ width: `${Math.max(2, Math.min(100, Number(tarama.yuzde) || 0))}%` }} />
           </div>
           {ozet.length > 0 && <div className="text-xs text-gray-300 space-y-1 max-h-40 overflow-y-auto">{ozet.map((p, i) => <div key={i}>• {p}</div>)}</div>}
         </div>

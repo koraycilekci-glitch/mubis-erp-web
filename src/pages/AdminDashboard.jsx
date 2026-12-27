@@ -102,6 +102,10 @@ function getAyinSonTarihleri(yil, ay) {
   // yanina tasinan tarih yazilarak gosterilir.
   const sgkOdeme = getSgkOdemeGunu(yil, ay)
   const kalemler = [
+    // e-Defter yukleme: gercek kisi (sahis) ayin 10'u, sirket (tuzel kisi) 14'u;
+    // hafta sonu/resmi tatilde takip eden ilk is gunune ertelenir.
+    { gun: 10, ad: 'e-Defter Yüklemesi (Şahıs)' },
+    { gun: 14, ad: 'e-Defter Yüklemesi (Şirket)' },
     { gun: 25, ad: 'KDV2 (tevkifat)' },
     { gun: 26, ad: 'Muhtasar ve Prim Hizmet' },
     { gun: 26, ad: 'Damga Vergisi' },

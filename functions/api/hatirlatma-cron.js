@@ -214,7 +214,6 @@ function tecilliMesaji(client, Y, F) {
       const tutar = Number(t.toplam ?? t.tutar ?? 0) || 0
       satirlar.push(`• ${t.no}. taksit: ${para(tutar)} TL — son ödeme: ${trTarihIso(t.vade)}`)
     }
-    if (gruplar.length > 1) satirlar.push(`Ara toplam: ${para(g.araToplam)} TL`)
   })
   return [
     `Sayın ${client.name || client.company || 'Müşterimiz'},`,

@@ -1262,6 +1262,12 @@ export async function canliAc(clientId, portal, kimlik = null) {
           signal: AbortSignal.timeout(15000)
         })
         const j = await r.json().catch(() => ({}))
+        // 2.8.484: Yerel yardimci (bilgisayar) girisleri MUBiS ici panel yerine
+        // NORMAL Chrome penceresinde acar: { ok:true, pencere:true }. Panel bu
+        // durumda kisa bir "Chrome'da acildi" bildirimi gosterip kapanir.
+        if (r.ok && j?.ok && j?.pencere) {
+          return { ok: true, pencere: true, portal: j.portal || p, kaynak: 'yerel' }
+        }
         if (r.ok && j?.ok && j?.oturum) {
           return { ok: true, oturum: j.oturum, portal: j.portal || p, kaynak: 'yerel' }
         }

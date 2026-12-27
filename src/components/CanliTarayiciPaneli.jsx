@@ -99,6 +99,13 @@ function CanliTarayiciIcerik({ clientId, client = null, portal, onKapat }) {
         if (sonuc?.ok && sonuc?.oturum) canliKapat(sonuc.oturum, sonuc.kaynak || 'yerel').catch(() => {})
         return
       }
+      // 2.8.484: Bilgisayarda yerel yardimci varsa giris NORMAL Chrome
+      // penceresinde acilir; MUBiS ici canli panel kullanilmaz. Kisa bir
+      // bilgi gosterilip panel otomatik kapanir.
+      if (sonuc?.ok && sonuc?.pencere) {
+        setAsama('pencere')
+        return
+      }
       if (!sonuc?.ok || !sonuc?.oturum) {
         setAcHata(sonuc?.error || 'Canlı tarayıcı açılamadı')
         setAsama('acilamadi')
@@ -200,6 +207,15 @@ function CanliTarayiciIcerik({ clientId, client = null, portal, onKapat }) {
     if (yaziZamanRef.current) clearTimeout(yaziZamanRef.current)
     if (tekerBirikimRef.current.zamanlayici) clearTimeout(tekerBirikimRef.current.zamanlayici)
   }, [])
+
+  // Pencere modu: bilgi mesaji birkac saniye gorunur, sonra panel kapanir.
+  useEffect(() => {
+    if (asama !== 'pencere') return
+    const t = setTimeout(() => {
+      try { onKapat?.() } catch { /* yoksay */ }
+    }, 4000)
+    return () => clearTimeout(t)
+  }, [asama, onKapat])
 
   // Siralı girdi kuyrugu. Metin tamponu doluysa once o gonderilir (sira korunur).
   const gonder = useCallback((olay) => {
@@ -641,6 +657,24 @@ function CanliTarayiciIcerik({ clientId, client = null, portal, onKapat }) {
               className={`h-full w-full select-none object-contain ${kare ? 'opacity-100' : 'opacity-0'}`}
             />
           </div>
+
+          {asama === 'pencere' && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#081428]/95 px-6 text-center">
+              <CheckCircle2 className="h-10 w-10 text-emerald-400" />
+              <p className="text-base font-semibold text-white">{portalAdi} Chrome'da açıldı</p>
+              <p className="max-w-md text-sm text-blue-100">
+                Sayfa bilgisayarınızdaki normal Chrome penceresinde açılıyor; kullanıcı bilgileri ve güvenlik kodu otomatik doldurulacak. Gerekirse işlemi o pencereden sürdürün.
+              </p>
+              <p className="max-w-md text-xs text-blue-300/80">Bu bilgi penceresi birazdan kendiliğinden kapanacak.</p>
+              <button
+                type="button"
+                onClick={() => { try { onKapat?.() } catch { /* yoksay */ } }}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/20 px-4 py-2 text-sm text-emerald-100 transition hover:bg-emerald-500/30"
+              >
+                <CheckCircle2 className="h-4 w-4" /> Tamam
+              </button>
+            </div>
+          )}
 
           {asama === 'baglaniyor' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#081428]/90 px-6 text-center">

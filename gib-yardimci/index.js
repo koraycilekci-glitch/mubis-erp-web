@@ -1606,6 +1606,12 @@ async function tarayiciyiKapat() {
   }
   // 2.8.484: Canli tarayici oturumu acikken tarayici kapatilmaz.
   try {
+    if (typeof canliPencereAcik !== 'undefined' && canliPencereAcik > 0) {
+      console.log('[tarayici] kapatma atlandi (canli giris penceresi acik)')
+      return
+    }
+  } catch (e) { /* yoksay */ }
+  try {
     if (typeof CANLI_OTURUMLAR !== 'undefined' && CANLI_OTURUMLAR && Object.keys(CANLI_OTURUMLAR).some(function (id) { return CANLI_OTURUMLAR[id] && !CANLI_OTURUMLAR[id].kapandi })) {
       console.log('[tarayici] kapatma atlandi (canli tarayici oturumu acik)')
       return
@@ -34977,6 +34983,10 @@ async function gibMukellefBaglantisi(req, res) {  const cevap = (status, data) =
 // goruntuleyip yonetmek icin izole tarayici oturumlari.
 // ------------------------------------------------------------
 var CANLI_OTURUMLAR = Object.create(null);
+// 2.8.484: Yerel bilgisayarda canli girisler MUBiS ici panel yerine NORMAL
+// CHROME PENCERESINDE acilir (pencere modu). Acik pencere sayisi > 0 iken
+// yardimci Chrome'u kapatmaz; kullanici pencereyi kapatinca sayac duser.
+var canliPencereAcik = 0;
 var CANLI_MAX_OTURUM = Math.max(1, Number(process.env.MUBIS_CANLI_MAX || (SUNUCU_MODU ? 2 : 3)));
 var CANLI_BOSTA_MS = Math.max(60000, Number(process.env.MUBIS_CANLI_BOSTA_MS || 180000));
 var CANLI_MAX_YAS_MS = Math.max(300000, Number(process.env.MUBIS_CANLI_MAX_YAS_MS || 1800000));
@@ -35113,7 +35123,7 @@ function canliKareKoy(oturum, base64, en, boy, zorla) {
 async function canliEkranFotograf(oturum) {
   try {
     const p = oturum && oturum.page;
-    if (!p || oturum.kapandi || (p.isClosed && p.isClosed())) return;
+    if (!p || oturum.pencere || oturum.kapandi || (p.isClosed && p.isClosed())) return;
     const b64 = await p.screenshot({ type: "jpeg", quality: 60, encoding: "base64" });
     let en = oturum.kareEn || 1280;
     let boy = oturum.kareBoy || 720;
@@ -35141,6 +35151,39 @@ async function canliEkraniBagla(oturum, page) {
         try { d.accept().catch(function () {}); } catch (e) {}
       });
     } catch (e) {}
+  }
+  // 2.8.484: Pencere modu (yerel yardimci) — ekran yayini (CDP screencast)
+  // baglanmaz; sayfa normal Chrome penceresinde gorunur. Sekme kapaninca
+  // sayac duser.
+  if (oturum.pencere) {
+    if (!page.__mubisCanliPencereKapandi) {
+      page.__mubisCanliPencereKapandi = true;
+      try {
+        page.on("popup", function (yeni) {
+          if (!yeni) return;
+          try { if (yeni !== oturum.page) { oturum.sayfalar.add(yeni); yeni.on("dialog", function (d) { try { d.accept().catch(function () {}); } catch (e) {} }); } } catch (e) {}
+        });
+      } catch (e) {}
+      try {
+        page.once("close", function () {
+          try { oturum.sayfalar.delete(page); } catch (e) {}
+          if (oturum.page === page) {
+            const kalan = canliSayfalariListele(oturum);
+            oturum.page = kalan.length ? kalan[kalan.length - 1] : null;
+          }
+          const acikKalan = canliSayfalariListele(oturum).length;
+          if (!acikKalan) {
+            canliPencereAcik = Math.max(0, canliPencereAcik - 1);
+            console.log("[canli-pencere] tum pencereler kapandi, acik:", canliPencereAcik);
+            try { if (!acikKalan) bostaKapatZamanla(); } catch (e) {}
+          }
+        });
+      } catch (e) {}
+    }
+    let pencereUrl = "";
+    try { pencereUrl = String(page.url() || ""); } catch (e) {}
+    if (pencereUrl) canliDurumYaz(oturum, { sonUrl: pencereUrl }, true);
+    return;
   }
   const eskiCdp = oturum.cdp;
   if (eskiCdp) {
@@ -35310,6 +35353,38 @@ async function canliAcIstek(req, res) {
   }
   const kimlik = canliKimlikDogrula(portal, body || {});
   if (!kimlik.ok) return canliJsonCevap(res, 400, { ok: false, error: kimlik.error });
+  // 2.8.484: Yerel yardimci (SUNUCU_MODU=false) — MUBiS ici canli panel degil,
+  // bilgisayardaki NORMAL Chrome penceresinde acilir. Panel/oturum yoktur;
+  // /canli-ac { ok:true, pencere:true } doner. Sunucu (VPS) tarafinda panel
+  // akisi (izole oturum + ekran yayini) aynen devam eder.
+  if (!SUNUCU_MODU) {
+    const pencereOturum = {
+      id: "pencere-" + canliYeniKimlik(),
+      portal: portal,
+      pencere: true,
+      olusturma: Date.now(),
+      sonErisim: Date.now(),
+      durum: "hazirlaniyor",
+      adim: "Chrome penceresi açılıyor...",
+      hata: "",
+      seq: 0,
+      sayfalar: new Set(),
+      bekleyenler: new Set(),
+      girdiKuyruk: Promise.resolve(),
+      kapandi: false,
+      kapaniyor: false
+    };
+    try { if (typeof bostaKapatIptal === "function") bostaKapatIptal(); } catch (e) {}
+    canliPencereAcik += 1;
+    canliJsonCevap(res, 200, { ok: true, pencere: true, portal: portal, kaynak: "yerel" });
+    setImmediate(function () {
+      canliOturumCalistir(pencereOturum, kimlik.bilgi).catch(function (e) {
+        console.log("[canli-pencere] calistirma hatasi:", e && e.message ? e.message : e);
+        if (!canliSayfalariListele(pencereOturum).length) canliPencereAcik = Math.max(0, canliPencereAcik - 1);
+      });
+    });
+    return;
+  }
   const aktifler = Object.values(CANLI_OTURUMLAR).filter(function (o) { return o && !o.kapandi; }).sort(function (a, b) { return (a.sonErisim || 0) - (b.sonErisim || 0); });
   while (aktifler.length >= CANLI_MAX_OTURUM) {
     const eski = aktifler.shift();
@@ -35558,6 +35633,11 @@ function canliUyu(ms) {
 
 function canliSayfalariListele(oturum) {
   try {
+    if (oturum && oturum.pencere) {
+      return Array.from(oturum.sayfalar || []).filter(function (s) {
+        return s && !(s.isClosed && s.isClosed());
+      });
+    }
     return (oturum && oturum.context ? oturum.context.pages() : []).filter(function (s) {
       return s && !(s.isClosed && s.isClosed());
     });
@@ -36287,18 +36367,23 @@ async function canliEbildirgeV2Giris(oturum, bilgi) {
 async function canliOturumCalistir(oturum, bilgi) {
   if (!oturum || oturum.kapandi) return;
   try {
-    const b = await tarayiciAl();
-    let ctx = null;
-    try {
-      if (typeof b.createBrowserContext === "function") ctx = await b.createBrowserContext();
-      else if (typeof b.createIncognitoBrowserContext === "function") ctx = await b.createIncognitoBrowserContext();
-    } catch (e) {
-      console.log("[canli] izole baglam acilamadi:", e && e.message ? e.message : e);
+    // 2.8.484: Pencere modu (yerel): izole baglam ve ekran yayini gozlemcisi
+    // yok; giris ayni akisla normal Chrome penceresinde yapilir, pencere acik
+    // kalir.
+    if (!oturum.pencere) {
+      const b = await tarayiciAl();
+      let ctx = null;
+      try {
+        if (typeof b.createBrowserContext === "function") ctx = await b.createBrowserContext();
+        else if (typeof b.createIncognitoBrowserContext === "function") ctx = await b.createIncognitoBrowserContext();
+      } catch (e) {
+        console.log("[canli] izole baglam acilamadi:", e && e.message ? e.message : e);
+      }
+      if (!ctx) throw new Error("İzole tarayıcı oturumu açılamadı");
+      oturum.context = ctx;
+      if (oturum.kapandi) { await ctx.close().catch(function () {}); return; }
+      canliGozlemciBaslat(oturum);
     }
-    if (!ctx) throw new Error("İzole tarayıcı oturumu açılamadı");
-    oturum.context = ctx;
-    if (oturum.kapandi) { await ctx.close().catch(function () {}); return; }
-    canliGozlemciBaslat(oturum);
     if (bilgi.portal === "dvs") await canliDvsGiris(oturum, bilgi);
     else if (bilgi.portal === "ebildirge") await canliEbildirgeGiris(oturum, bilgi);
     else if (bilgi.portal === "ebildirgev2") await canliEbildirgeV2Giris(oturum, bilgi);

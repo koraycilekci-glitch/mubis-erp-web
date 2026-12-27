@@ -59,5 +59,31 @@ export async function onRequestPost({ env, request }) {
     return json({ ok: true })
   }
 
+  // "Kime Ne Mesaj Gitti?" listesinden kayıt silme (whatsapp_logs, hatirlatma_otomatik).
+  // Yalnızca otomatik hatırlatma kayıtları silinebilir; başka log türlerine dokunulmaz.
+  if (aksiyon === 'gecmis-sil') {
+    const id = Number(govde.id)
+    if (!Number.isSafeInteger(id) || id <= 0) return json({ ok: false, error: 'Geçersiz kayıt' }, 400)
+    const { data, error } = await supabase
+      .from('whatsapp_logs')
+      .delete()
+      .eq('id', id)
+      .eq('document_type', 'hatirlatma_otomatik')
+      .select('id')
+    if (error) return json({ ok: false, error: 'Kayıt silinemedi: ' + (error.message || 'bilinmeyen hata') }, 500)
+    if (!data || !data.length) return json({ ok: false, error: 'Kayıt bulunamadı veya silinemedi' }, 404)
+    return json({ ok: true, silinen: data.length })
+  }
+
+  if (aksiyon === 'gecmis-temizle') {
+    const { data, error } = await supabase
+      .from('whatsapp_logs')
+      .delete()
+      .eq('document_type', 'hatirlatma_otomatik')
+      .select('id')
+    if (error) return json({ ok: false, error: 'Kayıtlar silinemedi: ' + (error.message || 'bilinmeyen hata') }, 500)
+    return json({ ok: true, silinen: (data || []).length })
+  }
+
   return json({ ok: false, error: 'bilinmeyen aksiyon' }, 400)
 }

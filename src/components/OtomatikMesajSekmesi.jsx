@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Zap, Power, Play, RotateCcw, Save, Eye, EyeOff, Info, Loader2, Send,
+  Zap, Power, Play, RotateCcw, Save, Eye, EyeOff, Info, Loader2, Send, Trash2,
   CheckSquare, Square, Search, RefreshCw, CheckCircle, XCircle, Clock, AlertTriangle, MessageCircle
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -53,6 +53,7 @@ export default function OtomatikMesajSekmesi() {
   const [arama, setArama] = useState('')
   const [onizleme, setOnizleme] = useState(null) // `${clientId}|${sonGun}`
   const [gecmisOnizleme, setGecmisOnizleme] = useState(null) // whatsapp_logs id
+  const [silinenId, setSilinenId] = useState(null) // siliniyor olan whatsapp_logs id
   const [imza, setImza] = useState('')
   const [saat, setSaat] = useState('09:00')
   const kayitZamanlayiciRef = useRef(null)
@@ -172,6 +173,40 @@ export default function OtomatikMesajSekmesi() {
       await yukle()
     } catch (e) {
       setSonuc({ tip: 'hata', mesaj: e?.message || 'Sıfırlanamadı' })
+    } finally {
+      setIslem('')
+    }
+  }
+
+  // "Kime Ne Mesaj Gitti?" listesinden tek kayıt sil
+  const gecmisKayitSil = async (k) => {
+    if (silinenId) return
+    if (!confirm(`"${k.ad}" — ${k.telefon || '-'} numarasına giden mesaj kaydı silinsin mi?\n\n(Bu yalnızca listeden kaydı siler; gönderilmiş mesajı geri almaz. Silinen kayıt, aynı vade için otomatik gönderimin tekrar gitmesine izin vermez.)`)) return
+    setSilinenId(k.id)
+    try {
+      await apiCagir({ aksiyon: 'gecmis-sil', id: k.id })
+      setVeri(prev => (prev ? { ...prev, gecmis: (prev.gecmis || []).filter(x => x.id !== k.id) } : prev))
+      if (gecmisOnizleme === k.id) setGecmisOnizleme(null)
+      setSonuc({ tip: 'bilgi', mesaj: 'Mesaj kaydı listeden silindi.' })
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'Kayıt silinemedi' })
+    } finally {
+      setSilinenId(null)
+    }
+  }
+
+  // Listeyi tamamen temizle (gönderilen tüm otomatik hatırlatma kayıtları)
+  const gecmisTemizle = async () => {
+    if (islem === 'gecmis-temizle') return
+    if (!confirm('“Kime Ne Mesaj Gitti?” listesindeki TÜM otomatik hatırlatma kayıtları silinecek. Emin misiniz?\n\n(Bu yalnızca gönderim kayıtlarını siler; gönderilmiş mesajları geri almaz.)')) return
+    setIslem('gecmis-temizle')
+    try {
+      const j = await apiCagir({ aksiyon: 'gecmis-temizle' })
+      setVeri(prev => (prev ? { ...prev, gecmis: [] } : prev))
+      setGecmisOnizleme(null)
+      setSonuc({ tip: 'bilgi', mesaj: `${j.silinen || 0} mesaj kaydı listeden silindi.` })
+    } catch (e) {
+      setSonuc({ tip: 'hata', mesaj: e?.message || 'Kayıtlar silinemedi' })
     } finally {
       setIslem('')
     }
@@ -450,7 +485,20 @@ export default function OtomatikMesajSekmesi() {
             <div className="text-sm font-semibold text-white">Kime Ne Mesaj Gitti? (WhatsApp gönderim kayıtları)</div>
             <p className="text-[11px] text-gray-400">Otomatik hatırlatma olarak gönderilen her mesajın alıcısı, telefonu, zamanı ve durumu. “Mesajı Gör” ile o müşteriye giden metni okuyabilirsiniz.</p>
           </div>
-          <span className="shrink-0 rounded-full border border-blue-700/40 bg-blue-950/50 px-2.5 py-1 text-[11px] text-blue-200">{(veri.gecmis || []).length} kayıt</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded-full border border-blue-700/40 bg-blue-950/50 px-2.5 py-1 text-[11px] text-blue-200">{(veri.gecmis || []).length} kayıt</span>
+            {(veri.gecmis || []).length > 0 && (
+              <button
+                type="button"
+                onClick={gecmisTemizle}
+                disabled={!!islem || !!silinenId}
+                title="Listedeki tüm mesaj kayıtlarını sil"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-medium text-red-200 transition hover:bg-red-500/25 disabled:opacity-50"
+              >
+                {islem === 'gecmis-temizle' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Tümünü Sil
+              </button>
+            )}
+          </div>
         </div>
         {(!veri.gecmis || veri.gecmis.length === 0) ? (
           <div className="rounded-xl border border-dashed border-blue-700/40 p-5 text-center text-xs text-blue-300/60">Henüz gönderilmiş otomatik hatırlatma mesajı yok.</div>
@@ -479,6 +527,16 @@ export default function OtomatikMesajSekmesi() {
                         {acik ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />} Mesajı Gör
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => gecmisKayitSil(k)}
+                      disabled={!!silinenId}
+                      title="Bu mesaj kaydını listeden sil"
+                      aria-label={`${k.ad} mesaj kaydını sil`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-200 transition hover:bg-red-500/25 disabled:opacity-40"
+                    >
+                      {silinenId === k.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Sil
+                    </button>
                   </div>
                   {acik && k.mesaj && (
                     <pre className="mt-2 ml-6 whitespace-pre-wrap rounded-xl border border-blue-700/40 bg-blue-950/60 p-3 font-sans text-[13px] leading-relaxed text-blue-50">{k.mesaj}</pre>

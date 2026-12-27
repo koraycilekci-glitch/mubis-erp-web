@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   X, ArrowLeft, ArrowRight, RefreshCw, Globe, AlertTriangle,
-  CheckCircle2, Loader2, Info, Keyboard
+  CheckCircle2, Loader2, Info, Keyboard, RotateCw, Eraser
 } from 'lucide-react'
 import { canliAc, canliDurum, canliGirdi, canliKapat } from '../utils/gibOdemeHelper'
 
 // 2.8.484: DVS / e-Bildirge / e-BildirgeV2 sayfalarini MUBiS icinde canli
 // tarayici paneli olarak acar. Goruntu yardimcidan JPEG kareler halinde gelir;
-// paneldeki fare/klavye olaylari ayni oturuma iletilir. Oturum yalnizca
+// paneldeki fare/klavye/dokunma olaylari ayni oturuma iletilir. Oturum yalnizca
 // "Kapat" dugmesiyle (canliKapat cagrilarak) kapatilir.
+// Mobil: tek parmak surukleme = kaydirma (tekerlek), dokunma = tiklama,
+// alttaki yazi kutusu = telefon klavyesinden yazma; "Yan Cevir" ekrani 90
+// derece dondurur.
 
 const PORTAL_ADLARI = {
   dvs: 'Dijital Vergi Dairesi',
@@ -42,7 +46,7 @@ function durumSinifi(d) {
   return 'border-blue-500/40 bg-blue-500/15 text-blue-200'
 }
 
-export default function CanliTarayiciPaneli({ clientId, client = null, portal, onKapat }) {
+function CanliTarayiciIcerik({ clientId, client = null, portal, onKapat }) {
   // asama: 'baglaniyor' | 'acik' | 'acilamadi'
   const [asama, setAsama] = useState('baglaniyor')
   const [acHata, setAcHata] = useState('')
@@ -57,6 +61,11 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
   const [kareEn, setKareEn] = useState(1280)
   const [kareBoy, setKareBoy] = useState(720)
   const [baglantiSorunu, setBaglantiSorunu] = useState(false)
+  // Ekran alani olculeri (dondurme icin) ve 0/90 derece
+  const [ekran, setEkran] = useState({ w: 0, h: 0 })
+  const [aci, setAci] = useState(0)
+  // Mobil yazi kutusu
+  const [yazi, setYazi] = useState('')
 
   const acmaRef = useRef(false)
   const kapaliRef = useRef(false)
@@ -67,10 +76,14 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
   const bekleyenRef = useRef(0)
   const yaziTamponRef = useRef('')
   const yaziZamanRef = useRef(null)
+  const yaziRef = useRef('')
   const kokRef = useRef(null)
   const ekranRef = useRef(null)
+  const cerceveRef = useRef(null)
   const imgRef = useRef(null)
   const sonHareketRef = useRef(0)
+  const dokunmaRef = useRef(null)
+  const tekerBirikimRef = useRef({ x: 0, y: 0, son: 0, zamanlayici: null })
 
   // Oturumu ac (bilesen her portal icin ayri anahtarla mount edilir).
   // StrictMode'da effect iki kez calissa da tek oturum acilir.
@@ -150,7 +163,31 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
     return () => { durdur = true }
   }, [oturum, kaynak])
 
-  // Panel acilinca klavye odagi panelde olsun (yazilar dogrudan sayfaya gitsin).
+  // Ekran alanini olc (ResizeObserver) — dondurme ve koordinat hesabi icin.
+  useEffect(() => {
+    const el = ekranRef.current
+    if (!el) return
+    const olc = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      setEkran((o) => (o.w === w && o.h === h ? o : { w, h }))
+    }
+    olc()
+    let ro = null
+    try {
+      ro = new ResizeObserver(olc)
+      ro.observe(el)
+    } catch { /* yoksay */ }
+    window.addEventListener('resize', olc)
+    window.addEventListener('orientationchange', olc)
+    return () => {
+      try { ro?.disconnect() } catch { /* yoksay */ }
+      window.removeEventListener('resize', olc)
+      window.removeEventListener('orientationchange', olc)
+    }
+  }, [asama])
+
+  // Panel acilinca klavye odagi panelde olsun (masaustunde yazilar dogrudan sayfaya gitsin).
   useEffect(() => {
     if (asama !== 'acik') return
     const t = setTimeout(() => {
@@ -161,6 +198,7 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
 
   useEffect(() => () => {
     if (yaziZamanRef.current) clearTimeout(yaziZamanRef.current)
+    if (tekerBirikimRef.current.zamanlayici) clearTimeout(tekerBirikimRef.current.zamanlayici)
   }, [])
 
   // Siralı girdi kuyrugu. Metin tamponu doluysa once o gonderilir (sira korunur).
@@ -196,10 +234,34 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
     }, 120)
   }, [gonder])
 
+  // Mobil yazi kutusu: onceki degere gore farki (silme + ekleme) sayfaya iletir.
+  const yaziDegisti = (e) => {
+    const yeni = e.target.value
+    const eski = yaziRef.current
+    if (yeni === eski) return
+    let p = 0
+    const enKisa = Math.min(eski.length, yeni.length)
+    while (p < enKisa && eski[p] === yeni[p]) p += 1
+    const silinecek = eski.length - p
+    for (let i = 0; i < silinecek; i++) gonder({ tur: 'tus', tus: 'Backspace', modifiers: 0 })
+    const eklenecek = yeni.slice(p)
+    if (eklenecek) gonder({ tur: 'yazi', metin: eklenecek })
+    yaziRef.current = yeni
+    setYazi(yeni)
+  }
+
+  const yaziTemizle = () => {
+    const uzunluk = yaziRef.current.length
+    for (let i = 0; i < uzunluk; i++) gonder({ tur: 'tus', tus: 'Backspace', modifiers: 0 })
+    yaziRef.current = ''
+    setYazi('')
+  }
+
   const kapat = useCallback(() => {
     if (kapaliRef.current) return
     kapaliRef.current = true
     if (yaziZamanRef.current) { clearTimeout(yaziZamanRef.current); yaziZamanRef.current = null }
+    if (tekerBirikimRef.current.zamanlayici) { clearTimeout(tekerBirikimRef.current.zamanlayici); tekerBirikimRef.current.zamanlayici = null }
     yaziTamponRef.current = ''
     const id = oturumRef.current
     const kr = kaynakRef.current
@@ -208,34 +270,46 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
     try { onKapat?.() } catch { /* yoksay */ }
   }, [onKapat])
 
-  // Gosterilen goruntu dikdortgenine gore istemci koordinatini uzak sayfanin
-  // CSS pikseline cevirir (object-contain letterbox hesabi dahil).
-  const noktaHesapla = useCallback((e) => {
+  // Istemci koordinatini (dokunma/fare), dondurulmus ve object-contain ile
+  // yerlestirilmis goruntunun uzak sayfa CSS pikseline cevirir.
+  const noktaHesapla = useCallback((clientX, clientY) => {
     const img = imgRef.current
-    if (!img) return null
-    // Kare henuz gelmediyse (src yok) koordinat hesaplanamaz.
+    const cerceve = cerceveRef.current
+    if (!img || !cerceve) return null
     if (!(img.naturalWidth > 0)) return null
-    const rect = img.getBoundingClientRect()
-    if (!rect.width || !rect.height) return null
+    const rect = cerceve.getBoundingClientRect()
+    const Lw = cerceve.offsetWidth
+    const Lh = cerceve.offsetHeight
+    if (!Lw || !Lh || !rect.width || !rect.height) return null
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const dx = clientX - cx
+    const dy = clientY - cy
+    const rad = (aci * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    // Ekran -> yerel (donmeden onceki) koordinat: R(-aci) * (dx, dy)
+    const lx = Lw / 2 + dx * cos + dy * sin
+    const ly = Lh / 2 - dx * sin + dy * cos
     const dogalEn = Number(kareEn) || img.naturalWidth || 1280
     const dogalBoy = Number(kareBoy) || img.naturalHeight || 720
-    const olcek = Math.min(rect.width / dogalEn, rect.height / dogalBoy)
+    const olcek = Math.min(Lw / dogalEn, Lh / dogalBoy)
     if (!(olcek > 0)) return null
     const cizEn = dogalEn * olcek
     const cizBoy = dogalBoy * olcek
-    const sol = rect.left + (rect.width - cizEn) / 2
-    const ust = rect.top + (rect.height - cizBoy) / 2
-    const x = (e.clientX - sol) / olcek
-    const y = (e.clientY - ust) / olcek
-    if (x < 0 || y < 0 || x > dogalEn || y > dogalBoy) return null
-    return { x: Math.round(x), y: Math.round(y) }
-  }, [kareEn, kareBoy])
+    const sol = (Lw - cizEn) / 2
+    const ust = (Lh - cizBoy) / 2
+    const x = (lx - sol) / olcek
+    const y = (ly - ust) / olcek
+    if (x < -2 || y < -2 || x > dogalEn + 2 || y > dogalBoy + 2) return null
+    return { x: Math.round(Math.max(0, Math.min(dogalEn, x))), y: Math.round(Math.max(0, Math.min(dogalBoy, y))) }
+  }, [aci, kareEn, kareBoy])
 
   const fareBasildi = (e) => {
     if (e.button !== 0 && e.button !== 2) return
     if (e.target && e.target.closest && e.target.closest('button')) return
     try { kokRef.current?.focus({ preventScroll: true }) } catch { /* yoksay */ }
-    const nokta = noktaHesapla(e)
+    const nokta = noktaHesapla(e.clientX, e.clientY)
     if (!nokta) return
     e.preventDefault()
     gonder({
@@ -250,7 +324,7 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
   const fareHareket = (e) => {
     const simdi = Date.now()
     if (simdi - sonHareketRef.current < 120) return
-    const nokta = noktaHesapla(e)
+    const nokta = noktaHesapla(e.clientX, e.clientY)
     if (!nokta) return
     sonHareketRef.current = simdi
     gonder({ tur: 'hareket', x: nokta.x, y: nokta.y })
@@ -263,7 +337,7 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
     if (!el) return
     const dinle = (e) => {
       e.preventDefault()
-      const nokta = noktaHesapla(e)
+      const nokta = noktaHesapla(e.clientX, e.clientY)
       if (!nokta) return
       const carpan = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1
       gonder({
@@ -276,6 +350,74 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
     }
     el.addEventListener('wheel', dinle, { passive: false })
     return () => el.removeEventListener('wheel', dinle)
+  }, [gonder, noktaHesapla])
+
+  // Dokunma: tek parmak surukleme = kaydirma (tekerlek), dokunma = tiklama.
+  useEffect(() => {
+    const el = ekranRef.current
+    if (!el) return
+    const basla = (e) => {
+      if (e.touches.length !== 1) { dokunmaRef.current = null; return }
+      const t = e.touches[0]
+      dokunmaRef.current = {
+        x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY,
+        t0: Date.now(), surukle: false, birikimX: 0, birikimY: 0, sonGonderim: 0, zamanlayici: null
+      }
+    }
+    const hareket = (e) => {
+      const d = dokunmaRef.current
+      if (!d) return
+      if (e.touches.length !== 1) { d.surukle = true; return }
+      const t = e.touches[0]
+      if (!d.surukle && Math.hypot(t.clientX - d.x0, t.clientY - d.y0) > 10) d.surukle = true
+      if (!d.surukle) return
+      if (e.cancelable) e.preventDefault()
+      const dx = t.clientX - d.x
+      const dy = t.clientY - d.y
+      d.x = t.clientX
+      d.y = t.clientY
+      // Parmak asagi = sayfa asagi kayar (tekerlek yukari); parmak yukari = sayfa asagi (deltaY +)
+      d.birikimY += -dy * 1.6
+      d.birikimX += -dx * 1.6
+      const simdi = Date.now()
+      if (simdi - d.sonGonderim > 60) {
+        d.sonGonderim = simdi
+        const nokta = noktaHesapla(d.x, d.y)
+        if (nokta) {
+          gonder({ tur: 'tekerlek', x: nokta.x, y: nokta.y, deltaX: Math.round(d.birikimX), deltaY: Math.round(d.birikimY) })
+          d.birikimX = 0
+          d.birikimY = 0
+        }
+      }
+    }
+    const bitir = (e) => {
+      const d = dokunmaRef.current
+      dokunmaRef.current = null
+      if (!d) return
+      if (d.surukle) {
+        if (e.cancelable) e.preventDefault()
+        if (Math.abs(d.birikimX) >= 1 || Math.abs(d.birikimY) >= 1) {
+          const nokta = noktaHesapla(d.x, d.y)
+          if (nokta) gonder({ tur: 'tekerlek', x: nokta.x, y: nokta.y, deltaX: Math.round(d.birikimX), deltaY: Math.round(d.birikimY) })
+        }
+        return
+      }
+      // Kisa dokunma: sol tik. (Uzun basma da tik sayilir; mobil klavye panelin altindaki kutudan.)
+      if (e.cancelable) e.preventDefault()
+      const nokta = noktaHesapla(d.x0, d.y0)
+      if (nokta) gonder({ tur: 'tikla', x: nokta.x, y: nokta.y, button: 'left', clickCount: 1 })
+    }
+    const iptal = () => { dokunmaRef.current = null }
+    el.addEventListener('touchstart', basla, { passive: true })
+    el.addEventListener('touchmove', hareket, { passive: false })
+    el.addEventListener('touchend', bitir, { passive: false })
+    el.addEventListener('touchcancel', iptal, { passive: true })
+    return () => {
+      el.removeEventListener('touchstart', basla)
+      el.removeEventListener('touchmove', hareket)
+      el.removeEventListener('touchend', bitir)
+      el.removeEventListener('touchcancel', iptal)
+    }
   }, [gonder, noktaHesapla])
 
   const tusBasildi = (e) => {
@@ -322,6 +464,9 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
   const kapali = asama === 'acik' && durum === 'kapandi'
   const girisSuruyor = durum === 'hazirlaniyor' || durum === 'giris-yapiliyor' || durum === 'baglaniyor'
   const aracKullanilabilir = asama === 'acik' && !kapali
+  const yan = aci === 90
+  const cerceveEn = ekran.w && ekran.h ? (yan ? ekran.h : ekran.w) : null
+  const cerceveBoy = ekran.w && ekran.h ? (yan ? ekran.w : ekran.h) : null
 
   return (
     <div
@@ -332,17 +477,17 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
       aria-label={`${portalAdi} canlı tarayıcı`}
       onKeyDown={tusBasildi}
       onPaste={yapistirildi}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-2 outline-none backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-[200] flex h-[100dvh] w-screen items-stretch justify-center bg-black/90 outline-none sm:items-center sm:p-4"
     >
-      <div className="flex h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-blue-700/40 bg-[#0b1a33] shadow-2xl">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-[#0b1a33] sm:h-[94vh] sm:max-w-6xl sm:rounded-2xl sm:border sm:border-blue-700/40 sm:shadow-2xl">
         {/* Ust bar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-blue-700/40 bg-[#0d1f3c] px-3 py-2 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-blue-700/40 bg-[#0d1f3c] px-2.5 py-2 sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="shrink-0 rounded-md bg-blue-500/15 p-1.5 text-blue-300">
               <Globe className="h-4 w-4" />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span className="truncate text-sm font-semibold text-white">{portalAdi}</span>
                 {oturum && (
                   <span
@@ -369,7 +514,7 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
@@ -400,10 +545,26 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
             >
               <RefreshCw className="h-4 w-4" />
             </button>
+            {/* Ekrani yan cevir (mobilde genis sayfalari okumak icin 90 derece) */}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setAci((a) => (a === 0 ? 90 : 0))}
+              title={yan ? 'Ekranı Düz Çevir' : 'Ekranı Yan Çevir'}
+              aria-pressed={yan}
+              className={`inline-flex items-center gap-1.5 rounded-lg border p-2 text-xs font-medium transition ${
+                yan
+                  ? 'border-amber-500/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                  : 'border-blue-700/40 bg-blue-900/40 text-blue-200 hover:bg-blue-800/60 hover:text-white'
+              }`}
+            >
+              <RotateCw className={`h-4 w-4 transition-transform ${yan ? 'rotate-90' : ''}`} />
+              <span className="hidden md:inline">{yan ? 'Ekranı Düz Çevir' : 'Ekranı Yan Çevir'}</span>
+            </button>
             <button
               type="button"
               onClick={kapat}
-              className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-medium text-red-200 transition hover:bg-red-500/30"
+              className="ml-0.5 inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-2 text-xs font-medium text-red-200 transition hover:bg-red-500/30 sm:ml-1 sm:px-3"
             >
               <X className="h-4 w-4" /> Kapat
             </button>
@@ -451,18 +612,35 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
         {/* Canli goruntu alani */}
         <div
           ref={ekranRef}
-          className="relative min-h-0 flex-1 select-none overflow-hidden bg-black"
+          className="relative min-h-0 flex-1 touch-none select-none overflow-hidden bg-black"
           onMouseDown={fareBasildi}
           onMouseMove={fareHareket}
           onContextMenu={(e) => e.preventDefault()}
         >
-          <img
-            ref={imgRef}
-            src={kare ? `data:image/jpeg;base64,${kare}` : undefined}
-            alt=""
-            draggable={false}
-            className={`h-full w-full select-none object-contain ${kare ? 'opacity-100' : 'opacity-0'}`}
-          />
+          {/* Dondurulebilen cerceve: yerel (donmeden onceki) ekran dikdortgeni */}
+          <div
+            ref={cerceveRef}
+            style={
+              cerceveEn && cerceveBoy
+                ? {
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    width: `${cerceveEn}px`,
+                    height: `${cerceveBoy}px`,
+                    transform: `translate(-50%, -50%) rotate(${aci}deg)`
+                  }
+                : { position: 'absolute', inset: 0 }
+            }
+          >
+            <img
+              ref={imgRef}
+              src={kare ? `data:image/jpeg;base64,${kare}` : undefined}
+              alt=""
+              draggable={false}
+              className={`h-full w-full select-none object-contain ${kare ? 'opacity-100' : 'opacity-0'}`}
+            />
+          </div>
 
           {asama === 'baglaniyor' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#081428]/90 px-6 text-center">
@@ -511,15 +689,63 @@ export default function CanliTarayiciPaneli({ clientId, client = null, portal, o
           )}
         </div>
 
-        {/* Alt bilgi cubugu */}
-        <div className="flex items-center justify-between gap-3 border-t border-blue-700/40 bg-[#0d1f3c] px-3 py-1.5 text-[11px] text-blue-300/70 sm:px-4">
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <Keyboard className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Fare ve klavye doğrudan sayfaya iletilir; yapıştırma (Ctrl+V) desteklenir.</span>
-          </span>
-          <span className="hidden shrink-0 sm:inline">Oturum kapatılmazsa boşta kalınca otomatik kapanır.</span>
+        {/* Alt bilgi cubugu + mobil klavye kutusu */}
+        <div className="border-t border-blue-700/40 bg-[#0d1f3c] px-2.5 py-2 sm:px-4">
+          <div className="flex items-center gap-2">
+            <Keyboard className="h-4 w-4 shrink-0 text-blue-300/70" />
+            <input
+              type="text"
+              value={yazi}
+              onChange={yaziDegisti}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  gonder({ tur: 'tus', tus: 'Enter', modifiers: 0 })
+                }
+              }}
+              disabled={!aracKullanilabilir}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder="Yazmak için buraya dokunun (güvenlik kodu, kullanıcı adı vb.)"
+              aria-label="Canlı sayfaya yazı gönder"
+              className="min-w-0 flex-1 rounded-lg border border-blue-700/50 bg-blue-950/60 px-3 py-2 text-base text-white placeholder:text-[12px] placeholder:text-blue-300/50 focus:border-yellow-400 focus:outline-none disabled:opacity-40 sm:text-sm"
+            />
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={yaziTemizle}
+              disabled={!aracKullanilabilir || !yazi}
+              title="Yazıyı temizle (sayfadaki alanı da siler)"
+              className="shrink-0 rounded-lg border border-blue-700/40 bg-blue-900/40 p-2 text-blue-200 transition hover:bg-blue-800/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Eraser className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => gonder({ tur: 'tus', tus: 'Enter', modifiers: 0 })}
+              disabled={!aracKullanilabilir}
+              title="Enter"
+              className="shrink-0 rounded-lg border border-blue-700/40 bg-blue-900/40 px-3 py-2 text-xs font-medium text-blue-200 transition hover:bg-blue-800/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Enter
+            </button>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-blue-300/70">
+            <span className="truncate">Parmağınızla sürükleyerek kaydırın; dokunarak tıklayın.</span>
+            <span className="hidden shrink-0 sm:inline">Oturum kapatılmazsa boşta kalınca otomatik kapanır.</span>
+          </div>
         </div>
       </div>
     </div>
   )
+}
+
+export default function CanliTarayiciPaneli(props) {
+  if (typeof document === 'undefined') return null
+  // Portal: fixed overlay her zaman tum viewport'u kaplar (sayfa icindeki
+  // transform/overflow kapsayicilarindan etkilenmez).
+  return createPortal(<CanliTarayiciIcerik {...props} />, document.body)
 }

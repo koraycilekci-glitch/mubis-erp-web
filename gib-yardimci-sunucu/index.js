@@ -37729,8 +37729,30 @@ async function guncelleUygula(kaynak, zorla = false) {
       }
     });
     await new Promise((r) => setTimeout(r, 800));
-    const cocuk = spawn(process.execPath, [], { detached: true, stdio: "ignore", windowsHide: true });
-    cocuk.unref();
+    // 2.8.484: Windows Defender / AV yeni kopyalanan exe'yi birkac saniye
+    // tararken spawn EACCES/EPERM verebiliyor; birkaç kez tekrar denenir ve
+    // hata yakalanir (aksi halde uncaughtException eski surumun portunu geri
+    // acmasini engelliyordu).
+    let cocuk = null;
+    let baslatmaHata = "";
+    for (let deneme = 1; deneme <= 10 && !cocuk; deneme++) {
+      try {
+        const aday = spawn(process.execPath, [], { detached: true, stdio: "ignore", windowsHide: true });
+        await new Promise(function (coz) {
+          let bitti = false;
+          const bitir = function (hata) { if (bitti) return; bitti = true; if (hata) baslatmaHata = String(hata.code || hata.message || hata); coz(); };
+          aday.once("spawn", function () { cocuk = aday; bitir(); });
+          aday.once("error", function (e) { bitir(e); });
+          setTimeout(function () { if (!bitti) { bitti = true; coz(); } }, 2500);
+        });
+        if (cocuk) { try { cocuk.unref(); } catch (e) {} }
+      } catch (e) { baslatmaHata = String(e && e.message ? e.message : e); }
+      if (!cocuk) {
+        logla("yeni exe baslatilamadi (deneme " + deneme + "): " + baslatmaHata);
+        await new Promise(function (r) { setTimeout(r, 1500); });
+      }
+    }
+    if (!cocuk) throw new Error("Yeni sürüm başlatılamadı (" + baslatmaHata + ") — eski sürüm hizmete devam ediyor");
     logla("yeni exe baslatildi, ping bekleniyor");
     let pingOk = false;
     for (let i = 0; i < 15; i++) {
@@ -38582,10 +38604,15 @@ async function canliCaptchaResmi(page, srcKismi, secici) {
   return b64 || null;
 }
 
-async function canliCaptchaCoz(b64, page, maxUzunluk) {
+async function canliCaptchaCoz(b64, page, maxUzunluk, buyukHarf) {
   const sinir = Math.max(3, Number(maxUzunluk) || 8);
+  // 2.8.484: DVS ve e-BildirgeV2 guvenlik kodlari BUYUK/KUCUK HARF DUYARLIDIR;
+  // 2captcha'nin dondurdugu harf duzeni korunur. e-Bildirge (WPEB) ise kodu
+  // BUYUK harfle kabul eder (buyukHarf=true).
   const temizle = function (kod) {
-    return String(kod || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, sinir);
+    let k = String(kod || "").replace(/[^A-Za-z0-9]/g, "");
+    if (buyukHarf === true) k = k.toUpperCase();
+    return k.slice(0, sinir);
   };
   let sonYontem = "yok";
   let sonHam = "";
@@ -38609,13 +38636,14 @@ async function canliHataMetni(page) {
   try {
     return await page.evaluate(function () {
       const temiz = function (s) { return String(s || "").replace(/\s+/g, " ").trim(); };
-      const adaylar = Array.prototype.slice.call(document.querySelectorAll('[class*="hata" i],[class*="error" i],[class*="alert" i],[class*="uyar" i],[id*="hata" i],[id*="error" i],font,span,div,td,li,p'))
+      const adaylar = Array.prototype.slice.call(document.querySelectorAll('[class*="hata" i],[class*="error" i],[class*="alert" i],[class*="uyar" i],[id*="hata" i],[id*="error" i],[role="alert"],font,span,div,td,li,p'))
         .filter(function (e) { return e.getClientRects().length > 0 && e.children.length === 0; })
         .map(function (e) { return temiz(e.innerText || e.textContent); })
         .filter(function (t) {
-          if (/windows 98|paneuropean/i.test(t)) return false;
-          return t.length > 4 && t.length < 140 &&
-            /hatal|yanl[ıi][şs]|ge[çc]ersiz|doldurunuz|tekrar|deneyiniz|s[üu]re|kilit|bloke|uyar|g[üu]ncel/i.test(t);
+          if (t.length < 5 || t.length > 110) return false;
+          // Sayfa menusu / altbilgi metinleri (or. "HATALI TESVIK SORGULA", "Windows 98...") hata degildir
+          if (/windows 98|paneuropean|te[şs]vik|prim ve hizmet|sigortal[ıi]|SORGULA|men[üu]|anasayfa|ana men[üu]/i.test(t)) return false;
+          return /(g[üu]venlik|anahtar|kod|do[ğg]rulama|[şs]ifre|parola|kullan[ıi]c[ıi]|hatal[ıi]|yanl[ıi][şs]|ge[çc]ersiz|kabul edilmedi|deneyiniz|tekrar|kilit|bloke)/i.test(t);
         });
       return Array.from(new Set(adaylar)).sort(function (a, b) { return a.length - b.length; }).slice(0, 2).join(" | ");
     });
@@ -38667,20 +38695,22 @@ async function canliDvsBasariliMi(oturum, tercih) {
     try { url = String(s.url() || ""); } catch (e) { continue; }
     if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
     if (!/gib\.gov\.tr/i.test(url)) continue;
-    if (/\/portal\/login/i.test(url)) continue;
     const durum = await s.evaluate(function () {
-      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      const t = document.body ? document.body.innerText.substring(0, 4000) : "";
       return {
         url: location.href,
         form: !!document.querySelector("input#sifre, input[name='sifre'], input#userid, input[name='userid']"),
         waf: /what code is in the image|testing whether you are a human/i.test(t),
-        bos: t.trim().length < 5
+        bos: t.trim().length < 5,
+        anaSayfa: /Ana Sayfa|Ho[şs] Geldiniz|Ho[şs]geldiniz|Ge[çc]i[şs] Yap[ıi]labilecek Uygulamalar|Toplam Bor[çc]lar|Vadesi Gelmi[şs] Bor[çc]lar|[Çc][ıi]k[ıi][şs] Yap|Oturumu Kapat/i.test(t)
       };
     }).catch(function () { return null; });
     if (!durum) continue;
-    if (durum.form || durum.waf || durum.bos) continue;
-    if (/\/portal\/login/i.test(durum.url)) continue;
-    return true;
+    if (durum.waf || durum.bos) continue;
+    // DVS tek sayfa uygulamasi: giriş sonrasi da URL /portal/login olabilir.
+    if (durum.anaSayfa && !durum.form) return true;
+    if (durum.form) continue;
+    if (!/\/portal\/login/i.test(durum.url) && !/\/portal\/login/i.test(url)) return true;
   }
   return false;
 }
@@ -38695,18 +38725,22 @@ async function canliEbildirgeBasariliMi(oturum, tercih) {
     try { url = String(s.url() || ""); } catch (e) { continue; }
     if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
     if (!/ebildirge\.sgk\.gov\.tr/i.test(url)) continue;
-    if (/loginldap/i.test(url)) continue;
     const durum = await s.evaluate(function () {
-      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      const t = document.body ? document.body.innerText.substring(0, 4000) : "";
       return {
-        form: !!document.querySelector('input[name="j_username"], #formA input[name="j_password"]'),
+        url: location.href,
+        form: !!document.querySelector('input[name="j_username"], #formA input[name="j_password"], input[name="isyeri_guvenlik"]'),
         waf: /what code is in the image|testing whether you are a human/i.test(t),
-        bos: t.trim().length < 5
+        bos: t.trim().length < 5,
+        anaMenu: /Ana Men[üu]|Ayl[ıi]k Prim ve Hizmet|Ho[şs] Geldiniz|Ho[şs]geldiniz|[Çc][ıi]k[ıi][şs]|Oturumu Kapat|[İI][şs]yeri Se[çc]|Hizmet Listesi/i.test(t)
       };
     }).catch(function () { return null; });
     if (!durum) continue;
-    if (durum.form || durum.waf || durum.bos) continue;
-    return true;
+    if (durum.waf || durum.bos) continue;
+    if (durum.form) continue;
+    // Giris formu kalkti; ana menu metni varsa (URL ayni kalsa bile) giris basarili
+    if (durum.anaMenu) return true;
+    if (!/loginldap/i.test(durum.url)) return true;
   }
   return false;
 }
@@ -38722,17 +38756,21 @@ async function canliEbv2BasariliMi(oturum, tercih) {
     if (!url || /^about:blank/i.test(url) || /^chrome-error:/i.test(url)) continue;
     if (!/ebildirge\.sgk\.gov\.tr/i.test(url)) continue;
     const durum = await s.evaluate(function () {
-      const t = document.body ? document.body.innerText.substring(0, 800) : "";
+      const t = document.body ? document.body.innerText.substring(0, 4000) : "";
       return {
         url: location.href,
         form: !!document.querySelector('#kullaniciIlkKontrollerGiris, input[name="username"], input[name="isyeri_guvenlik"]'),
         waf: /what code is in the image|testing whether you are a human/i.test(t),
-        bos: t.trim().length < 5
+        bos: t.trim().length < 5,
+        anaMenu: /Ana Sayfa|Ho[şs] Geldiniz|Ho[şs]geldiniz|[Çc][ıi]k[ıi][şs]|Oturumu Kapat|Ayl[ıi]k Prim|[İI][şs]yeri Se[çc]|Bildirge [İI][şs]lemleri|[İI][şs]lem Men[üu]s[üu]|Kullan[ıi]c[ıi] Bilgileri/i.test(t)
       };
     }).catch(function () { return null; });
     if (!durum) continue;
-    if (durum.form || durum.waf || durum.bos) continue;
+    if (durum.waf || durum.bos) continue;
+    if (durum.form) continue;
     if (/\/login/i.test(durum.url)) continue;
+    if (durum.anaMenu) return true;
+    // Menu metni taninamadiysa eski davranis: form yok + URL /login degil
     return true;
   }
   return false;
@@ -38993,7 +39031,7 @@ async function canliEbildirgeGiris(oturum, bilgi) {
     canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor (" + deneme + ". deneme)..." }, true);
     const b64 = await canliCaptchaResmi(aktif, "/WPEB/PG", 'img[src="/WPEB/PG"]');
     if (!b64) { sonHata = "Güvenlik kodu resmi okunamadı"; break; }
-    const cozum = await canliCaptchaCoz(b64, aktif, 4);
+    const cozum = await canliCaptchaCoz(b64, aktif, 4, true);
     if (!cozum.kod) { sonHata = "Güvenlik kodu otomatik okunamadı"; break; }
     console.log("[canli-ebildirge] captcha deneme " + deneme + " (" + cozum.yontem + "):", cozum.ham, "->", cozum.kod);
     await canliAlanYaz(aktif, 'input[name="isyeri_guvenlik"]', cozum.kod);
@@ -39159,7 +39197,7 @@ async function canliEbildirgeV2Giris(oturum, bilgi) {
     canliDurumYaz(oturum, { durum: "giris-yapiliyor", adim: "Güvenlik kodu çözülüyor (" + deneme + ". deneme)..." }, true);
     const b64 = await canliCaptchaResmi(aktif, "/EBildirgeV2/PG", "#guvenlik_kod");
     if (!b64) { sonHata = "Güvenlik kodu resmi okunamadı"; break; }
-    const cozum = await canliCaptchaCoz(b64, aktif, 10);
+    const cozum = await canliCaptchaCoz(b64, aktif, 10, false);
     if (!cozum.kod) { sonHata = "Güvenlik kodu otomatik okunamadı"; break; }
     console.log("[canli-ebv2] captcha deneme " + deneme + " (" + cozum.yontem + "):", cozum.ham, "->", cozum.kod);
     await canliAlanYaz(aktif, 'input[name="isyeri_guvenlik"]', cozum.kod);

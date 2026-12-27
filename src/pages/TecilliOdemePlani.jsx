@@ -460,8 +460,11 @@ export default function TecilliOdemePlani() {
                   const gonderilebilir = !!(b.pdfYol || b.pdfAd)
                   const mesgul = islemSatiri === r.anahtar
                   return (
-                    <tr key={r.anahtar} className={`hover:bg-blue-800/20 ${seciliBelge.has(r.anahtar) ? 'bg-blue-800/20' : ''}`}>
-                      <td className="px-5 py-2">
+                    <tr key={r.anahtar}
+                      onClick={() => gonderilebilir && pdfGor(r)}
+                      title={gonderilebilir ? 'PDF\'i açmak için satıra tıklayın' : 'Saklanmış PDF yok — yeniden indirin'}
+                      className={`cursor-pointer hover:bg-blue-800/20 ${seciliBelge.has(r.anahtar) ? 'bg-blue-800/20' : ''}`}>
+                      <td className="px-5 py-2" onClick={e => e.stopPropagation()}>
                         <button onClick={() => toggleBelge(r.anahtar)} className="text-blue-300">
                           {seciliBelge.has(r.anahtar) ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-500" />}
                         </button>
@@ -479,14 +482,14 @@ export default function TecilliOdemePlani() {
                           ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">Var</span>
                           : <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-500/10 border border-gray-500/30 text-gray-400" title="Bu belge için saklanmış PDF yok (eski kayıt) — yeniden indirin">Yok</span>}
                       </td>
-                      <td className="px-2 py-2">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="px-2 py-2" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
                           {mesgul && <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-300" />}
-                          <button onClick={() => pdfGor(r)} disabled={!gonderilebilir || mesgul} title="PDF'i yeni sekmede aç" className="p-1.5 rounded-lg text-gray-300 hover:bg-blue-800/40 disabled:opacity-30"><Eye className="w-4 h-4" /></button>
-                          <button onClick={() => pdfIndir(r)} disabled={!gonderilebilir || mesgul} title="PDF'i indir" className="p-1.5 rounded-lg text-gray-300 hover:bg-blue-800/40 disabled:opacity-30"><Download className="w-4 h-4" /></button>
-                          <button onClick={() => satirGonder(r, 'whatsapp')} disabled={!gonderilebilir || mesgul} title="WhatsApp ile gönder" className="p-1.5 rounded-lg text-green-400 hover:bg-green-800/30 disabled:opacity-30"><MessageCircle className="w-4 h-4" /></button>
-                          <button onClick={() => satirGonder(r, 'mail')} disabled={!gonderilebilir || mesgul} title="E-posta ile gönder" className="p-1.5 rounded-lg text-indigo-300 hover:bg-indigo-800/30 disabled:opacity-30"><Mail className="w-4 h-4" /></button>
-                          <button onClick={() => belgeSil(r)} disabled={mesgul} title="Planı ve PDF'ini sil" className="p-1.5 rounded-lg text-red-400 hover:bg-red-800/30 disabled:opacity-30"><Trash2 className="w-4 h-4" /></button>
+                          <button onClick={() => pdfGor(r)} disabled={!gonderilebilir || mesgul} title="PDF'i yeni sekmede aç" className="inline-flex items-center gap-1 rounded-lg bg-blue-700/60 hover:bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Eye className="w-3 h-3" /> Görüntüle</button>
+                          <button onClick={() => pdfIndir(r)} disabled={!gonderilebilir || mesgul} title="PDF'i indir" className="inline-flex items-center gap-1 rounded-lg bg-blue-700/60 hover:bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Download className="w-3 h-3" /> İndir</button>
+                          <button onClick={() => satirGonder(r, 'whatsapp')} disabled={!gonderilebilir || mesgul} title="Ödeme planı PDF'ini WhatsApp ile gönder" className="inline-flex items-center gap-1 rounded-lg bg-green-700 hover:bg-green-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><MessageCircle className="w-3 h-3" /> WhatsApp</button>
+                          <button onClick={() => satirGonder(r, 'mail')} disabled={!gonderilebilir || mesgul} title="Ödeme planı PDF'ini e-posta ile gönder" className="inline-flex items-center gap-1 rounded-lg bg-indigo-700 hover:bg-indigo-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-30"><Mail className="w-3 h-3" /> E-posta</button>
+                          <button onClick={() => belgeSil(r)} disabled={mesgul} title="Planı ve PDF'ini sil" className="inline-flex items-center gap-1 rounded-lg bg-red-800/70 hover:bg-red-700 px-2 py-1 text-[11px] font-semibold text-red-100 disabled:opacity-30"><Trash2 className="w-3 h-3" /> Sil</button>
                         </div>
                       </td>
                     </tr>

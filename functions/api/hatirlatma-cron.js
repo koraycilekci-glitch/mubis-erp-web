@@ -190,21 +190,38 @@ function tecilliMesaji(client, Y, F) {
   const belgeler = Array.isArray(plan) ? plan : []
   if (!belgeler.length) return null
   const ayKey = `${Y}-${String(F + 1).padStart(2, '0')}`
-  const satirlar = []
+  const para = (n) => Number(n).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  // Plani "belge" (tecil dosyasi) bazinda grupla: her planin o aya ait
+  // taksitleri ayri baslik altinda yazilir, odenen taksitler hatirlatilmaz.
+  const gruplar = []
+  let genelToplam = 0
   for (const belge of belgeler) {
     const taksitler = Array.isArray(belge?.taksitler) ? belge.taksitler : []
-    for (const t of taksitler) {
-      if (!String(t?.vade || '').startsWith(ayKey)) continue
-      const tutar = Number(t.toplam ?? t.tutar ?? 0) || 0
-      const daire = String(belge.vergiDairesi || '').trim()
-      satirlar.push(`• ${daire ? daire + ' ' : ''}${belge.belgeNo || ''} - ${t.no}. taksit: ${tutar.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL, son ödeme: ${trTarihIso(t.vade)}`.replace(/\s+/g, ' '))
-    }
+    const buAy = taksitler.filter(t => String(t?.vade || '').startsWith(ayKey) && t?.odenen !== true)
+    if (!buAy.length) continue
+    const araToplam = buAy.reduce((s, t) => s + (Number(t.toplam ?? t.tutar ?? 0) || 0), 0)
+    genelToplam += araToplam
+    gruplar.push({ belge, taksitler: buAy, araToplam })
   }
-  if (!satirlar.length) return null
+  if (!gruplar.length) return null
+  const satirlar = []
+  gruplar.forEach((g, i) => {
+    const daire = String(g.belge.vergiDairesi || '').trim()
+    const baslik = [daire, g.belge.belgeNo ? `Belge No: ${g.belge.belgeNo}` : ''].filter(Boolean).join(' — ')
+    satirlar.push('')
+    satirlar.push(gruplar.length > 1 ? `${i + 1}) ${baslik}` : (baslik || 'Ödeme Planınız:'))
+    for (const t of g.taksitler) {
+      const tutar = Number(t.toplam ?? t.tutar ?? 0) || 0
+      satirlar.push(`• ${t.no}. taksit: ${para(tutar)} TL — son ödeme: ${trTarihIso(t.vade)}`)
+    }
+    if (gruplar.length > 1) satirlar.push(`Ara toplam: ${para(g.araToplam)} TL`)
+  })
   return [
     `Sayın ${client.name || client.company || 'Müşterimiz'},`,
     `${AY_ADLARI[F]} ${Y} ayına ait tecilli tahsilat ödeme planınız:`,
     ...satirlar,
+    '',
+    `Bu aya ait toplam ödemeniz: ${para(genelToplam)} TL`,
     '',
     'Son ödeme tarihine kadar ödemenizi hatırlatırız.',
     'Saygılarımızla, MUBiS ERP'

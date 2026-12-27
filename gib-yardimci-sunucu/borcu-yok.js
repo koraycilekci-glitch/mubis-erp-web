@@ -2002,7 +2002,10 @@ async function tecilDosyalariSekmesiniAc(page) {
   return tecilDosyaSatirlari(page)
 }
 
-async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, indirmeKlasoru } = {}) {
+async function dvsTecilOdemePlanlari(oturumSayfasi, params, { ilerleme, iptalKontrol, indirmeKlasoru, yeniOturumAc } = {}) {
+  // DVS oturumu satirlar arasinda dusebiliyor (portal sayfayi giris ekranina
+  // atar) — o zaman yeniOturumAc cagrisiyla taze giris alinip sayfa degistirilir.
+  let page = oturumSayfasi
   const iptalEt = () => {
     if (!(typeof iptalKontrol === 'function' && iptalKontrol() === true)) return
     throw Object.assign(new Error(DURDURULDU_MESAJI), { kod: 'durduruldu' })
@@ -2013,13 +2016,15 @@ async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, ind
   // PDF'ler tarayıcı İNMESİ olarak gelir (report/download, Content-Disposition).
   // Bu istekler sayfa response'larında görünmez; CDP ile indirme klasörünü
   // kendimiz bağlarız (global mod "KONUM SOR" olsa bile bu sayfada sessiz iner).
-  if (indirmeKok) {
+  const indirmeBagla = async (p) => {
+    if (!indirmeKok) return
     try {
-      const ps = await page.target().createCDPSession()
+      const ps = await p.target().createCDPSession()
       await ps.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: indirmeKok })
       log('indirme davranizi sayfa icin ayarlandi: ' + indirmeKok)
     } catch (e) { log('Page.setDownloadBehavior hatasi (zararsiz): ' + e.message) }
   }
+  await indirmeBagla(page)
   const pdfleriListele = () => {
     if (!indirmeKok) return []
     try {
@@ -2028,6 +2033,27 @@ async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, ind
         .map(f => { try { const st = fs.statSync(path.join(indirmeKok, f)); return { ad: f, mtime: st.mtimeMs, boyut: st.size } } catch { return null } })
         .filter(Boolean)
     } catch { return [] }
+  }
+
+  // Portal sayfayı giriş ekranına atarsa (Türkiye.gov.tr veya DVS login formu)
+  // oturum düşmüştür. İkinci tecil dosyasında GİB oturumu ilk PDF sonrası
+  // bayatlayabiliyor — taze giriş alınıp aynı satır yeniden denenir.
+  const girisEkraniMi = async () => {
+    try {
+      if (/giris\.turkiye\.gov\.tr|dijital\.gib\.gov\.tr\/portal\/login/i.test(String(page.url() || ''))) return true
+      return await page.evaluate(() => !!document.querySelector('input#userid, input[name="userid"]'))
+    } catch { return true } // sayfa kapali/cokmus — oturum kaybi say
+  }
+  let yenidenGirisAdedi = 0
+  const oturumuYenile = async () => {
+    if (typeof yeniOturumAc !== 'function' || yenidenGirisAdedi >= 3) return false
+    yenidenGirisAdedi += 1
+    log('taze DVS girisi denemesi (' + yenidenGirisAdedi + ')')
+    try {
+      const yeni = await yeniOturumAc()
+      if (yeni) { page = yeni; await indirmeBagla(page); return true }
+    } catch (e) { log('taze giris basarisiz: ' + e.message) }
+    return false
   }
 
   ilerleme?.('tecil-dosyalari-aciliyor', 8)
@@ -2065,18 +2091,25 @@ async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, ind
     iptalEt()
     ilerleme?.('odeme-plani-indiriliyor', 10 + Math.round((i / hedefler.length) * 85), { dosyaNo: hedefler[i].dosyaNo, sira: i + 1, toplam: hedefler.length })
 
+    const hedefNo = hedefler[i].dosyaNo
     // Satiri bul (SPA yeniden cizebilir / sekme kapanmis olabilir): bulamazsan
     // sayfayi bastan ac ve sekmeye don.
-    let satir = (await tecilDosyaSatirlari(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo)
-    if (!satir) {
-      await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI).catch(() => {})
-      await bekle(3000)
-      satir = (await tecilDosyalariSekmesiniAc(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo)
+    const satirBul = async () => {
+      let s = (await tecilDosyaSatirlari(page)).find(x => x.dosyaNo === hedefNo)
+      if (!s) {
+        await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI).catch(() => {})
+        await bekle(3000)
+        s = (await tecilDosyalariSekmesiniAc(page)).find(x => x.dosyaNo === hedefNo)
+      }
+      return s
     }
-    if (!satir) { log('satir bulunamadi: ' + hedefler[i].dosyaNo); continue }
+    let satir = await satirBul()
+    // Giris ekrani varsa (onceki satirda oturum dustu) taze girisle tekrar dene
+    if (!satir && (await girisEkraniMi()) && await oturumuYenile()) satir = await satirBul()
+    if (!satir) { log('satir bulunamadi: ' + hedefNo); continue }
 
     // Yanit/response dinleyicisi YEDEK kanal (PDF dogrudan sayfa yaniti olarak
-    // donerse); asil kanal indirme klasorudur.
+    // donerse); asil kanal indirme klasorudur. Taze giriste yeni sayfaya baglanir.
     const yakalanan = []
     const dinleyici = async (resp) => {
       try {
@@ -2088,51 +2121,73 @@ async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, ind
         if (buf && buf.length > 500 && buf.slice(0, 5).toString('latin1') === '%PDF-') yakalanan.push(buf)
       } catch (e) { /* yoksay */ }
     }
-    page.on('response', dinleyici)
+    let dinleyiciSayfa = null
+    const dinleyiciBagla = () => {
+      if (dinleyiciSayfa === page) return
+      try { if (dinleyiciSayfa) dinleyiciSayfa.off('response', dinleyici) } catch (e) { /* yoksay */ }
+      page.on('response', dinleyici)
+      dinleyiciSayfa = page
+    }
+
+    // ODEME PLANI dugmesine tiklar ve PDF'i en fazla 45 sn bekler; sayfa giris
+    // ekranina duserse (oturum dusruldu) beklemeyi erken birakir.
+    const planTiklaVeBekle = async (t) => {
+      const oncekiler = new Set(pdfleriListele().map(d => d.ad))
+      const basLangic = Date.now() - 3000
+      const guncel = (await tecilDosyaSatirlari(page)).find(x => x.dosyaNo === hedefNo) || t
+      await page.mouse.move(guncel.planX, guncel.planY).catch(() => {})
+      await bekle(250)
+      await page.mouse.click(guncel.planX, guncel.planY).catch(() => {})
+      const son = Date.now() + 45000
+      let boyutBekle = null
+      let tick = 0
+      while (Date.now() < son) {
+        iptalEt()
+        if (yakalanan.length) {
+          if (ekle(yakalanan.shift(), '', hedefNo)) return true
+          continue
+        }
+        const yeni = pdfleriListele().find(d => !oncekiler.has(d.ad) && d.mtime >= basLangic && d.boyut > 500)
+        if (yeni) {
+          if (boyutBekle && boyutBekle.ad === yeni.ad && boyutBekle.boyut === yeni.boyut) {
+            try {
+              const buf = fs.readFileSync(path.join(indirmeKok, yeni.ad))
+              if (ekle(buf, yeni.ad, hedefNo)) { log('PDF indi: ' + yeni.ad + ' (' + buf.length + ' bayt) -> ' + hedefNo); return true }
+            } catch (e) { log('indirme okunamadi: ' + yeni.ad) }
+          } else {
+            boyutBekle = { ad: yeni.ad, boyut: yeni.boyut }
+          }
+        }
+        if (++tick % 5 === 0 && await girisEkraniMi()) {
+          log('oturum dusruldu (giris ekrani): ' + hedefNo + ' yeniden deneneyecek')
+          return false
+        }
+        await bekle(1000)
+      }
+      return false
+    }
 
     let bulundu = false
     try {
+      dinleyiciBagla()
       for (let tiklama = 0; tiklama < 2 && !bulundu; tiklama++) {
         iptalEt()
-        const oncekiler = new Set(pdfleriListele().map(d => d.ad))
-        const basLangic = Date.now() - 3000
-        // TIKLAMA: koordinatlar bayatlanmissa satiri yeniden oku
-        const taze = (await tecilDosyaSatirlari(page)).find(s => s.dosyaNo === hedefler[i].dosyaNo) || satir
-        await page.mouse.move(taze.planX, taze.planY).catch(() => {})
-        await bekle(250)
-        await page.mouse.click(taze.planX, taze.planY).catch(() => {})
-
-        // PDF'in inmesini bekle (en fazla 45 sn): yeni .pdf dosyasi + boyutu sabitlenince oku
-        const son = Date.now() + 45000
-        let boyutBekle = null
-        while (Date.now() < son && !bulundu) {
-          iptalEt()
-          if (yakalanan.length) {
-            bulundu = ekle(yakalanan.shift(), '', satir.dosyaNo)
-            continue
-          }
-          const yeni = pdfleriListele().find(d => !oncekiler.has(d.ad) && d.mtime >= basLangic && d.boyut > 500)
-          if (yeni) {
-            if (boyutBekle && boyutBekle.ad === yeni.ad && boyutBekle.boyut === yeni.boyut) {
-              try {
-                const buf = fs.readFileSync(path.join(indirmeKok, yeni.ad))
-                bulundu = ekle(buf, yeni.ad, satir.dosyaNo)
-                if (bulundu) log('PDF indi: ' + yeni.ad + ' (' + buf.length + ' bayt) -> ' + satir.dosyaNo)
-              } catch (e) { log('indirme okunamadi: ' + yeni.ad) }
-            } else {
-              boyutBekle = { ad: yeni.ad, boyut: yeni.boyut }
-            }
-          }
-          await bekle(1000)
+        // Tiklamadan once giris ekranindaysak: taze giris + satiri yeniden bul
+        if (await girisEkraniMi()) {
+          if (!(await oturumuYenile())) break
+          await bekle(1500)
+          dinleyiciBagla()
+          satir = (await satirBul()) || satir
         }
-        if (!bulundu) log('deneme ' + (tiklama + 1) + ': ' + satir.dosyaNo + ' icin PDF inmdi' + (tiklama === 0 ? ', yeniden tiklaniyor' : ''))
+        bulundu = await planTiklaVeBekle(satir)
+        if (!bulundu) log('deneme ' + (tiklama + 1) + ': ' + hedefNo + ' icin PDF inmdi' + (tiklama === 0 ? ', yeniden tiklaniyor' : ''))
       }
       while (!bulundu && yakalanan.length) {
-        bulundu = ekle(yakalanan.shift(), '', satir.dosyaNo)
+        bulundu = ekle(yakalanan.shift(), '', hedefNo)
       }
-      if (!bulundu) log('UYARI: ' + satir.dosyaNo + ' icin PDF yakalanamadi')
+      if (!bulundu) log('UYARI: ' + hedefNo + ' icin PDF yakalanamadi')
     } finally {
-      try { page.off('response', dinleyici) } catch (e) { /* yoksay */ }
+      try { if (dinleyiciSayfa) dinleyiciSayfa.off('response', dinleyici) } catch (e) { /* yoksay */ }
     }
 
     // Plan penceresi (ozel modal) acik kalabiliyor: Escape + gerekirse sayfayi
@@ -2141,7 +2196,7 @@ async function dvsTecilOdemePlanlari(page, params, { ilerleme, iptalKontrol, ind
       await page.keyboard.press('Escape').catch(() => {})
       await bekle(1200)
       const gridDuruyor = (await tecilDosyaSatirlari(page)).some(s => s.dosyaNo === hedefler[i + 1].dosyaNo)
-      if (!gridDuruyor) {
+      if (!gridDuruyor && !(await girisEkraniMi())) {
         await dvsSayfasinaGit(page, DVS_TECIL_DOSYA_SAYFASI).catch(() => {})
         await bekle(3000)
         await tecilDosyalariSekmesiniAc(page)

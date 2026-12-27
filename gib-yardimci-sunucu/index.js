@@ -23183,13 +23183,20 @@ const ISLER = {
     if (!kullanici || !parola) throw new Error('Dijital Vergi Dairesi kullanıcı adı/şifresi eksik.')
     if (!beklenenVkn) throw new Error('Seçilen müşterinin VKN/TCKN bilgisi doğrulanamadı.')
     const { dvsTecilOdemePlanlari } = require('./borcu-yok')
-    const page = await dvsTecilOturumuAc('dvs-tecil-odeme-plani', kullanici, parola, kimlikAdaylari)
+    let page = await dvsTecilOturumuAc('dvs-tecil-odeme-plani', kullanici, parola, kimlikAdaylari)
     try {
       return await dvsTecilOdemePlanlari(page, Object.assign({}, p, { beklenenVkn }), {
         ilerleme: p._ilerleme,
         beklenenVkn,
         iptalKontrol: () => TUM_ISLER_DURDUR || LUCA_GETIR_IPTAL,
         indirmeKlasoru,
+        // DVS oturumu satirlar arasinda duserse (portal giris ekranina atar)
+        // yardimci buradan taze giris ister; eski sayfa kapanir, isi yenisi surer.
+        yeniOturumAc: async () => {
+          await page.close().catch(() => {})
+          page = await dvsTecilOturumuAc('dvs-tecil-odeme-plani', kullanici, parola, kimlikAdaylari)
+          return page
+        },
       })
     } finally {
       try { await page.close() } catch (e) { /* yoksay */ }

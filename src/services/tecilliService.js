@@ -124,13 +124,10 @@ async function pdfMetni(file) {
   return metin
 }
 
+// Her iki GIB formatini da dener ("Tecil Edilen Borçların Ödeme Planı" +
+// "Borç Taksitli Detay Listesi"). Eski ad — davranis tecilPlanPdfOku ile ayni.
 export async function tecilliPlanPdfOku(file) {
-  const metin = await pdfMetni(file)
-  const belgeler = tecilliPlanMetindenOku(metin)
-  if (!belgeler.length) {
-    throw new Error('PDF icinde taksitli borc belgesi bulunamadi. "Borc Taksitli Detay Listesi" ciktisini yukleyin.')
-  }
-  return belgeler
+  return tecilPlanPdfOku(file)
 }
 
 // ================= "TECİL EDİLEN BORÇLARIN ÖDEME PLANI" (6183 md.48) =================

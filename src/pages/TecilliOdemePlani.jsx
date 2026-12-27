@@ -290,7 +290,7 @@ export default function TecilliOdemePlani() {
 
   const btn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40'
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pt-9">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2"><FolderOpen className="w-6 h-6 text-amber-400" /> Tecilli Tahsilat Ödeme Planı</h1>

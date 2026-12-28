@@ -15,6 +15,22 @@ import { sendDocumentViaWhatsAppChannel, sendEmail } from '../services/whatsappS
 import { getSettings } from '../services/settingsService'
 import { supabase } from '../lib/supabase'
 
+// Belge turu acilir liste filtresi. karsilastirma normalizesi: kucuk harf +
+// Turkce harfler ASCII'ye indirgenip noktalama/bosluk atilir; boylece
+// "İhbarname" ≈ "İHBARNAME", "KEYS-YAZI" ≈ "keysyazı" gibi yazimlar eslesir.
+const turNorm = (s) => String(s || '')
+  .toLocaleLowerCase('tr')
+  .replace(/[çc]/g, 'c').replace(/[ğg]/g, 'g').replace(/[ıi̇]/g, 'i')
+  .replace(/[öo]/g, 'o').replace(/[şs]/g, 's').replace(/ü/g, 'u')
+  .replace(/[^a-z0-9]/g, '')
+const BELGE_TURLERI = [
+  { l: 'İhbarname', m: 'İhbarname' },
+  { l: 'Ödeme Emri', m: 'Ödeme Emri' },
+  { l: 'İdari Para Cezası Karar Tutanağı', m: 'İdari Para Cezası' },
+  { l: 'KEYS-YAZI', m: 'KEYS' },
+  { l: 'VDK Belgesi', m: 'VDK' },
+]
+
 // Tebligat tarihi filtreleri icin yardimci: "18.09.2026" / "2026-09-18" gibi
 // metinleri Date'e cevirir; cozemezse null dondurur.
 function tarihCoz(metin) {
@@ -65,6 +81,7 @@ export default function Tebligatlar() {
   const [sgkAsama, setSgkAsama] = useState('') // SGK sorgu asamasi metni
   const [filtreOkundu, setFiltreOkundu] = useState('') // '' | false | true
   const [filtreZaman, setFiltreZaman] = useState('hepsi') // hepsi | 4gun
+  const [filtreTur, setFiltreTur] = useState('') // belge turu acilir liste secimi ('' = Tumu)
   const [arama, setArama] = useState('')
   const [yukleniyor, setYukleniyor] = useState(false)
   const [topluIndiriliyor, setTopluIndiriliyor] = useState(false)
@@ -604,6 +621,10 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         return d && d.getTime() >= sinir
       })
     }
+    if (filtreTur) {
+      const hedef = turNorm(BELGE_TURLERI.find(t => t.l === filtreTur)?.m || filtreTur)
+      if (hedef) liste = liste.filter(s => turNorm(s.belge_turu).includes(hedef))
+    }
     if (arama.trim()) {
       const a = arama.toLocaleLowerCase('tr')
       liste = liste.filter(s =>
@@ -616,7 +637,7 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       const dy = tarihCoz(y.teblig_tarihi || y.gonderme_tarihi)
       return (dy ? dy.getTime() : -Infinity) - (dx ? dx.getTime() : -Infinity)
     })
-  }, [satirlar, kaynakSecim, filtreOkundu, filtreZaman, arama, effOkundu])
+  }, [satirlar, kaynakSecim, filtreOkundu, filtreZaman, filtreTur, arama, effOkundu])
 
   const okunmamisSayisi = gorunenSatirlar.filter(s => !effOkundu(s)).length
 
@@ -1203,15 +1224,26 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
       {seciliId && (
         <div className="bg-blue-950/40 border border-blue-800/30 rounded-2xl p-4">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="relative w-44 shrink-0">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
               <input
                 value={arama}
                 onChange={(e) => setArama(e.target.value)}
-                placeholder="Kurum, belge no, tarih ara…"
+                placeholder="Kurum, belge no…"
                 className="w-full bg-blue-900/30 border border-blue-700/40 rounded-lg py-2 pl-9 pr-3 text-white text-sm placeholder-gray-500 focus:outline-none"
               />
             </div>
+            <select
+              value={filtreTur}
+              onChange={(e) => setFiltreTur(e.target.value)}
+              title="Belge türüne göre filtrele"
+              className="bg-blue-900/30 border border-blue-700/40 rounded-lg px-3 py-2 text-white text-sm focus:outline-none"
+            >
+              <option value="">Tüm Belge Türleri</option>
+              {BELGE_TURLERI.map(t => (
+                <option key={t.l} value={t.l}>{t.l}</option>
+              ))}
+            </select>
             <div className="flex rounded-lg overflow-hidden border border-blue-700/40">
               {[
                 { v: '', l: 'Tümü' },

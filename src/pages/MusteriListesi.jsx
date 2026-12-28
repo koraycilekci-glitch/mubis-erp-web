@@ -13,7 +13,8 @@ import {
   Plus, Search, Filter, MapPin,
   Trash2, X, Eye, ListChecks, FileText,
   Users, Building2, UserCheck, ChevronLeft,
-  Upload, Download, RefreshCw, Loader2, Shield, Pencil
+  Upload, Download, RefreshCw, Loader2, Shield, Pencil,
+  ArrowUpDown, ArrowUp, ArrowDown
 } from 'lucide-react'
 
 export default function MusteriListesi() {
@@ -66,6 +67,13 @@ export default function MusteriListesi() {
   // refresh() ile musterinin kartinda da ayni anda gorunur.
   const [eimzaModalAcik, setEimzaModalAcik] = useState(false)
   const [eimzaDuzenle, setEimzaDuzenle] = useState(false)
+  // e-imza listesi siralama: ad (A-Z/Z-A), bas (eski->yeni/yeni->eski), bit (yeni->eski/eski->yeni)
+  const [eimzaSiralama, setEimzaSiralama] = useState({ sutun: 'ad', yon: 'artan' })
+  const eimzaSiraDegistir = (sutun) => setEimzaSiralama(prev =>
+    prev.sutun === sutun
+      ? { sutun, yon: prev.yon === 'artan' ? 'azalan' : 'artan' }
+      : { sutun, yon: sutun === 'bit' ? 'azalan' : 'artan' } // yeni sutun: ad A-Z, baslangic eskiden yeniye, bitis yeniden eskiye
+  )
   const [eimzaTaslak, setEimzaTaslak] = useState({})
   const [eimzaKaydediliyor, setEimzaKaydediliyor] = useState(false)
   const [eimzaMesaj, setEimzaMesaj] = useState('')
@@ -1521,10 +1529,29 @@ export default function MusteriListesi() {
       )}
       {/* e-IMZA / MALI MUHUR LISTESI MODALI */}
       {eimzaModalAcik && (() => {
+        const isim = (c) => String(c.company || c.name || c.shortName || '')
+        const tarihKarsilastir = (x, z) => { if (!x && !z) return 0; if (!x) return 1; if (!z) return -1; return String(x).localeCompare(String(z)) } // bos tarihler hep sonda
+        const yonCarpani = eimzaSiralama.yon === 'artan' ? 1 : -1
         const liste = clients
           .filter(c => (c.eimzaStart && String(c.eimzaStart).trim()) || (c.eimzaEnd && String(c.eimzaEnd).trim()))
           .slice()
-          .sort((a, b) => String(a.company || a.name || a.shortName || '').localeCompare(String(b.company || b.name || b.shortName || ''), 'tr'))
+          .sort((a, b) => {
+            if (eimzaSiralama.sutun === 'bas') return tarihKarsilastir(eimzaSatirDeger(a).bas, eimzaSatirDeger(b).bas) * yonCarpani
+            if (eimzaSiralama.sutun === 'bit') return tarihKarsilastir(eimzaSatirDeger(a).bit, eimzaSatirDeger(b).bit) * yonCarpani
+            return (isim(a).localeCompare(isim(b), 'tr') || String(a.id).localeCompare(String(b.id))) * yonCarpani
+          })
+        const SiraBasyazi = ({ sutun, baslik, sinif, ipucu }) => {
+          const aktif = eimzaSiralama.sutun === sutun
+          const Ikon = aktif ? (eimzaSiralama.yon === 'artan' ? ArrowUp : ArrowDown) : ArrowUpDown
+          return (
+            <th className={`py-2 font-medium ${sinif || ''}`}>
+              <button onClick={() => eimzaSiraDegistir(sutun)} title={ipucu} type="button"
+                className={`inline-flex items-center gap-1 transition-colors hover:text-white ${aktif ? 'text-yellow-400' : ''}`}>
+                {baslik} <Ikon className="w-3 h-3" />
+              </button>
+            </th>
+          )
+        }
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => { if (!eimzaKaydediliyor) setEimzaModalAcik(false) }}>
             <div className="w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col bg-gradient-to-b from-blue-950 to-blue-900 border border-blue-700/50 rounded-2xl shadow-2xl" onClick={e => e.stopPropagation()}>
@@ -1585,9 +1612,9 @@ export default function MusteriListesi() {
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="text-left text-gray-500 text-xs border-b border-blue-700/30">
-                        <th className="py-2 pr-3 font-medium">Ad Soyad / Ünvan</th>
-                        <th className="py-2 pr-3 font-medium w-44">e-İmza Başlangıç</th>
-                        <th className="py-2 font-medium w-44">e-İmza Bitiş</th>
+                        <SiraBasyazi sutun="ad" baslik="Ad Soyad / Ünvan" sinif="pr-3" ipucu="Sırala: bir tık A→Z, tekrar tık Z→A" />
+                        <SiraBasyazi sutun="bas" baslik="e-İmza Başlangıç" sinif="pr-3 w-44" ipucu="Sırala: bir tık eskiden yeniye, tekrar tık yeniden eskiye" />
+                        <SiraBasyazi sutun="bit" baslik="e-İmza Bitiş" sinif="w-44" ipucu="Sırala: bir tık yeniden eskiye, tekrar tık eskiden yeniye" />
                       </tr>
                     </thead>
                     <tbody>

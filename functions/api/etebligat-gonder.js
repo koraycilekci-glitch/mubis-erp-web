@@ -88,10 +88,11 @@ export async function onRequestPost({ request, env }) {
   // gelir) gonderim yapabilmelidir; aksi halde panel hicbir sey gondermiyordu.
   const panelCalistirici = Boolean(env?.MUBIS_SUNUCU_ANAHTARI) &&
     request.headers.get('x-mubis-key') === env.MUBIS_SUNUCU_ANAHTARI
+  let gonderimPlani = null
   try {
     const { data: p } = await supabase.from('app_settings').select('value').eq('key', ETEBLIGAT_PLAN).limit(1).maybeSingle()
-    const plan = p?.value ? (typeof p.value === 'string' ? JSON.parse(p.value) : p.value) : null
-    if (plan?.aktif === true && !panelCalistirici) {
+    gonderimPlani = p?.value ? (typeof p.value === 'string' ? JSON.parse(p.value) : p.value) : null
+    if (gonderimPlani?.aktif === true && !panelCalistirici) {
       return json({ ok: true, belge_no: belgeNo, atlandi: true, reason: 'panel-aktif' })
     }
   } catch { /* plan okunamadi — eski davranis (gonder) */ }
@@ -162,6 +163,22 @@ export async function onRequestPost({ request, env }) {
   if (!client) return json({ error: 'musteri bulunamadi' }, 404)
   satir = satir || { belge_no: belgeNo }
   if (fileUrl) satir.file_url = fileUrl
+
+  // ---- 2b) "Musteriye mesaj gonder" kapisi ----
+  // Otomatik gonderim planinda anahtar KAPALI ise belge arsivlenir ama musterisine
+  // hicbir mesaj/PDF gonderilmez. ACIK ise yalnizca planin mesaj listesindeki
+  // musterilere gonderilir. Eski planlarda (alan tanimsiz) eski davranis surer.
+  if (gonderimPlani?.musteriMesaj === false) {
+    sonuc.atlandi = 'musteri-mesaj-kapali'
+    return json(sonuc)
+  }
+  if (gonderimPlani?.musteriMesaj === true) {
+    const mesajListesi = Array.isArray(gonderimPlani.musteriler) ? gonderimPlani.musteriler.map(Number) : []
+    if (!mesajListesi.includes(Number(clientId))) {
+      sonuc.atlandi = 'mesaj-listesi-disi'
+      return json(sonuc)
+    }
+  }
 
   // ---- 3) Gonderim tercihi (tahakkuk gonderim sekli ile ayni) ----
   // 2.8.320: etebligat-gonderim panelinden kanal override gelebilir

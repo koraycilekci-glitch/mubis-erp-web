@@ -91,8 +91,16 @@ export async function onRequestGet({ env, request }) {
     } catch { /* devam */ }
   }
 
+  // 2.9.x: "Musteriye mesaj gonder" anahtari — kapaliysa hicbir musteriye gonderim
+  // yapilmaz (belge arsivde kalir). Aciksa yalnizca listedeki musteriler gider;
+  // liste bos ise kimseye gidmez. Eski planlar (musteriMesaj tanimsiz) eski
+  // davranisi surdurur (bos liste = tum aktif musteriler).
+  if (plan.musteriMesaj === false) return json({ ok: true, vadesi: false, reason: 'musteri-mesaj-kapali' })
+  const mesajListesi = Array.isArray(plan.musteriler) ? plan.musteriler.map(Number).filter(n => n > 0) : []
+  if (plan.musteriMesaj === true && !mesajListesi.length) return json({ ok: true, vadesi: false, reason: 'mesaj-listesi-bos' })
+
   const kanal = plan.kanal || 'tercih'
-  const musteriIds = Array.isArray(plan.musteriler) && plan.musteriler.length ? plan.musteriler : null
+  const musteriIds = mesajListesi.length ? mesajListesi : null
 
   // Musteri listesi
   let musteriler = []

@@ -123,6 +123,9 @@ export default function Tebligatlar() {
   const [gonderimAyGunler, setGonderimAyGunler] = useState(new Set())
   const [gonderimSaat, setGonderimSaat] = useState('09:00')
   const [gonderimKanal, setGonderimKanal] = useState('tercih')
+  // 2.9.x: "Musteriye mesaj gonder" anahtari — kapaliysa hicbir musteriye otomatik
+  // mesaj gitmez; aciksa yalnizca asagidaki listede secili musterilere gider.
+  const [gonderimMusteriMesaj, setGonderimMusteriMesaj] = useState(true)
   const [gonderimMusteriler, setGonderimMusteriler] = useState(new Set())
   const [gonderimMusteriAcik, setGonderimMusteriAcik] = useState(false)
   const [gonderimKaydediliyor, setGonderimKaydediliyor] = useState(false)
@@ -141,6 +144,7 @@ export default function Tebligatlar() {
         setGonderimAyGunler(new Set((p.gunler || []).filter(n => n >= 101 && n <= 131).map(n => n - 100)))
         setGonderimSaat(p.saat || '09:00')
         setGonderimKanal(p.kanal || 'tercih')
+        setGonderimMusteriMesaj(p.musteriMesaj !== false)
         setGonderimMusteriler(new Set((p.musteriler || []).map(Number)))
         setGonderimMusteriAcik((p.musteriler || []).length > 0)
       } else {
@@ -166,6 +170,7 @@ export default function Tebligatlar() {
           gunler: tumGunler,
           saat: gonderimSaat,
           kanal: gonderimKanal,
+          musteriMesaj: gonderimMusteriMesaj,
           musteriler: gonderimMusteriAcik && gonderimMusteriler.size ? [...gonderimMusteriler] : []
         })
       })
@@ -173,7 +178,17 @@ export default function Tebligatlar() {
       if (j.ok) {
         setGonderimPlan(j.plan)
         await gonderimYukle()
-        setGonderimMesaj({ ok: true, t: aktifTercihi ? 'Otomatik gönderim planı kaydedildi. Seçilen gün/saatte seçili müşterilerin gönderilmemiş tebligatları otomatik gönderilecek.' : 'Otomatik gönderim kapatıldı.' })
+        const mesajListesiBos = gonderimMusteriMesaj && !(gonderimMusteriAcik && gonderimMusteriler.size)
+        setGonderimMesaj({
+          ok: true,
+          t: !aktifTercihi
+            ? 'Otomatik gönderim kapatıldı.'
+            : (gonderimMusteriMesaj
+              ? (mesajListesiBos
+                ? 'Plan kaydedildi. ⚠ "Müşteriye mesaj gönder" açık ama mesaj listesi boş — hiçbir müşteriye mesaj gitmeyecek.'
+                : 'Plan kaydedildi. Tebligatlar yalnız mesaj listesindeki müşterilere, tercih ettikleri yöntemle gönderilecek.')
+              : 'Plan kaydedildi. ⚠ "Müşteriye mesaj gönder" kapalı — müşteriye hiçbir mesaj gitmeyecek (belgeler arşivlenmeye devam eder).')
+        })
       } else {
         setGonderimAktif(oncekiAktif)
         setGonderimMesaj({ ok: false, t: j.error || 'Kaydedilemedi.' })
@@ -1482,6 +1497,29 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
           <>
 
             <div>
+              <label className="block text-[11px] uppercase tracking-wide text-gray-500 mb-1.5">Müşteriye Mesaj Gönder</label>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={gonderimMusteriMesaj}
+                  onClick={() => setGonderimMusteriMesaj(v => !v)}
+                  title={gonderimMusteriMesaj ? 'Açık — mesaj listesindeki müşterilere gönderilir' : 'Kapalı — müşteriye hiçbir mesaj gitmez'}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${gonderimMusteriMesaj ? 'bg-emerald-500' : 'bg-blue-800/70 border border-blue-700/50'}`}
+                >
+                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${gonderimMusteriMesaj ? 'translate-x-5' : ''}`} />
+                </button>
+                <span className={`text-xs font-medium ${gonderimMusteriMesaj ? 'text-emerald-300' : 'text-red-300'}`}>
+                  {gonderimMusteriMesaj ? 'Açık — tebligatlar müşteriye iletiliyor' : 'Kapalı — müşteriye hiçbir mesaj gitmiyor'}
+                </span>
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1.5">
+                Kapalıyken yeni tebligatlar arşivlenir ama hiçbir müşteriye WhatsApp/e-posta mesajı gitmez.
+                Açıkken yalnızca aşağıdaki listede seçilen müşterilere, tercih ettikleri yöntemle gönderilir.
+                Sorgulanacak müşteriler “Müşteri Seç / Planla”dan, mesaj gönderilecekler bu listeden seçilir.
+              </p>
+            </div>
+            <div>
               <label className="block text-[11px] uppercase tracking-wide text-gray-500 mb-1.5">Gönderim Kanalı</label>
               <div className="inline-flex rounded-lg overflow-hidden border border-blue-700/50">
                 {[{ v: 'tercih', ad: 'Tercih' }, { v: 'whatsapp', ad: 'WhatsApp' }, { v: 'email', ad: 'E-posta' }, { v: 'ikisi', ad: 'İkisi' }].map(o => (
@@ -1537,7 +1575,7 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
                   onChange={(e) => setGonderimMusteriAcik(e.target.checked)}
                   className="w-4 h-4 rounded border-blue-700/50 bg-blue-900/40 text-cyan-500"
                 />
-                Müşteri seç (işaretli değilse tüm aktif müşteriler)
+                Müşteri seç — {gonderimMusteriMesaj ? 'mesaj gönderilecek müşteriler (yalnız seçilenlere gider)' : 'mesaj gönderimi kapalı, liste şimdilik kullanılmıyor'}
               </label>
               {gonderimMusteriAcik && (
                 <div className="max-h-40 overflow-y-auto border border-blue-700/30 rounded-lg p-2 space-y-1">

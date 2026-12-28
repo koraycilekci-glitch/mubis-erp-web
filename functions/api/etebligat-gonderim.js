@@ -60,10 +60,13 @@ export async function onRequestPost({ env, request }) {
   const saat = /^\d{1,2}:\d{2}$/.test(String(govde.saat || '')) ? String(govde.saat) : null
   const kanal = ['tercih', 'whatsapp', 'email', 'ikisi'].includes(govde.kanal) ? govde.kanal : 'tercih'
   const musteriler = Array.isArray(govde.musteriler) ? govde.musteriler.map(Number).filter(n => n > 0) : []
+  // 2.9.x: "Musteriye mesaj gonder" anahtari — kapaliysa hicbir musteriye otomatik
+  // mesaj gitmez; aciksa yalnizca yukaridaki listedeki musterilere gider.
+  const musteriMesaj = govde.musteriMesaj !== false
   if (!gunler.length) return json({ ok: false, error: 'gun-secilmedi' }, 400)
   if (!saat) return json({ ok: false, error: 'saat-gecersiz' }, 400)
 
-  const plan = { aktif: govde.aktif !== false, gunler, saat, kanal, musteriler, guncelleme: new Date().toISOString() }
+  const plan = { aktif: govde.aktif !== false, gunler, saat, kanal, musteriler, musteriMesaj, guncelleme: new Date().toISOString() }
   const { error } = await supabase.from('app_settings').upsert({ key: ETEBLIGAT_PLAN, value: JSON.stringify(plan), office_id: 1 }, { onConflict: 'office_id,key' })
   if (error) {
     const { error: e2 } = await supabase.from('app_settings').insert({ key: ETEBLIGAT_PLAN, value: JSON.stringify(plan) })

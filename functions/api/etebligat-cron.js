@@ -196,7 +196,21 @@ async function onRequestPatch({ request, supabase, officeId }) {
         // 2.9.x: Musteriye WhatsApp bildirimi — "yeni tebligatiniz var" mesaji
         // (API kanali + opt-out secmemis musteri). Dosya gonderimi etebligat-gonder
         // tarafinda tercih akisindan devam eder; burada yalniz uyari metni gider.
+        // 2.9.x: "Musteriye mesaj gonder" kapisi (otomatik gonderim plani) — anahtar
+        // KAPALI ise musterisine uyari mesaji gitmez; ACIK ise yalnizca planin mesaj
+        // listesindeki musterilere gider. Eski planlarda (alan tanimsiz) eski davranis
+        // surer. Admin bildirimleri her durumda kaydedilir.
+        let musteriyeMesaj = true
         try {
+          const { data: gp } = await supabase.from('app_settings').select('value').eq('key', 'etebligat_gonderim_v1').limit(1).maybeSingle()
+          const gplan = gp?.value ? (typeof gp.value === 'string' ? JSON.parse(gp.value) : gp.value) : null
+          if (gplan?.musteriMesaj === false) musteriyeMesaj = false
+          else if (gplan?.musteriMesaj === true) {
+            const ml = Array.isArray(gplan.musteriler) ? gplan.musteriler.map(Number) : []
+            if (!ml.includes(Number(plan.client_id))) musteriyeMesaj = false
+          }
+        } catch { /* plan okunamazsa eski davranis */ }
+        if (musteriyeMesaj) try {
           const [{ data: cl2 }, { data: stRows }] = await Promise.all([
             supabase.from('clients').select('name, company_name, phone, phonenumbers, whatsapp_opt_out').eq('id', plan.client_id).maybeSingle(),
             supabase.from('app_settings').select('key, value').in('key', ['whatsapp_channel', 'whatsapp_access_token', 'whatsapp_phone_number_id'])

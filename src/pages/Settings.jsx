@@ -1673,6 +1673,7 @@ export default function Settings() {
               { id: 'borc', label: 'Borç Sorgu (GİB/SGK)', icon: Landmark },
               { id: 'dvs', label: 'POS / KDV Döküm', icon: CreditCard },
               { id: 'okc', label: 'ÖKC Hasılat', icon: Receipt },
+              { id: 'etebligat', label: 'e-Tebligat', icon: Inbox },
               { id: 'ehaciz', label: 'e-Haciz', icon: AlertTriangle },
               { id: 'hatirlatma', label: 'Hatırlatmalar', icon: Bell }
             ].map(s => (

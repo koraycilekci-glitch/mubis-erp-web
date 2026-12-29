@@ -106,7 +106,7 @@ export default function Hatirlatmalar() {
   const etiketSinif = 'block text-[11px] uppercase tracking-wide text-gray-500 mb-1.5'
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pt-9">
       {/* Baslik */}
       <div className="flex items-center gap-3">
         <div className="w-11 h-11 bg-violet-500/20 border border-violet-500/30 rounded-xl flex items-center justify-center">

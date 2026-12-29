@@ -4,7 +4,8 @@ import { useClients } from '../hooks/useClients'
 import { clientDisplayName, sortClients } from '../utils/clientDisplay'
 import {
   Inbox, RefreshCw, Search, Download, Eye, EyeOff,
-  MessageCircle, Mail, AlertTriangle, Loader2, Trash2, Users, Clock, X
+  MessageCircle, Mail, AlertTriangle, Loader2, Trash2, Users, Clock, X,
+  ArrowUpDown, ArrowUp, ArrowDown
 } from 'lucide-react'
 import { sunucuYardimciDurumu } from '../utils/gibOdemeHelper'
 import {
@@ -82,6 +83,19 @@ export default function Tebligatlar() {
   const [filtreOkundu, setFiltreOkundu] = useState('') // '' | false | true
   const [filtreZaman, setFiltreZaman] = useState('hepsi') // hepsi | 4gun
   const [filtreTur, setFiltreTur] = useState('') // belge turu acilir liste secimi ('' = Tumu)
+  // Liste basliklarindan siralama: tarih (yeniden->eskiye / eskiden->yeniden),
+  // musteri (A->Z / Z->A, yalniz "tum musteriler" seciminde), durum (okunmamis->okunmus)
+  const [siralama, setSiralama] = useState({ sutun: '', yon: '' })
+  const sutunSira = (sutun) => setSiralama(p => {
+    const ilk = { tarih: 'azalan', musteri: 'artan', durum: 'okunmamis' }[sutun]
+    if (p.sutun !== sutun) return { sutun, yon: ilk }
+    const ters = { tarih: { azalan: 'artan', artan: 'azalan' }, musteri: { artan: 'azalan', azalan: 'artan' }, durum: { okunmamis: 'okunmus', okunmus: 'okunmamis' } }[sutun]
+    return { sutun, yon: ters[p.yon] || ilk }
+  })
+  const siraIkon = (sutun, artanYon) => {
+    const Ikon = siralama.sutun !== sutun ? ArrowUpDown : ((siralama.yon || artanYon) === artanYon ? ArrowUp : ArrowDown)
+    return <Ikon className="w-3 h-3" />
+  }
   const [arama, setArama] = useState('')
   const [yukleniyor, setYukleniyor] = useState(false)
   const [topluIndiriliyor, setTopluIndiriliyor] = useState(false)
@@ -646,13 +660,21 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
         [s.kurum, s.belge_turu, s.belge_no, s.teblig_tarihi]
           .some(x => String(x || '').toLocaleLowerCase('tr').includes(a)))
     }
-    // Yeniden eskiye sirala (teblig tarihi + saati)
-    return [...liste].sort((x, y) => {
-      const dx = tarihCoz(x.teblig_tarihi || x.gonderme_tarihi)
-      const dy = tarihCoz(y.teblig_tarihi || y.gonderme_tarihi)
-      return (dy ? dy.getTime() : -Infinity) - (dx ? dx.getTime() : -Infinity)
-    })
-  }, [satirlar, kaynakSecim, filtreOkundu, filtreZaman, filtreTur, arama, effOkundu])
+    // Siralama: varsayilan yeniden eskiye (teblig tarihi); baslik tiklamasi ile degisir
+    const dT = (x) => { const d = tarihCoz(x.teblig_tarihi || x.gonderme_tarihi); return d ? d.getTime() : -Infinity }
+    if (siralama.sutun === 'durum') {
+      const yonC = siralama.yon === 'okunmus' ? -1 : 1 // ilk tik: okunmamislar ustte
+      return [...liste].sort((x, y) => ((effOkundu(x) ? 1 : 0) - (effOkundu(y) ? 1 : 0)) * yonC || dT(y) - dT(x))
+    }
+    if (siralama.sutun === 'musteri') {
+      const yonC = siralama.yon === 'azalan' ? -1 : 1 // ilk tik: A->Z
+      return [...liste].sort((x, y) => String(x._musteri || '').localeCompare(String(y._musteri || ''), 'tr') * yonC || dT(y) - dT(x))
+    }
+    if (siralama.sutun === 'tarih' && siralama.yon === 'artan') {
+      return [...liste].sort((x, y) => dT(x) - dT(y)) // eskiden yeniye
+    }
+    return [...liste].sort((x, y) => dT(y) - dT(x)) // varsayilan: yeniden eskiye
+  }, [satirlar, kaynakSecim, filtreOkundu, filtreZaman, filtreTur, arama, effOkundu, siralama])
 
   const okunmamisSayisi = gorunenSatirlar.filter(s => !effOkundu(s)).length
 
@@ -1349,11 +1371,28 @@ const seciliMusteri = hepsiSecili ? null : musteriler.find(m => String(m.id) ===
                       title="Tümünü seç / kaldır"
                     />
                   </th>
-                  {hepsiSecili && <th className="text-left py-3 px-2 font-medium">Müşteri</th>}
+                  {hepsiSecili && (
+                    <th className="text-left py-3 px-2 font-medium">
+                      <button type="button" onClick={() => sutunSira('musteri')} title="Sırala: bir tık A→Z, tekrar tık Z→A"
+                        className={`inline-flex items-center gap-1 transition-colors hover:text-white ${siralama.sutun === 'musteri' ? 'text-yellow-400' : ''}`}>
+                        Müşteri {siraIkon('musteri', 'artan')}
+                      </button>
+                    </th>
+                  )}
                   <th className="text-left py-3 px-2 font-medium">Kurum / Belge</th>
                   <th className="text-left py-3 px-2 font-medium">Belge No</th>
-                  <th className="text-left py-3 px-2 font-medium">Tebliğ Tarihi</th>
-                  <th className="text-left py-3 px-2 font-medium">Durum</th>
+                  <th className="text-left py-3 px-2 font-medium">
+                    <button type="button" onClick={() => sutunSira('tarih')} title="Sırala: bir tık yeniden→eskiye, tekrar tık eskiden→yeniden"
+                      className={`inline-flex items-center gap-1 transition-colors hover:text-white ${siralama.sutun === 'tarih' ? 'text-yellow-400' : ''}`}>
+                      Tebliğ Tarihi {siraIkon('tarih', 'azalan')}
+                    </button>
+                  </th>
+                  <th className="text-left py-3 px-2 font-medium">
+                    <button type="button" onClick={() => sutunSira('durum')} title="Sırala: bir tık okunmamış→okunmuş, tekrar tık okunmuş→okunmamış"
+                      className={`inline-flex items-center gap-1 transition-colors hover:text-white ${siralama.sutun === 'durum' ? 'text-yellow-400' : ''}`}>
+                      Durum {siraIkon('durum', 'okunmamis')}
+                    </button>
+                  </th>
                   <th className="text-left py-3 px-2 font-medium">İşlemler</th>
                 </tr>
               </thead>

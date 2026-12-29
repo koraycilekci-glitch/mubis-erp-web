@@ -65,12 +65,13 @@ function slotBul(z) {
 }
 
 function mesajUret(slot, ad) {
-  const { tarih, kaydidi } = sonOdemeKaydir(slot.yil, slot.bazAy, slot.bazGun)
+  // Son odeme hafta sonu/tatile denk geliyorsa tarih zaten ilk is gunune kaydirildi;
+  // mesajda yalnizca kaydirilmis tarih yazilir (parantezli aciklama kullanilmaz).
+  const { tarih } = sonOdemeKaydir(slot.yil, slot.bazAy, slot.bazGun)
   const sonTr = gunTR(tarih)
-  const kaymaNotu = kaydidi ? ` (${gunTR(new Date(slot.yil, slot.bazAy, slot.bazGun))} hafta sonu/resmî tatile rastladığından takip eden ilk iş günüdür)` : ''
   const govde = slot.tur === 'ilan'
-    ? `Sayın ${ad},\n${slot.yil} yılına ait ilgili belediyeye ödenecek ilan/reklam vergisi ödemenizi unutmayın.\nSon ödeme ${sonTr}${kaymaNotu}.`
-    : `Sayın ${ad},\n${slot.yil} yılına ait çevre temizlik vergisi ${slot.taksit} ${sonTr} tarihine kadar ilgili belediyeye ödemeyi unutmayınız${kaymaNotu ? ` (${gunTR(new Date(slot.yil, slot.bazAy, slot.bazGun))} hafta sonu/resmî tatile rastladığından son ödeme takip eden ilk iş günüdür)` : ''}.`
+    ? `Sayın ${ad},\n${slot.yil} yılına ait ilgili belediyeye ödenecek ilan/reklam vergisi ödemenizi unutmayın.\nSon ödeme ${sonTr}.`
+    : `Sayın ${ad},\n${slot.yil} yılına ait çevre temizlik vergisi ${slot.taksit} ${sonTr} tarihine kadar ilgili belediyeye ödemeyi unutmayınız.`
   return `${govde}\n${IMZA}`
 }
 

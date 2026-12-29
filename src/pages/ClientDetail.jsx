@@ -2885,79 +2885,81 @@ export default function ClientDetail() {
             </div>
           </div>
 
-          {/* e-Devlet Islemleri */}
-          <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
-            <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-yellow-400" />
-              e-Devlet İşlemleri
-            </h3>
-            <p className="text-xs text-gray-400 mb-3">
-              e-Tebligatlar VPS üzerinden e-Tebligat Merkezi'nde sorgulanır. SGK primi ödeme işlemi için yardımcı program kullanılabilir.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                onClick={handleEtebligatGetir}
-                disabled={edevletIslem !== null}
-                className="flex items-center justify-center gap-2 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 py-2.5 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
-              >
-                <Download className="w-4 h-4" />
-                e-Tebligat Merkezi'ni Aç (SGK / Vergi)
-              </button>
-              <button
-                onClick={handleSgkPrimOde}
-                disabled={edevletIslem !== null}
-                className="flex items-center justify-center gap-2 bg-teal-600/30 hover:bg-teal-600/50 border border-teal-500/40 text-teal-200 py-2.5 rounded-xl font-medium text-sm transition-colors disabled:opacity-50"
-              >
-                <CreditCard className="w-4 h-4" />
-                {edevletIslem === 'sgk' ? 'Aciliyor...' : 'SGK Primi Öde (e-Devlet)'}
-              </button>
-            </div>
-            {edevletDurum && (
-              <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-blue-300 mt-3">
-                {edevletDurum}
+          {/* e-Devlet Islemleri + Cevre Temizlik/Ilan Reklam — yan yana karta sigdirilmis kompuk duzen */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* e-Devlet Islemleri */}
+            <div className="bg-blue-950/40 rounded-2xl p-5 border border-blue-800/30">
+              <h3 className="text-base font-semibold text-white mb-1.5 flex items-center gap-2">
+                <KeyRound className="w-4.5 h-4.5 text-yellow-400" />
+                e-Devlet İşlemleri
+              </h3>
+              <p className="text-[11px] text-gray-400 mb-2.5">
+                e-Tebligatlar e-Tebligat Merkezi'nde sorgulanır; SGK primi e-Devlet üzerinden ödenir.
+              </p>
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
+                <button
+                  onClick={handleEtebligatGetir}
+                  disabled={edevletIslem !== null}
+                  className="flex items-center justify-center gap-2 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 py-2 rounded-xl font-medium text-xs transition-colors disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  e-Tebligat Merkezi (SGK / Vergi)
+                </button>
+                <button
+                  onClick={handleSgkPrimOde}
+                  disabled={edevletIslem !== null}
+                  className="flex items-center justify-center gap-2 bg-teal-600/30 hover:bg-teal-600/50 border border-teal-500/40 text-teal-200 py-2 rounded-xl font-medium text-xs transition-colors disabled:opacity-50"
+                >
+                  <CreditCard className="w-4 h-4 shrink-0" />
+                  {edevletIslem === 'sgk' ? 'Aciliyor...' : 'SGK Primi Öde'}
+                </button>
               </div>
-            )}
-          </div>
+              {edevletDurum && (
+                <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-2.5 text-[11px] text-blue-300 mt-2.5">
+                  {edevletDurum}
+                </div>
+              )}
+            </div>
 
-          {/* Ilan/Reklam + Cevre Temizlik Vergisi Hatirlatmalari */}
-          <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
-            <h3 className="text-lg font-semibold text-white mb-2 flex items-center gap-2">
-              <Landmark className="w-5 h-5 text-yellow-400" />
-              Çevre Temizlik ve İlan Reklam Vergisi
-            </h3>
-            <p className="text-xs text-gray-400 mb-4">
-              Hatırlatma mesajları müşteri tercihine (Tahakkuk Gönderim Şekli: WhatsApp / E-Posta) göre otomatik gönderilir.
-              <span className="text-gray-300"> İlan/Reklam Vergisi:</span> son ödeme 31 Ocak — hatırlatmalar 15 ve 30 Ocak.
-              <span className="text-gray-300"> Çevre Temizlik Vergisi:</span> 1. taksit son ödeme 31 Mayıs — hatırlatmalar 15 ve 29 Mayıs;
-              2. taksit son ödeme 30 Kasım — hatırlatmalar 15 ve 29 Kasım.
-              Son ödeme hafta sonu/resmî tatile denk gelirse takip eden ilk iş günü bildirilir.
-            </p>
-            {(() => {
-              const dm = client?.beyanDurumlari || client?.beyan_durumlari || {}
-              const satir = (baslik, aciklama, alan, acik) => (
-                <div className="flex items-center justify-between gap-3 py-2.5 border-b border-blue-800/30 last:border-0">
-                  <div className="min-w-0">
-                    <p className="text-white text-sm font-medium">{baslik}</p>
-                    <p className="text-gray-500 text-[11px] mt-0.5">{aciklama}</p>
+            {/* Ilan/Reklam + Cevre Temizlik Vergisi Hatirlatmalari */}
+            <div className="bg-blue-950/40 rounded-2xl p-5 border border-blue-800/30">
+              <h3 className="text-base font-semibold text-white mb-1.5 flex items-center gap-2">
+                <Landmark className="w-4.5 h-4.5 text-yellow-400" />
+                Çevre Temizlik ve İlan Reklam Vergisi
+              </h3>
+              <p className="text-[11px] text-gray-400 mb-2">
+                Hatırlatmalar tercih edilen kanaldan (WhatsApp / E-Posta) otomatik gönderilir.
+                <span className="text-gray-300"> İlan/Reklam:</span> 15 ve 30 Ocak (son ödeme 31 Ocak).
+                <span className="text-gray-300"> Çevre Temizlik:</span> 15 ve 29 Mayıs (1. taksit, son 31 Mayıs); 15 ve 29 Kasım (2. taksit, son 30 Kasım).
+                Son ödeme hafta sonu/tatile denk gelirse takip eden ilk iş günü yazılır.
+              </p>
+              {(() => {
+                const dm = client?.beyanDurumlari || client?.beyan_durumlari || {}
+                const satir = (baslik, aciklama, alan, acik) => (
+                  <div className="flex items-center justify-between gap-3 py-2 border-b border-blue-800/30 last:border-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="text-white text-xs font-medium">{baslik}</p>
+                      <p className="text-gray-500 text-[10px] mt-0.5">{aciklama}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={ilanCevreKaydediyor}
+                      onClick={() => handleIlanCevreDegistir(alan, !acik)}
+                      title={acik ? 'Açık — hatırlatma gönderilir' : 'Kapalı — hatırlatma gönderilmez'}
+                      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${acik ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
+                    >
+                      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${acik ? 'left-[22px]' : 'left-0.5'}`} />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={ilanCevreKaydediyor}
-                    onClick={() => handleIlanCevreDegistir(alan, !acik)}
-                    title={acik ? 'Açık — hatırlatma gönderilir' : 'Kapalı — hatırlatma gönderilmez'}
-                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${acik ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
-                  >
-                    <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${acik ? 'left-[22px]' : 'left-0.5'}`} />
-                  </button>
-                </div>
-              )
-              return (
-                <div>
-                  {satir('İlan & Reklam Vergisi Hatırlatması', 'Ocak ayında (15 ve 30) ödeme hatırlatması gönderilir — varsayılan açık', 'ilanReklamHatirlatma', dm.ilanReklamHatirlatma !== false)}
-                  {satir('Çevre Temizlik Vergisi Hatırlatması', 'Mayıs (15 ve 29) 1. taksit, Kasım (15 ve 29) 2. taksit hatırlatması — varsayılan açık', 'cevreTemizlikHatirlatma', dm.cevreTemizlikHatirlatma !== false)}
-                </div>
-              )
-            })()}
+                )
+                return (
+                  <div>
+                    {satir('İlan & Reklam Vergisi Hatırlatması', 'Ocak ayında (15 ve 30) ödeme hatırlatması gönderilir — varsayılan açık', 'ilanReklamHatirlatma', dm.ilanReklamHatirlatma !== false)}
+                    {satir('Çevre Temizlik Vergisi Hatırlatması', 'Mayıs (15 ve 29) 1. taksit, Kasım (15 ve 29) 2. taksit hatırlatması — varsayılan açık', 'cevreTemizlikHatirlatma', dm.cevreTemizlikHatirlatma !== false)}
+                  </div>
+                )
+              })()}
+            </div>
           </div>
 
           {/* Tecilli Tahsilat Odeme Plani */}

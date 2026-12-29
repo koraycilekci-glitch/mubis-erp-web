@@ -2973,20 +2973,22 @@ export default function AylikBeyanTakip() {
         </div>
 
         {/* e-Defter Berat Yukleme (Son Gonderim) Tarihleri — basliga tiklaninca acilir/kapanir.
-            Sadece e-Defter listesi gorunurken gosterilir; yil, ustteki yil seciminden gelir. */}
-        {viewMode === 'edefter' && (() => {
+            e-Defter listesinde ve e-Defter seciliyken matris gorunumunde gosterilir;
+            yil, ustteki yil seciminden gelir. */}
+        {(viewMode === 'edefter' || (viewMode === 'matris' && selectedBeyan === 'edefter')) && (() => {
           const Y = selectedYear, Y1 = Y + 1
           const ayKsa = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
-          // Aylik: dönem ayini izleyen ayin 10'u (Gelir Vergisi) / 14'u (diger);
-          // Aralik donemi istisnasi: GV 10 Nis Y+1, diger mukellefler 15 May Y+1.
+          // MUBiS mevzuat takvimi: Gelir Vergisi mükellefleri ilgili ayı izleyen 4. ayın 10'u,
+          // diğer mükellefler 4. ayın 14'ü. İstisna: Aralık dönemi diğer mükellefler 15 Mayıs (Y+1).
+          const ucAyaSonGun = (i, gun) => { const m = i + 4; return `${gun} ${ayKsa[m % 12]} ${Y + Math.floor(m / 12)}` }
           const aylikSatirlar = months.map((ad, i) => ({
             donem: `${ad} ${Y}`,
-            gv: i === 11 ? `10 Nis ${Y1}` : `10 ${ayKsa[i + 1]} ${Y}`,
-            diger: i === 11 ? `15 May ${Y1}` : `14 ${ayKsa[i + 1]} ${Y}`,
+            gv: ucAyaSonGun(i, 10),
+            diger: i === 11 ? `15 May ${Y1}` : ucAyaSonGun(i, 14),
             aktif: selectedMonth === i,
           }))
-          // 3 Aylik (gecici vergi donemi bazinda): donemi izleyen ayin 10'u / 14'u;
-          // 4. donem Aralik istisnasiyla ayni: 10 Nis Y+1 / 15 May Y+1.
+          // 3 Aylik (gecici vergi donemi bazinda): donem sonunu izleyen 3. ayin 10'u / 14'u;
+          // 4. donem Aralik istisnasiyla ayni tarihler: 10 Nis Y+1 / 15 May Y+1.
           const ucAylikSatirlar = [
             { donem: `Ocak – Mart ${Y}`, gv: `10 Haz ${Y}`, diger: `14 Haz ${Y}`, aktif: selectedMonth <= 2 },
             { donem: `Nisan – Haziran ${Y}`, gv: `10 Eyl ${Y}`, diger: `14 Eyl ${Y}`, aktif: selectedMonth >= 3 && selectedMonth <= 5 },
@@ -3040,13 +3042,13 @@ export default function AylikBeyanTakip() {
               {edefterTakvimAcik && (
                 <div className="px-4 pb-4 space-y-3">
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-                    {tablo('Aylık Defter — Berat Gönderim Süreleri', 'Defterin ait olduğu ayı izleyen ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer mükellefler)', aylikSatirlar)}
-                    {tablo('3 Aylık Defter — Berat Gönderim Süreleri', 'Geçici vergi dönemini izleyen ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer mükellefler)', ucAylikSatirlar)}
+                    {tablo('Aylık Defter — Berat Gönderim Süreleri', 'İlgili ayı izleyen 4. ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer mükellefler)', aylikSatirlar)}
+                    {tablo('3 Aylık Defter — Berat Gönderim Süreleri', 'Dönem sonunu izleyen 3. ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer); 4. dönem istisnası aşağıda', ucAylikSatirlar)}
                   </div>
                   <p className="text-[11px] text-gray-400 leading-relaxed">
                     <span className="text-gray-300">Not:</span> 3 aylık defter tutan mükelleflerde de her ayın e-Defteri ve beratı ayrı ayrı oluşturulur;
                     yalnızca <span className="text-gray-300">berat gönderimi</span> dönemsel (3 ayda bir) yapılır.
-                    Aralık dönemi istisnası: Gelir Vergisi mükellefleri <span className="text-gray-300">10 Nis {Y1}</span>,
+                    Aralık dönemi ve 4. geçici vergi dönemi süresi: Gelir Vergisi mükellefleri <span className="text-gray-300">10 Nis {Y1}</span>,
                     diğer mükellefler <span className="text-gray-300">15 May {Y1}</span>.
                     Seçili yıl/ay satırı sarı vurgulanır. Tarihler genel süreyi gösterir; GİB süre uzatımlarını resmî kaynaklardan doğrulayın.
                   </p>
@@ -3567,7 +3569,21 @@ export default function AylikBeyanTakip() {
                   <thead className="bg-blue-900 sticky top-0 z-10 shadow-[0_2px_6px_rgba(0,0,0,0.35)]">
                     <tr className="text-gray-300 text-xs whitespace-nowrap">
                       <th className="px-3 py-2 text-left min-w-[170px]">Adı Soyadı</th>
-                      {months.map(ay => <th key={ay} className="px-2 py-2 text-center">{ay}</th>)}
+                      {months.map((ay, m) => {
+                        // e-Defter seciliyse ay basliklarinda berat son gonderim gunleri
+                        // (izleyen 4. ayin 10'u GV / 14'u diger; Aralik digerler 15 Mayis)
+                        if (mType !== 'edefter') return <th key={ay} className="px-2 py-2 text-center">{ay}</th>
+                        const A = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
+                        const mm = m + 4, yy = selectedYear + Math.floor(mm / 12), aa = A[mm % 12]
+                        const gv = `10 ${aa} ${yy}`
+                        const dg = m === 11 ? `15 May ${selectedYear + 1}` : `14 ${aa} ${yy}`
+                        return (
+                          <th key={ay} className="px-2 py-2 text-center" title={`${ay} ${selectedYear} defteri — berat son gönderim: Gelir Vergisi ${gv}, diğer mükellefler ${dg}. 3 aylık mükellef: dönem sonunu izleyen 3. ayın 10'u/14'ü (4. dönem: ${gv} / ${dg}).`}>
+                            {ay}
+                            <span className="block text-[9px] font-normal text-gray-500 leading-tight whitespace-nowrap">{m === 11 ? `10 Nis·15 May ${yy}` : `10/14 ${aa}`}</span>
+                          </th>
+                        )
+                      })}
                     </tr>
                   </thead>
                   <tbody>

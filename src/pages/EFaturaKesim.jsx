@@ -197,6 +197,9 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   const [mesaj, setMesaj] = useState(null)
   const [taslaklar, setTaslaklar] = useState([])
   const [taslaklarAcik, setTaslaklarAcik] = useState(false)
+  // Kayitli taslaklarda toplu silme: secilen anahtarlar + "toplu sil" calisiyor mu
+  const [taslakSecim, setTaslakSecim] = useState(new Set())
+  const [topluSiliyorum, setTopluSiliyorum] = useState(false)
   // Faturayı kesen (SMM) bilgileri — e-SMM taslağında gösterilir ve kayda eklenir.
   const [faturaKesen, setFaturaKesen] = useState(null)
   const [kaydediliyor, setKaydediliyor] = useState(false)
@@ -223,6 +226,18 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   // e-Imza popup'i: "e-imza'yi bilgisayara takin" uyarisi sonrasi gonderilecek
   // fatura listesini tutar (TAMAM -> imzalama araci + GIB doldurma akisi)
   const [eimzaUyari, setEimzaUyari] = useState(null)
+  const [eimzaUyariOtomatik, setEimzaUyariOtomatik] = useState(false)
+  // 2.8.487: "Tümünü GİB'e Gönder" için ayar penceresi (tarih aynı kalsın /
+  // otomatik gönder) ve seçilen taslak listesi
+  const [topluGonderPopup, setTopluGonderPopup] = useState(null)
+  const [topluTarihAyni, setTopluTarihAyni] = useState(true)
+  const [topluTarih, setTopluTarih] = useState(bugun())
+  const [topluOtomatik, setTopluOtomatik] = useState(false)
+  const [topluHata, setTopluHata] = useState('')
+  // 2.8.489: Toplu gönderimde İptal: yardımcıya durdurma sinyali gider, ayrıca
+  // (e-SMM / e-Fatura'da her fatura ayrı iş çağrısı olduğu için) döngü bu
+  // bayrağı görüp kalan faturaları göndermez.
+  const topluIptalRef = useRef(false)
 
   const efektifClientId = clientId || secilenClient
 
@@ -296,7 +311,13 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         // olusturulan ustte. "Tumunu GIB'e Gonder" de bu sirayla yollar.
         .sort((a, b) => grupSira(a) - grupSira(b) || (b.olusturma || '').localeCompare(a.olusturma || ''))
       setTaslaklar(liste)
-    } catch { setTaslaklar([]) }
+      // Silme/yukleme sonrasi kaybolan kayitlar secimde kalmasin
+      setTaslakSecim(prev => {
+        if (!prev.size) return prev
+        const gecerli = new Set(liste.map(x => x.key))
+        return new Set([...prev].filter(k => gecerli.has(k)))
+      })
+    } catch { setTaslaklar([]); setTaslakSecim(new Set()) }
   }
 
   useEffect(() => { taslaklariYukle() }, [taslakOnek])
@@ -887,9 +908,11 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   // olarak doldur. Liste 1'den fazlaysa SIRAYLA doldurulur: her faturadan
   // sonra kullanici GIB'de (Olustur)'a baslar, MUBiS'teki "Devam Et" ile
   // siradaki fatura doldurulur; "Iptal" diziyi keser. Tekrar giris yapilmaz.
-  const gibGonderTaslaklar = async (liste) => {
+  const gibGonderTaslaklar = async (liste, secenekler = {}) => {
     if (!liste?.length) return
     if (gibGonderim?.aktif) return
+    const otomatik = secenekler.otomatik === true
+    topluIptalRef.current = false
     // GIB formunda İl ve Mahalle/Semt/İlçe zorunlu. Eski taslaklarda bu
     // alanlar yok olabilir (listeden gonderim dogrulamayi atlar) -> blokla,
     // duzeltme modunda secip kaydedilsin.
@@ -907,7 +930,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
     }
     setKaydediliyor(true)
     setGibGonderim({
-      aktif: true, toplam: liste.length, tamam: 0,
+      aktif: true, toplam: liste.length, tamam: 0, otomatik,
       // 2.7.264: siradaki faturayi gostermek icin isim listesi
       isimler: liste.map(t => t.fatura?.aliciUnvan || [t.fatura?.aliciAd, t.fatura?.aliciSoyad].filter(Boolean).join(' ') || t.fatura?.aliciVknTckn || '')
     })
@@ -931,8 +954,10 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         // e-SMM makbuzlari ayni portalda tek tek doldurulur (esmmGrubu yukarida tanimlandi).
         if (esmmGrubu.length) {
           for (const t of esmmGrubu) {
+            if (topluIptalRef.current) { okHepsi = false; sonucNot = 'Gönderim kullanıcı tarafından durduruldu.'; break }
             setGibGonderim(g => ({ ...g, tamam: isaretle.length, isimler: liste.map(x => x.fatura?.aliciUnvan || [x.fatura?.aliciAd, x.fatura?.aliciSoyad].filter(Boolean).join(' ') || x.fatura?.aliciVknTckn || '') }))
-            const r = await gibYardimciIs('esmm-makbuz-doldur', { ...temel, fatura: { fatura: t.fatura } }, 45 * 60 * 1000)
+            const r = await gibYardimciIs('esmm-makbuz-doldur', { ...temel, fatura: { fatura: t.fatura }, otomatik }, 45 * 60 * 1000)
+            if (topluIptalRef.current && !r.ok) { okHepsi = false; sonucNot = 'Gönderim kullanıcı tarafından durduruldu.'; break }
             if (!r.ok) {
               // 2.7.382: Yarim dolumda siradaki makbuza OTOMATIK gecme
               okHepsi = false
@@ -941,6 +966,12 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
             }
             isaretle.push(t.key)
             if (r.not) sonucNot = r.not
+            // 2.8.487: Otomatik modda yardimci (Oluştur) + popup (Tamam)
+            // tuslarini kendisi basar; kullanici onayi beklemeden siradaki makbuz.
+            if (otomatik) {
+              await new Promise(res => setTimeout(res, 1200))
+              continue
+            }
             // Kullanici GIB'de (Olustur)+imzayi bitirmeden siradakine gecme
             // (2.7.383: window.confirm engellenebildigi icin modal)
             const mkAd = t.fatura?.aliciUnvan || [t.fatura?.aliciAd, t.fatura?.aliciSoyad].filter(Boolean).join(' ') || t.fatura?.aliciVknTckn || ''
@@ -951,16 +982,21 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         }
         // ONCE e-Arsiv faturalari: tek oturumda sirayla doldurulur
         if (earsivGrubu.length) {
-          const r = await gibYardimciIs('earsiv-toplu-doldur', {
-            ...temel,
-            faturalar: earsivGrubu.map(t => ({ fatura: t.fatura }))
-          }, 45 * 60 * 1000)
-          const doldurulan = r.doldurulan || []
-          for (let i = 0; i < Math.min(doldurulan.length, earsivGrubu.length); i++) {
-            if (doldurulan[i]?.ok) isaretle.push(earsivGrubu[i].key)
+          if (topluIptalRef.current) {
+            okHepsi = false; sonucNot = 'Gönderim kullanıcı tarafından durduruldu.'
+          } else {
+            const r = await gibYardimciIs('earsiv-toplu-doldur', {
+              ...temel,
+              faturalar: earsivGrubu.map(t => ({ fatura: t.fatura })),
+              otomatik
+            }, 45 * 60 * 1000)
+            const doldurulan = r.doldurulan || []
+            for (let i = 0; i < Math.min(doldurulan.length, earsivGrubu.length); i++) {
+              if (doldurulan[i]?.ok) isaretle.push(earsivGrubu[i].key)
+            }
+            if (!r.ok || r.iptalEdildi) okHepsi = false
+            if (r.not) sonucNot = r.not
           }
-          if (!r.ok) okHepsi = false
-          if (r.not) sonucNot = r.not
         }
         // SONRA e-Fatura faturalari teker teker doldurulur (ayni oturumda).
         // 2.7.369: e-Arsiv -> e-Fatura GECISINDE (ilk e-Fatura cagrisinda)
@@ -969,11 +1005,13 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         let arsivdenGecis = !!earsivGrubu.length
         if (efaturaGrubu.length && okHepsi) {
           for (const t of efaturaGrubu) {
+            if (topluIptalRef.current) { okHepsi = false; sonucNot = 'Gönderim kullanıcı tarafından durduruldu.'; break }
             setGibGonderim(g => ({ ...g, tamam: isaretle.length, isimler: liste.map(x => x.fatura?.aliciUnvan || [x.fatura?.aliciAd, x.fatura?.aliciSoyad].filter(Boolean).join(' ') || x.fatura?.aliciVknTckn || '') }))
-            const r = await gibYardimciIs('efatura-fatura-doldur', { ...temel, arsivdenGecis, fatura: { fatura: t.fatura } }, 45 * 60 * 1000)
+            const r = await gibYardimciIs('efatura-fatura-doldur', { ...temel, arsivdenGecis, fatura: { fatura: t.fatura }, otomatik }, 45 * 60 * 1000)
             arsivdenGecis = false
             if (r.ok) isaretle.push(t.key); else okHepsi = false
             if (r.not) sonucNot = r.not
+            if (topluIptalRef.current) { okHepsi = false; sonucNot = 'Gönderim kullanıcı tarafından durduruldu.'; break }
             if (r.girisOk === false) break
           }
         }
@@ -994,7 +1032,8 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
           kullaniciKodu: m.dvs_username,
           parola: m.dvs_password,
           faturalar: earsivGrubu.map(t => ({ fatura: t.fatura })),
-          musteriAd: m.name || m.unvan || ''
+          musteriAd: m.name || m.unvan || '',
+          otomatik
         }, 45 * 60 * 1000)
         const doldurulan = r.doldurulan || []
         for (let i = 0; i < Math.min(doldurulan.length, earsivGrubu.length); i++) {
@@ -1054,7 +1093,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       toplamlar
     }
     // e-Imza: once "e-imza'yi bilgisayara takin" uyarisi; TAMAM ile akis
-    if (eimzaYolu) { setEimzaUyari([payload]); return }
+    if (eimzaYolu) { setEimzaUyariOtomatik(false); setEimzaUyari([payload]); return }
     await gibGonderTaslaklar([payload])
   }
 
@@ -1064,7 +1103,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       setMesaj({ tip: 'hata', metin: 'GİB otomatik doldurma şu an e-Arşiv, (e-imza ile) e-Fatura ve (e-imza ile) e-SMM makbuzları için aktif.' })
       return
     }
-    if (eimzaYolu) { setEimzaUyari([t]); return }
+    if (eimzaYolu) { setEimzaUyariOtomatik(false); setEimzaUyari([t]); return }
     gibGonderTaslaklar([t])
   }
 
@@ -1072,8 +1111,57 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   // yardimci programa devret (popup kapanir, yardimci penceresi acilir).
   const eimzaUyariTamam = () => {
     const liste = eimzaUyari || []
+    const otomatik = eimzaUyariOtomatik
     setEimzaUyari(null)
-    if (liste.length) gibGonderTaslaklar(liste)
+    setEimzaUyariOtomatik(false)
+    if (liste.length) gibGonderTaslaklar(liste, { otomatik })
+  }
+
+  // 2.8.487: "Tümünü GİB'e Gönder" ayar penceresi. Tarih ayni degilse girilen
+  // tarih TUM kayitli taslaklara uygulanir; "Otomatik gönder" seciliyse her
+  // faturada GIB'de (Oluştur) ve popup (Tamam) otomatik basilir.
+  const topluGonderiBaslat = async () => {
+    const secilen = topluGonderPopup || []
+    if (!secilen.length) { setTopluGonderPopup(null); return }
+    setTopluHata('')
+    let gonderilecek = secilen
+    if (!topluTarihAyni) {
+      const tarih = String(topluTarih || '').trim()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tarih)) {
+        setTopluHata('Lütfen geçerli bir tarih seçin.')
+        return
+      }
+      const guncellenmis = []
+      for (const t of taslaklar) {
+        if (!t?.key || !t.fatura) { guncellenmis.push(t); continue }
+        const yeni = { ...t, fatura: { ...t.fatura, tarih }, guncelleme: new Date().toISOString() }
+        try {
+          const { key, ...kayit } = yeni
+          await setAppSetting(key, JSON.stringify(kayit))
+        } catch { /* kayit yeniden denenir */ }
+        guncellenmis.push(yeni)
+      }
+      setTaslaklar(guncellenmis)
+      gonderilecek = guncellenmis.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm')
+    }
+    const otomatik = !!topluOtomatik
+    setTopluGonderPopup(null)
+    if (eimzaYolu) {
+      setEimzaUyariOtomatik(otomatik)
+      setEimzaUyari(gonderilecek)
+      return
+    }
+    await gibGonderTaslaklar(gonderilecek, { otomatik })
+  }
+
+  const topluGonderiAc = () => {
+    const secilen = taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm')
+    if (!secilen.length) return
+    setTopluTarihAyni(true)
+    setTopluTarih(bugun())
+    setTopluOtomatik(false)
+    setTopluHata('')
+    setTopluGonderPopup(secilen)
   }
 
   // Kullanici GIB'de (Olustur)'a basti -> siradaki faturaya gec.
@@ -1083,8 +1171,14 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
     setGibGonderim(g => g ? { ...g, tamam: Math.min((g.tamam || 0) + 1, g.toplam) } : g)
     await gibYardimciDevamEt()
   }
-  // Kullanici gonderimi iptal etti
-  const gibIptalEt = async () => { await gibYardimciIptal() }
+  // Kullanici gonderimi iptal etti — yardima sinyal gider; ayrica dongu
+  // (e-SMM / e-Fatura'da her fatura ayri is cagrisi) bu bayrakla kesilir.
+  const gibIptalEt = async () => {
+    topluIptalRef.current = true
+    try { await gibYardimciIptal() } catch { /* yoksay */ }
+    setGibGonderim(g => g ? { ...g, tamam: g.toplam, iptal: true } : g)
+    setMesaj({ tip: 'hata', metin: 'Gönderim kullanıcı tarafından durduruldu.' })
+  }
 
   const taslakAc = (t) => {
     if (!t.fatura) return
@@ -1111,6 +1205,28 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
 
   const taslakSil = async (t) => {
     try { await deleteAppSetting(t.key); await taslaklariYukle() } catch { /* yoksay */ }
+  }
+
+  // ---- Toplu silme (kayitli taslaklar) ----
+  const taslakSecDegistir = (key) => setTaslakSecim(prev => {
+    const s = new Set(prev)
+    if (s.has(key)) s.delete(key); else s.add(key)
+    return s
+  })
+  const taslakHepsiSecili = taslaklar.length > 0 && taslaklar.every(t => taslakSecim.has(t.key))
+  const taslakHepsiniSec = () => setTaslakSecim(taslakHepsiSecili ? new Set() : new Set(taslaklar.map(t => t.key)))
+  const taslakTopluSil = async () => {
+    const secililer = taslaklar.filter(t => taslakSecim.has(t.key))
+    if (!secililer.length || topluSiliyorum) return
+    if (!window.confirm(`${secililer.length} taslak kalıcı olarak silinecek. Onaylıyor musunuz?`)) return
+    setTopluSiliyorum(true)
+    try {
+      await Promise.allSettled(secililer.map(t => deleteAppSetting(t.key)))
+      setMesaj({ tip: 'ok', metin: `${secililer.length} taslak silindi.` })
+    } finally {
+      setTopluSiliyorum(false)
+      await taslaklariYukle()
+    }
   }
 
   const temizle = () => { setForm(bosForm()); setMesaj(null); setSicilNotu(null); setMukellefNotu(null); setDuzeltmeKey(null); sonSorgulanan.current = '' }
@@ -1163,22 +1279,28 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
               <>
                 <b>Fatura {gibAsama.sira || Math.min((gibGonderim.tamam || 0) + 1, gibGonderim.toplam)}/{gibAsama.toplam || gibGonderim.toplam}</b>{' '}
                 {gibAsama.isim ? <>(<b>{gibAsama.isim}</b>) </> : null}
-                dolduruldu — <b>onayınız bekliyor.</b> GİB ekranında <b>(Oluştur)</b>'a bastıktan sonra <b>Devam Et</b>'e basın; göndermek istemezseniz <b>İptal</b>'e basın.
+                {gibGonderim.otomatik
+                  ? <>dolduruldu — <b>otomatik gönderim:</b> (Oluştur) ve (Tamam) otomatik basılıyor, sıradaki faturaya geçilecek...</>
+                  : <>dolduruldu — <b>onayınız bekliyor.</b> GİB ekranında <b>(Oluştur)</b>'a bastıktan sonra <b>Devam Et</b>'e basın; göndermek istemezseniz <b>İptal</b>'e basın.</>}
               </>
             ) : (
               <>
-                GİB gönderimi sürüyor — <b>{gibGonderim.toplam} fatura</b> sırayla doldurulacak.{' '}
+                {gibGonderim.otomatik ? 'Otomatik GİB gönderimi sürüyor' : 'GİB gönderimi sürüyor'} — <b>{gibGonderim.toplam} fatura</b> sırayla doldurulacak.{' '}
                 <b>Fatura {Math.min((gibGonderim.tamam || 0) + 1, gibGonderim.toplam)}/{gibGonderim.toplam}</b>{' '}
                 {gibGonderim.isimler?.[Math.min((gibGonderim.tamam || 0), (gibGonderim.isimler?.length || 1) - 1)]
                   ? <>(<b>{gibGonderim.isimler[Math.min((gibGonderim.tamam || 0), gibGonderim.isimler.length - 1)]}</b>) </> : null}
                 {gibGonderim.tamam > 0 && <>— {gibGonderim.tamam}/{gibGonderim.toplam} dolduruldu </>}
-                — GİB ekranında (Oluştur)'a bastıktan sonra <b>Devam Et</b>'e basın; göndermek istemezseniz <b>İptal</b>'e basın.
+                {gibGonderim.otomatik
+                  ? ' — (Oluştur) ve (Tamam) otomatik basılıyor; göndermek istemezseniz İptal\'e basın.'
+                  : ' — GİB ekranında (Oluştur)\'a bastıktan sonra Devam Et\'e basın; göndermek istemezseniz İptal\'e basın.'}
               </>
             )}
           </span>
           <span className="flex gap-2 shrink-0">
-            <button type="button" onClick={gibDevam} disabled={(gibGonderim.tamam || 0) >= gibGonderim.toplam}
-              className="px-4 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-white text-xs font-bold disabled:opacity-40">Devam Et</button>
+            {!gibGonderim.otomatik && (
+              <button type="button" onClick={gibDevam} disabled={(gibGonderim.tamam || 0) >= gibGonderim.toplam}
+                className="px-4 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-white text-xs font-bold disabled:opacity-40">Devam Et</button>
+            )}
             <button type="button" onClick={gibIptalEt}
               className="px-4 py-1.5 rounded-lg bg-red-500/80 hover:bg-red-500 text-white text-xs font-bold">İptal</button>
           </span>
@@ -1747,18 +1869,29 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         </button>
         {taslaklarAcik && (
           <div className="px-6 pb-4">
+            {taslaklar.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 pb-3 border-b border-blue-800/30">
+                <label className="flex items-center gap-2 text-sm text-blue-100 cursor-pointer select-none">
+                  <input type="checkbox" checked={taslakHepsiSecili} onChange={taslakHepsiniSec} className="w-4 h-4 accent-yellow-400 cursor-pointer" />
+                  Hepsi
+                  <span className="text-gray-500 text-xs">({taslakSecim.size}/{taslaklar.length} seçili)</span>
+                </label>
+                <button type="button" onClick={taslakTopluSil} disabled={!taslakSecim.size || topluSiliyorum || kaydediliyor || !!gibGonderim?.aktif}
+                  title={taslakSecim.size ? `${taslakSecim.size} taslak silinecek` : 'Önce soldaki kutulardan taslak seçin (veya Hepsi)'}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 text-xs font-bold disabled:opacity-40 transition-colors">
+                  {topluSiliyorum ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                  {topluSiliyorum ? 'Siliniyor...' : `Seçilenleri Sil (${taslakSecim.size})`}
+                </button>
+              </div>
+            )}
             {taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm').length >= 2 && (
               <div className="py-3">
                 <button type="button" disabled={kaydediliyor || gibGonderim?.aktif}
-                  onClick={() => {
-                    const secilen = taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm')
-                    if (eimzaYolu) setEimzaUyari(secilen)
-                    else gibGonderTaslaklar(secilen)
-                  }}
+                  onClick={topluGonderiAc}
                   className="flex items-center gap-2 px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-blue-950 text-xs font-bold disabled:opacity-50">
                   <Send className="w-4 h-4" /> Tümünü GİB'e Gönder ({taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm').length})
                 </button>
-                <p className="text-blue-300 text-xs mt-1">Sırayla doldurulur; her faturada GİB'de (Oluştur)'a basıp MUBiS'te Devam Et'e basarsınız.</p>
+                <p className="text-blue-300 text-xs mt-1">Açılan pencerede tarih ve otomatik gönderim seçeneğini belirleyip başlatırsınız. Otomatik seçili değilse her faturada GİB'de (Oluştur)'a basıp MUBiS'te Devam Et'e basarsınız.</p>
               </div>
             )}
             {taslaklar.length === 0 ? (
@@ -1766,8 +1899,11 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
             ) : (
               <div className="divide-y divide-blue-800/20">
                 {taslaklar.map(t => (
-                  <div key={t.key} className="flex flex-col md:flex-row md:items-center justify-between gap-2 py-3">
-                    <div className="text-sm">
+                  <div key={t.key} className={`flex flex-col md:flex-row md:items-center justify-between gap-2 py-3 ${taslakSecim.has(t.key) ? 'bg-red-500/5 -mx-2 px-2 rounded-lg' : ''}`}>
+                    <div className="flex items-start gap-3">
+                      <input type="checkbox" checked={taslakSecim.has(t.key)} onChange={() => taslakSecDegistir(t.key)}
+                        className="mt-1 w-4 h-4 accent-red-400 cursor-pointer shrink-0" title="Silmeye seç" />
+                      <div className="text-sm">
                       <span className="text-white font-medium">{t.fatura?.aliciUnvan || [t.fatura?.aliciAd, t.fatura?.aliciSoyad].filter(Boolean).join(' ') || t.fatura?.aliciVknTckn || 'Alıcı belirtilmedi'}</span>
                       <span className="text-blue-300 ml-2">· {TUR_ETIKET[t.tur] || t.tur}</span>
                       <span className="text-gray-500 ml-2">· {(() => { const m = String(t.fatura?.tarih || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : new Date(t.olusturma || '').toLocaleDateString('tr-TR') })()}{t.fatura?.saat ? ` · ${t.fatura.saat}` : ''}</span>
@@ -1779,6 +1915,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
                       {t.fatura?.satici?.unvan && (
                         <span className="block text-[11px] text-teal-300/80 mt-0.5">Faturayı kesen: {t.fatura.satici.unvan}{t.fatura.satici.kimlik ? ` · ${t.fatura.satici.kimlik}` : ''}</span>
                       )}
+                      </div>
                     </div>
                     <div className="flex gap-2">
                       {(t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm') && (
@@ -1795,6 +1932,48 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
           </div>
         )}
       </div>
+
+      {/* 2.8.487: Tümünü GİB'e Gönder ayar penceresi */}
+      {topluGonderPopup && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">
+          <div className="bg-blue-950 border border-yellow-500/40 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+            <div>
+              <h4 className="text-lg font-bold text-white">Tümünü GİB'e Gönder</h4>
+              <p className="text-blue-200 text-sm mt-1">
+                <b className="text-yellow-300">{topluGonderPopup.length} kayıtlı taslak</b> sırayla GİB ekranına doldurulacak.
+              </p>
+            </div>
+            <label className="flex items-start gap-2.5 text-sm text-blue-100 cursor-pointer rounded-xl border border-blue-700/40 bg-blue-900/30 p-3">
+              <input type="checkbox" checked={topluTarihAyni} onChange={e => setTopluTarihAyni(e.target.checked)} className="mt-1 accent-yellow-400" />
+              <span>
+                <b className="text-white">Tarih aynı kalsın</b>
+                <span className="block text-xs text-blue-300 mt-0.5">İşaretliyse her taslağın kendi düzenleme tarihi kullanılır. Kaldırırsanız aşağıda girdiğiniz tarih tüm kayıtlı taslaklara uygulanır.</span>
+              </span>
+            </label>
+            {!topluTarihAyni && (
+              <div className="pl-1">
+                <label className="text-blue-300 text-xs mb-1 block">Düzenleme tarihi (tüm kayıtlı taslaklara uygulanır)</label>
+                <input type="date" value={topluTarih} onChange={e => { setTopluTarih(e.target.value); setTopluHata('') }}
+                  className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm w-full focus:outline-none focus:border-yellow-400" />
+              </div>
+            )}
+            <label className="flex items-start gap-2.5 text-sm text-blue-100 cursor-pointer rounded-xl border border-blue-700/40 bg-blue-900/30 p-3">
+              <input type="checkbox" checked={topluOtomatik} onChange={e => setTopluOtomatik(e.target.checked)} className="mt-1 accent-teal-400" />
+              <span>
+                <b className="text-white">Otomatik gönder</b>
+                <span className="block text-xs text-blue-300 mt-0.5">Her faturada GİB ekranında <b>(Oluştur)</b> ve açılan pencerede <b>(Tamam)</b> otomatik basılır, sıradaki faturaya geçilir; tüm faturalar bitene kadar devam eder. İşaretli değilse GİB'de (Oluştur)'a bastıktan sonra MUBiS'te Devam Et'e basarsınız.</span>
+              </span>
+            </label>
+            {topluHata && <p className="text-red-300 text-sm">{topluHata}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => { setTopluGonderPopup(null); setTopluHata('') }}
+                className="px-4 py-2 rounded-xl bg-blue-900/60 hover:bg-blue-800 text-blue-200 text-sm font-medium">Vazgeç</button>
+              <button type="button" onClick={topluGonderiBaslat} disabled={kaydediliyor || gibGonderim?.aktif}
+                className="px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-blue-950 text-sm font-bold disabled:opacity-50">Gönder</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* e-Imza uyarisi: "e-imza'yi bilgisayara takin" — TAMAM ile yardimci
           program imzalama aracini (EFaturaWebSocket.jnlp) baslatir ve GIB

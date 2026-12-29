@@ -18,6 +18,7 @@ import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/
 import { muhtasarAylikMi, muhtasarUcAylikMi } from '../utils/muhtasarProfil'
 import { yardimciIsYerel } from '../utils/gibOdemeHelper'
 import { getNotifications, markNotificationRead, subscribeToNotifications } from '../services/notificationService'
+import { hatirlatmalariGetir, hatirlatmaBugun } from '../services/hatirlatmaService'
 import { supabase } from '../lib/supabase'
 import HavaSaatKarti from '../components/HavaSaatKarti'
 import KurAltinBandi from '../components/KurAltinBandi'
@@ -446,6 +447,19 @@ export default function AdminDashboard() {
   const [kurlarGoster, setKurlarGoster] = useState(() => localStorage.getItem('admin_kurlar_v1') !== '0')
   const [ytMuzikGoster, setYtMuzikGoster] = useState(() => localStorage.getItem('admin_ytmusic_v1') === '1')
   const [spotifyGoster, setSpotifyGoster] = useState(() => localStorage.getItem('admin_spotify_v1') === '1')
+  // Hatirlatmalar (app_settings.hatirlatmalar_v1): ozet kartindaki sayi + bugun
+  // icin kayitli olanlarin uyari bandi (Hatirlatmalar sayfasi buradan yonetilir)
+  const [hatirlatmalar, setHatirlatmalar] = useState([])
+  const [hatirlatmaUyariKapatildi, setHatirlatmaUyariKapatildi] = useState(false)
+  useEffect(() => {
+    let canli = true
+    hatirlatmalariGetir().then(l => { if (canli) setHatirlatmalar(l) })
+    return () => { canli = false }
+  }, [])
+  const bugunkuHatirlatmalar = useMemo(() => {
+    const b = hatirlatmaBugun()
+    return hatirlatmalar.filter(h => h.tarih === b)
+  }, [hatirlatmalar])
   // Tek bir interval ile tum ayar okumalarini birlestir (5 yerine 1 timer)
   useEffect(() => {
     const yenile = () => {
@@ -948,6 +962,31 @@ export default function AdminDashboard() {
       <EtebligatUyari />
       {/* e-HACIZ: onay bekleyen bildirim uyarisi -> Ayarlar > Otomatik Sorgular > e-Haciz */}
       <EHacizOnayUyari />
+      {/* HATIRLATMALAR: bugun tarihine kaydedilmis hatirlatmalarin uyari bandi */}
+      {bugunkuHatirlatmalar.length > 0 && !hatirlatmaUyariKapatildi && (
+        <div className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Bell className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-amber-300 text-sm font-semibold">Bugün için {bugunkuHatirlatmalar.length} hatırlatmanız var</p>
+                <ul className="mt-1 space-y-0.5">
+                  {bugunkuHatirlatmalar.map(h => (
+                    <li key={h.id} className="text-amber-100/90 text-xs">
+                      <span className="font-medium">{h.musteriAd || h.musteriId ? `${h.musteriAd || 'Müşteri'} — ` : ''}{h.baslik}</span>
+                      {h.not && <span className="text-amber-100/60"> · {h.not}</span>}
+                    </li>
+                  ))}
+                </ul>
+                <Link to="/admin/hatirlatmalar" className="inline-block mt-1.5 text-[11px] text-amber-300 hover:text-amber-200 underline">Hatırlatmalara git →</Link>
+              </div>
+            </div>
+            <button type="button" onClick={() => setHatirlatmaUyariKapatildi(true)} title="Kapat" className="text-amber-300/70 hover:text-amber-100 shrink-0">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
       {/* 2.7.542: e-Tebligat bildirim simgesi kaldirildi — MUBiS asistan balonu
           uyarir, panel acar ve e-Tebligat sayfasina goturur (MubisAssistant.jsx) */}
 
@@ -1035,18 +1074,25 @@ export default function AdminDashboard() {
           <div className="text-gray-400 text-[10px]">kapanan ve devir gidenler hariç</div>
         </Link>
 
-        {/* Toplam Is */}
-        <div className={`col-span-2 lg:col-span-1 bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}>
+        {/* Hatirlatmalar — kayitli hatirlatma sayisi; tiklayinca Hatirlatmalar sayfasi */}
+        <Link
+          to="/admin/hatirlatmalar"
+          className={`group col-span-2 lg:col-span-1 bg-blue-800/20 rounded-xl p-4 border border-blue-700/30 hover:-translate-y-0.5 transition-all duration-300 ${tema.aktif && tema.efektler.isik ? 'tema-isik' : ''}`}
+        >
           <div className="flex items-center justify-between mb-3">
             <div className="w-9 h-9 bg-violet-500 rounded-lg flex items-center justify-center shadow-md shadow-violet-500/30">
-              <Zap className="w-4.5 h-4.5 text-white" />
+              <Bell className="w-4.5 h-4.5 text-white" />
             </div>
-            <Activity className="w-4 h-4 text-violet-300" />
+            <ChevronRight className="w-4 h-4 text-gray-300 group-hover:text-violet-500 group-hover:translate-x-0.5 transition-all" />
           </div>
-          <div className="text-2xl font-bold text-white">{ozetDeger(totalTasks)}</div>
-          <div className="text-violet-600 text-xs font-medium mt-0.5">Toplam Bekleyen İş</div>
-          <div className="text-gray-400 text-[10px]">Süresi yaklaşan</div>
-        </div>
+          <div className="text-2xl font-bold text-white">{ozetDeger(hatirlatmalar.length)}</div>
+          <div className="text-violet-600 text-xs font-medium mt-0.5">Hatırlatmalar</div>
+          <div className="text-gray-400 text-[10px]">
+            {bugunkuHatirlatmalar.length > 0
+              ? <span className="text-amber-400 font-medium">Bugün {bugunkuHatirlatmalar.length} hatırlatma</span>
+              : 'Tıklayın: hatırlatma listesi'}
+          </div>
+        </Link>
       </div>
 
       {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}

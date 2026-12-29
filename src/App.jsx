@@ -49,6 +49,7 @@ const ChangePassword = lazy(() => import('./pages/ChangePassword'))
 const Settings = lazy(() => import('./pages/Settings'))
 const PratikHesaplamalar = lazy(() => import('./pages/PratikHesaplamalar'))
 const IzinTakip = lazy(() => import('./pages/IzinTakip'))
+const Hatirlatmalar = lazy(() => import('./pages/Hatirlatmalar'))
 const PersonelDuzenle = lazy(() => import('./pages/PersonelDuzenle'))
 const OdemeTakip = lazy(() => import('./pages/OdemeTakip'))
 const OdemeBasarili = lazy(() => import('./pages/OdemeBasarili'))
@@ -315,6 +316,7 @@ function AppContent() {
           <Route path="/admin/ayarlar" element={<Settings />} />
           <Route path="/admin/hesaplamalar" element={<PratikHesaplamalar />} />
           <Route path="/admin/izin-takip" element={<IzinTakip />} />
+          <Route path="/admin/hatirlatmalar" element={<Hatirlatmalar />} />
           <Route path="/admin/izin-takip/personel/yeni" element={<PersonelDuzenle />} />
           <Route path="/admin/izin-takip/personel/:employeeId/duzenle" element={<PersonelDuzenle />} />
           <Route path="/admin/odeme-takip" element={<OdemeTakip />} />

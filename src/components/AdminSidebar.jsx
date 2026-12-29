@@ -8,7 +8,8 @@ import {
   UserCheck, BarChart3, CalendarDays, Megaphone, MessageSquareText,
   Send, Calculator, Settings, Landmark, FolderOpen, Brain, FileArchive,
   FileCheck, ChevronDown, ChevronRight, Menu as MenuIcon, X, Building2,
-  KeyRound, Download, Inbox, Camera, LogOut, ClipboardCheck, TableProperties, ScanLine, FileSpreadsheet, CreditCard, ShieldCheck, Search
+  KeyRound, Download, Inbox, Camera, LogOut, ClipboardCheck, TableProperties, ScanLine, FileSpreadsheet, CreditCard, ShieldCheck, Search,
+  Bell
 } from 'lucide-react'
 import { kiraArtisBildirimleriniOlustur } from '../services/kiraService'
 import { YARDIMCI_EXE_URL } from '../config/indirmeLinkleri'
@@ -82,6 +83,7 @@ export const MENU = [
   },
   { to: '/admin/odeme-takip', icon: DollarSign, label: 'Ödeme Takip' },
   { to: '/admin/izin-takip', icon: UserCheck, label: 'Personel / İzin' },
+  { to: '/admin/hatirlatmalar', icon: Bell, label: 'Hatırlatmalar' },
   {
     id: 'yukle', icon: Upload, label: 'Yükleme',
     children: [
@@ -142,7 +144,9 @@ export const PERSONEL_VARSAYILAN = [
   // SGK / Vergi Sorgulamalar (e-Haciz, borcu yok, mükellefiyet) personelde de açık
   'sgk-vergi-sorgulamalar', ...(MENU.find(m => m.id === 'sgk-vergi-sorgulamalar')?.children || []).map(c => c.to),
   // KDV dökümleri + Kredi Kartı Hasılatı (POS) personelde de aktif
-  '/admin/kdv-dokumleri', '/admin/kredi-karti-hasilat', '/admin/musteri-borc-dokumu'
+  '/admin/kdv-dokumleri', '/admin/kredi-karti-hasilat', '/admin/musteri-borc-dokumu',
+  // Hatırlatmalar (ofis ici genel kullanim) personelde de acik
+  '/admin/hatirlatmalar'
 ]
 
 export default function AdminSidebar() {

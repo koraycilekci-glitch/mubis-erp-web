@@ -2885,8 +2885,8 @@ export default function ClientDetail() {
             </div>
           </div>
 
-          {/* e-Devlet Islemleri + Cevre Temizlik/Ilan Reklam — yan yana karta sigdirilmis kompuk duzen */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          {/* e-Devlet Islemleri + Cevre Temizlik/Ilan Reklam — kompuk kartlar, alt alta */}
+          <div className="space-y-6">
             {/* e-Devlet Islemleri */}
             <div className="bg-blue-950/40 rounded-2xl p-5 border border-blue-800/30">
               <h3 className="text-base font-semibold text-white mb-1.5 flex items-center gap-2">
@@ -3712,33 +3712,6 @@ export default function ClientDetail() {
                   )}
                 </div>
               )}
-            </div>
-          </div>
-
-          {/* Onemli Tarihler */}
-          <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
-            <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2"><Calendar className="w-5 h-5 text-yellow-400" /> Onemli Tarihler</h3>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm">Is Acilis</span>
-                {isEditing ? <input type="date" value={normalizeDateForInput(editData.openDate)} onChange={(e) => setEditData({...editData, openDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.openDate)}</span>}
-              </div>
-              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm" title="Başka muhasebeciden devir alınma tarihi. Beyan listeleri bu aydan itibaren hazırlanır (yeni açılış tarihi gibi).">Musteri Devir Gelen</span>
-                {isEditing ? <input type="date" value={normalizeDateForInput(editData.transferDate)} onChange={(e) => setEditData({...editData, transferDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.transferDate)}</span>}
-              </div>
-              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm" title="Müşterinin devredildiği/ayrıldığı tarih. İşyeri kapanışı gibi davranır; bu aydan sonraki dönemler kapalı sayılır.">Musteri Devir Giden</span>
-                {isEditing ? <input type="date" value={normalizeDateForInput(editData.transferOutDate)} onChange={(e) => setEditData({...editData, transferOutDate: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(devirGidenGoster(client))}</span>}
-              </div>
-              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm">e-Imza Baslangic</span>
-                {isEditing ? <input type="date" value={normalizeDateForInput(editData.eimzaStart)} onChange={(e) => setEditData({...editData, eimzaStart: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.eimzaStart)}</span>}
-              </div>
-              <div className="flex items-center justify-between p-3 bg-blue-900/20 rounded-xl">
-                <span className="text-gray-400 text-sm">e-Imza Bitis</span>
-                {isEditing ? <input type="date" value={normalizeDateForInput(editData.eimzaEnd)} onChange={(e) => setEditData({...editData, eimzaEnd: e.target.value})} className="bg-blue-900/30 border border-blue-700/50 rounded-lg px-3 py-1 text-white text-sm w-48 focus:outline-none focus:border-yellow-400" /> : <span className="text-white text-sm">{formatDisplayDate(client.eimzaEnd)}</span>}
-              </div>
             </div>
           </div>
 

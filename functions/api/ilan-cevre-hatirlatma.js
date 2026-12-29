@@ -76,7 +76,8 @@ function mesajUret(slot, ad) {
 }
 
 function musteriAktifMi(c) {
-  const bugun = new Date().toISOString().slice(0, 10)
+  // Kapanis/devir karsilastirmasi Turkiye tarihine gore (Cloudflare UTC calisir)
+  const bugun = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date())
   const kapanis = String(c.close_date || '').slice(0, 10)
   if (kapanis && kapanis <= bugun) return false
   const devir = String(c.transfer_out_date || '').slice(0, 10)

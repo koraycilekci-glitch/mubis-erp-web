@@ -24,6 +24,17 @@ function ohTrTarih(iso) {
 export async function onRequestGet({ env }) { return calistir(env) }
 export async function onRequestPost({ env }) { return calistir(env) }
 
+// 2.9.x: Kapanan / devir giden firmalar — kapanis veya devir tarihinden (o gun dahil)
+// itibaren hicbir otomatik hatirlatma gonderilmez (hatirlatma-cron ile ayni kural).
+function kapanmisMi(c) {
+  const bugunIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date())
+  const kapanis = String(c.close_date || '').slice(0, 10)
+  if (kapanis && kapanis <= bugunIso) return true
+  const devir = String(c.transfer_out_date || '').slice(0, 10)
+  if (devir && devir <= bugunIso) return true
+  return false
+}
+
 async function calistir(env) {
   const supabase = supabaseAdmin(env)
   if (!supabase) return json({ error: 'Supabase credentials missing' }, 500)
@@ -46,7 +57,7 @@ async function calistir(env) {
 
     const { data: clients, error: cErr } = await supabase
       .from('clients')
-      .select('id, name, email, emails, phone, phonenumbers, office_id, beyan_durumlari, whatsapp_opt_out, email_opt_out')
+      .select('id, name, email, emails, phone, phonenumbers, office_id, beyan_durumlari, whatsapp_opt_out, email_opt_out, close_date, transfer_out_date')
     if (cErr) throw cErr
 
     const bugun = new Date(); bugun.setHours(0, 0, 0, 0)
@@ -66,6 +77,7 @@ async function calistir(env) {
     }
 
     for (const c of (clients || [])) {
+      if (kapanmisMi(c)) continue // kapanan / devir giden firmaya hatirlatma yok
       const dm = c.beyan_durumlari || {}
       const anahtarlar = Object.keys(dm).filter(k => k.endsWith('_son_odeme'))
 

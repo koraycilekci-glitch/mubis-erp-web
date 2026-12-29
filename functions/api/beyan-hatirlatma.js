@@ -205,7 +205,7 @@ async function calistir(env) {
 
     const { data: clients, error: cErr } = await supabase
       .from('clients')
-      .select('id, name, email, emails, phone, phonenumbers, type, office_id, edefter, edefter_period, beyan_profile, beyan_durumlari, whatsapp_opt_out, email_opt_out')
+      .select('id, name, email, emails, phone, phonenumbers, type, office_id, edefter, edefter_period, beyan_profile, beyan_durumlari, whatsapp_opt_out, email_opt_out, close_date, transfer_out_date')
     if (cErr) throw cErr
 
     const bugun = new Date(); bugun.setHours(0, 0, 0, 0)
@@ -226,6 +226,14 @@ async function calistir(env) {
     }
 
     for (const c of (clients || [])) {
+      // 2.9.x: Kapanis / devir tarihinden (o gun dahil) itibaren hatirlatma gonderilmez
+      // (hatirlatma-cron ile ayni kural).
+      {
+        const bugunIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date())
+        const kapanis = String(c.close_date || '').slice(0, 10)
+        const devir = String(c.transfer_out_date || '').slice(0, 10)
+        if ((kapanis && kapanis <= bugunIso) || (devir && devir <= bugunIso)) continue
+      }
       // Beyan durumlari JSONB icindeki tarihli anahtarlar her guncellemeyi icerir;
       // stale kayit olmasin diye her musteri icin guncel veriyi kullaniyoruz.
       const beyanlar = buAyinBeyanlari(c, Y, F)

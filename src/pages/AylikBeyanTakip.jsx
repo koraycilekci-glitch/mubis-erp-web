@@ -304,6 +304,9 @@ export default function AylikBeyanTakip() {
   const [selectedStatus, setSelectedStatus] = useState(DURUM_SECENEKLERI.includes(baslangicDurum) ? baslangicDurum : (baslangicEdefter ? 'yapilmadi' : 'all'))
   // e-Defter listesi icin ayri durum filtresi (Yapılmadı/Eksik/Hazır/Yüklendi).
   const [edefterDurum, setEdefterDurum] = useState(baslangicEdefter ? 'yapilmadi' : 'all')
+  // e-Defter berat yukleme (son gonderim) tarihleri listesi — yil/ay seciminin altinda,
+  // basliga tiklaninca acilip kapanir.
+  const [edefterTakvimAcik, setEdefterTakvimAcik] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [viewMode, setViewMode] = useState(baslangicGorunum === 'matris' ? 'matris' : baslangicGorunum === 'edefter' ? 'edefter' : (baslangicEdefter ? 'edefter' : 'matris'))
   
@@ -2968,6 +2971,90 @@ export default function AylikBeyanTakip() {
             <span className="text-gray-400 text-sm">{months[selectedMonth]} {selectedYear}</span>
           </div>
         </div>
+
+        {/* e-Defter Berat Yukleme (Son Gonderim) Tarihleri — basliga tiklaninca acilir/kapanir.
+            Sadece e-Defter listesi gorunurken gosterilir; yil, ustteki yil seciminden gelir. */}
+        {viewMode === 'edefter' && (() => {
+          const Y = selectedYear, Y1 = Y + 1
+          const ayKsa = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
+          // Aylik: dönem ayini izleyen ayin 10'u (Gelir Vergisi) / 14'u (diger);
+          // Aralik donemi istisnasi: GV 10 Nis Y+1, diger mukellefler 15 May Y+1.
+          const aylikSatirlar = months.map((ad, i) => ({
+            donem: `${ad} ${Y}`,
+            gv: i === 11 ? `10 Nis ${Y1}` : `10 ${ayKsa[i + 1]} ${Y}`,
+            diger: i === 11 ? `15 May ${Y1}` : `14 ${ayKsa[i + 1]} ${Y}`,
+            aktif: selectedMonth === i,
+          }))
+          // 3 Aylik (gecici vergi donemi bazinda): donemi izleyen ayin 10'u / 14'u;
+          // 4. donem Aralik istisnasiyla ayni: 10 Nis Y+1 / 15 May Y+1.
+          const ucAylikSatirlar = [
+            { donem: `Ocak – Mart ${Y}`, gv: `10 Haz ${Y}`, diger: `14 Haz ${Y}`, aktif: selectedMonth <= 2 },
+            { donem: `Nisan – Haziran ${Y}`, gv: `10 Eyl ${Y}`, diger: `14 Eyl ${Y}`, aktif: selectedMonth >= 3 && selectedMonth <= 5 },
+            { donem: `Temmuz – Eylül ${Y}`, gv: `10 Ara ${Y}`, diger: `14 Ara ${Y}`, aktif: selectedMonth >= 6 && selectedMonth <= 8 },
+            { donem: `Ekim – Aralık ${Y}`, gv: `10 Nis ${Y1}`, diger: `15 May ${Y1}`, aktif: selectedMonth >= 9 },
+          ]
+          const tablo = (baslik, altBilgi, satirlar) => (
+            <div className="bg-blue-950/40 rounded-xl border border-blue-800/30 overflow-hidden">
+              <div className="px-3 py-2 border-b border-blue-800/30">
+                <p className="text-white text-xs font-semibold">{baslik}</p>
+                <p className="text-gray-500 text-[10px] mt-0.5">{altBilgi}</p>
+              </div>
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-gray-400 bg-blue-900/30">
+                    <th className="text-left py-1.5 px-3 font-medium">Dönem</th>
+                    <th className="text-left py-1.5 px-2 font-medium whitespace-nowrap">Gelir Vergisi mük.</th>
+                    <th className="text-left py-1.5 px-2 font-medium whitespace-nowrap">Diğer mükellefler</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {satirlar.map(s => (
+                    <tr key={s.donem} className={`border-t border-blue-800/20 ${s.aktif ? 'bg-yellow-500/10' : ''}`}>
+                      <td className={`py-1.5 px-3 ${s.aktif ? 'text-yellow-200 font-semibold' : 'text-gray-300'}`}>
+                        {s.donem}{s.aktif && ' ◀'}
+                      </td>
+                      <td className={`py-1.5 px-2 tabular-nums whitespace-nowrap ${s.aktif ? 'text-yellow-200' : 'text-white'}`}>{s.gv}</td>
+                      <td className={`py-1.5 px-2 tabular-nums whitespace-nowrap ${s.aktif ? 'text-yellow-200' : 'text-white'}`}>{s.diger}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+          return (
+            <div className="mt-4 rounded-xl border border-blue-700/30 bg-blue-900/20 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setEdefterTakvimAcik(v => !v)}
+                className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-blue-800/20 transition-colors"
+              >
+                <span className="flex items-center gap-2 text-white text-sm font-semibold">
+                  <Calendar className="w-4 h-4 text-yellow-400" />
+                  e-Defter Berat Yükleme (Son Gönderim) Tarihleri — {Y}
+                </span>
+                <span className="flex items-center gap-1 text-gray-400 text-xs whitespace-nowrap">
+                  {edefterTakvimAcik ? 'Kapat' : 'Göster'}
+                  {edefterTakvimAcik ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
+              </button>
+              {edefterTakvimAcik && (
+                <div className="px-4 pb-4 space-y-3">
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                    {tablo('Aylık Defter — Berat Gönderim Süreleri', 'Defterin ait olduğu ayı izleyen ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer mükellefler)', aylikSatirlar)}
+                    {tablo('3 Aylık Defter — Berat Gönderim Süreleri', 'Geçici vergi dönemini izleyen ayın 10\'u (Gelir Vergisi) / 14\'ü (diğer mükellefler)', ucAylikSatirlar)}
+                  </div>
+                  <p className="text-[11px] text-gray-400 leading-relaxed">
+                    <span className="text-gray-300">Not:</span> 3 aylık defter tutan mükelleflerde de her ayın e-Defteri ve beratı ayrı ayrı oluşturulur;
+                    yalnızca <span className="text-gray-300">berat gönderimi</span> dönemsel (3 ayda bir) yapılır.
+                    Aralık dönemi istisnası: Gelir Vergisi mükellefleri <span className="text-gray-300">10 Nis {Y1}</span>,
+                    diğer mükellefler <span className="text-gray-300">15 May {Y1}</span>.
+                    Seçili yıl/ay satırı sarı vurgulanır. Tarihler genel süreyi gösterir; GİB süre uzatımlarını resmî kaynaklardan doğrulayın.
+                  </p>
+                </div>
+              )}
+            </div>
+          )
+        })()}
       </div>
 
       {/* Filtreler */}

@@ -131,6 +131,8 @@ export default function ClientDetail() {
   // Tecilli Tahsilat odeme plani
   const [tecilliYukleniyor, setTecilliYukleniyor] = useState(false)
   const [tahakkukTercihKaydediyor, setTahakkukTercihKaydediyor] = useState(false)
+  // 2.9.x: Ilan/Reklam + Cevre Temizlik vergisi hatirlatmalari (beyan_durumlari, aninda kayit)
+  const [ilanCevreKaydediyor, setIlanCevreKaydediyor] = useState(false)
   const [waGrupListesi, setWaGrupListesi] = useState([])
   const [waGrupKaydediyor, setWaGrupKaydediyor] = useState(false)
   const [waGrupDurum, setWaGrupDurum] = useState('')
@@ -1021,6 +1023,24 @@ export default function ClientDetail() {
     } finally {
       setTahakkukTercihKaydediyor(false)
     }
+  }
+
+  // 2.9.x: Ilan/Reklam + Cevre Temizlik vergisi hatirlatmalari — beyan_durumlari JSON'unda
+  // aninda kaydedilir. VARSAYILAN ACIK (acikca false yapilmadikca hatirlatilir). Gonderimi
+  // /api/ilan-cevre-hatirlatma (VPS gunluk gorevi) yapar: Ilan/Reklam 15 ve 30 Ocak
+  // (son odeme 31 Ocak); Cevre Temizlik 1. taksit 15 ve 29 Mayis (son odeme 31 Mayis),
+  // 2. taksit 15 ve 29 Kasim (son odeme 30 Kasim); hafta sonu/tatil => takip eden ilk is günü.
+  const handleIlanCevreDegistir = async (alan, deger) => {
+    if (!client) return
+    setIlanCevreKaydediyor(true)
+    try {
+      const yeniDurumlar = { ...(client.beyanDurumlari || client.beyan_durumlari || {}), [alan]: deger }
+      await updateClientDb(client.id, { beyanDurumlari: yeniDurumlar })
+      setClient(prev => ({ ...prev, beyanDurumlari: yeniDurumlar, beyan_durumlari: yeniDurumlar }))
+    } catch (e) {
+      console.error('Hatırlatma tercihi kaydedilemedi:', e)
+      alert('Tercih kaydedilemedi: ' + (e?.message || 'Bilinmeyen hata'))
+    } finally { setIlanCevreKaydediyor(false) }
   }
 
   const handleWhatsappOptOutDegistir = async (deger) => {
@@ -2897,6 +2917,47 @@ export default function ClientDetail() {
                 {edevletDurum}
               </div>
             )}
+          </div>
+
+          {/* Ilan/Reklam + Cevre Temizlik Vergisi Hatirlatmalari */}
+          <div className="bg-blue-950/40 rounded-2xl p-6 border border-blue-800/30">
+            <h3 className="text-lg font-semibold text-white mb-2 flex items-center gap-2">
+              <Landmark className="w-5 h-5 text-yellow-400" />
+              Çevre Temizlik ve İlan Reklam Vergisi
+            </h3>
+            <p className="text-xs text-gray-400 mb-4">
+              Hatırlatma mesajları müşteri tercihine (Tahakkuk Gönderim Şekli: WhatsApp / E-Posta) göre otomatik gönderilir.
+              <span className="text-gray-300"> İlan/Reklam Vergisi:</span> son ödeme 31 Ocak — hatırlatmalar 15 ve 30 Ocak.
+              <span className="text-gray-300"> Çevre Temizlik Vergisi:</span> 1. taksit son ödeme 31 Mayıs — hatırlatmalar 15 ve 29 Mayıs;
+              2. taksit son ödeme 30 Kasım — hatırlatmalar 15 ve 29 Kasım.
+              Son ödeme hafta sonu/resmî tatile denk gelirse takip eden ilk iş günü bildirilir.
+            </p>
+            {(() => {
+              const dm = client?.beyanDurumlari || client?.beyan_durumlari || {}
+              const satir = (baslik, aciklama, alan, acik) => (
+                <div className="flex items-center justify-between gap-3 py-2.5 border-b border-blue-800/30 last:border-0">
+                  <div className="min-w-0">
+                    <p className="text-white text-sm font-medium">{baslik}</p>
+                    <p className="text-gray-500 text-[11px] mt-0.5">{aciklama}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={ilanCevreKaydediyor}
+                    onClick={() => handleIlanCevreDegistir(alan, !acik)}
+                    title={acik ? 'Açık — hatırlatma gönderilir' : 'Kapalı — hatırlatma gönderilmez'}
+                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${acik ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
+                  >
+                    <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${acik ? 'left-[22px]' : 'left-0.5'}`} />
+                  </button>
+                </div>
+              )
+              return (
+                <div>
+                  {satir('İlan & Reklam Vergisi Hatırlatması', 'Ocak ayında (15 ve 30) ödeme hatırlatması gönderilir — varsayılan açık', 'ilanReklamHatirlatma', dm.ilanReklamHatirlatma !== false)}
+                  {satir('Çevre Temizlik Vergisi Hatırlatması', 'Mayıs (15 ve 29) 1. taksit, Kasım (15 ve 29) 2. taksit hatırlatması — varsayılan açık', 'cevreTemizlikHatirlatma', dm.cevreTemizlikHatirlatma !== false)}
+                </div>
+              )
+            })()}
           </div>
 
           {/* Tecilli Tahsilat Odeme Plani */}

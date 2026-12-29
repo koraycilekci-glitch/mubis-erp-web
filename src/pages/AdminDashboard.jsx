@@ -413,7 +413,8 @@ function EtebligatUyari() {
           </div>
           <button
             type="button"
-            onClick={() => navigate('/admin/etebligatlar')}
+            onClick={() => navigate(u.client_id ? `/admin/etebligatlar?musteri=${u.client_id}&yeni=1` : '/admin/etebligatlar')}
+            title={u.client_id ? 'Tebligatın geldiği müşteri seçili olarak e-Tebligat sayfası açılır' : 'e-Tebligat sayfasını aç'}
             className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-blue-950 text-xs font-bold transition"
           >
             Kimlere Geldi?

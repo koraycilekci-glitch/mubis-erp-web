@@ -124,7 +124,7 @@ function buAyinBeyanlari(client, Y, F) {
     // durum anahtarı `${MY}_${M}_poset`, son ödeme izleyen ayın son günü.
     const posetMd = profile.poset?.[M]
     if (posetMd && posetMd.active !== false && (posetMd.period === '3aylik' || posetMd.period === 'aylik')) {
-      push('poset', BEYAN_ETIKETLERI.poset, M, MY, sgkOdemeGunu(MY, M))
+      push('poset', BEYAN_ETIKETLERI.poset, M, MY, sgkOdemeGunu(Y, F))
     }
   }
 

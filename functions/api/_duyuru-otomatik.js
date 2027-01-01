@@ -165,7 +165,8 @@ export function ayinVadeleri(Y, F) {
   // Poşet / GEKAP (3 aylık): verilme ayı Nisan/Temmuz/Ekim/Ocak, son gün
   // çeyrek sonu ayını izleyen ayın SON günü (30 Nisan/31 Temmuz/31 Ekim/31 Ocak).
   if ([0, 3, 6, 9].includes(F)) {
-    ekle('poset', KALEM_ETIKETLERI.poset, sgkOdemeGunu(MY, M), M, MY)
+    // F = ödeme/verilme ayı (Nisan/Temmuz/Ekim/Ocak): son gün ayın son iş günü
+    ekle('poset', KALEM_ETIKETLERI.poset, sgkOdemeGunu(Y, F), M, MY)
   }
   if (GECICI_DONEMLER[F]) {
     const gd = GECICI_DONEMLER[F]

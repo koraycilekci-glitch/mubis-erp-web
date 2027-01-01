@@ -146,7 +146,7 @@ function buAyinYukumlulukleri(client, Y, F) {
     // son ödeme izleyen ayın son günü (tatilde ileri iş günü).
     const posetMd = profile.poset?.[M]
     if (posetMd && posetMd.active !== false && (posetMd.period === '3aylik' || posetMd.period === 'aylik')) {
-      ekle('poset', 'Poşet / GEKAP (3 Aylık) Beyannamesi', M, MY, sgkOdemeGunu(MY, M))
+      ekle('poset', 'Poşet / GEKAP (3 Aylık) Beyannamesi', M, MY, sgkOdemeGunu(Y, F))
     }
   }
 

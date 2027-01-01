@@ -35,6 +35,12 @@ const { createWorker } = require('tesseract.js')
 
 const PORT = process.env.MUBIS_PORT || 8765
 
+// 2.8.493: Ayrinti log anahtari — genis DOM/form dokumleri varsayilan KAPALI
+// (2 cekirdekli VPS'te SGK captcha donguleri journal'i base64/JSON ile tasirdi).
+// Acmak icin: MUBIS_AYRINTI=1 ile calistirin.
+const AYRINTI_LOG = process.env.MUBIS_AYRINTI === "1";
+function logAyrinti() { if (AYRINTI_LOG) console.log.apply(console, arguments); }
+
 // ------------------------------------------------------------
 // SUNUCU MODU (2.8.0): Windows disinda (Linux VPS) calisir.
 // - headless Chrome + --no-sandbox
@@ -15428,7 +15434,7 @@ const ISLER = {
           const postData = req.postData() || "";
           const maskeli = postData.replace(/(j_password|isyeri_sifre)=([^&]*)/g, "$1=***").replace(/\s+/g, " ");
           console.log(`[sgk-tani] POST ${res.url()} -> HTTP ${res.status()}`);
-          console.log(`[sgk-tani] POST icerigi: ${maskeli.substring(0, 500)}`);
+          logAyrinti(`[sgk-tani] POST icerigi: ${maskeli.substring(0, 500)}`);
           if (/loginldap/i.test(res.url())) {
             const govde = await res.text().catch(() => "");
             const temiz = govde.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/\s+/g, " ");
@@ -15514,7 +15520,7 @@ const ISLER = {
         console.log("[sgk-borc-sorgula] input yuklenmesi beklenen surede olmadi, yine de dene");
       }
       await new Promise((r) => setTimeout(r, 1500));
-      console.log("[sgk-borc-sorgula] sayfadaki inputlar:", JSON.stringify(await inputlariListele(), null, 2));
+      logAyrinti("[sgk-borc-sorgula] sayfadaki inputlar:", JSON.stringify(await inputlariListele(), null, 2));
       const doldurmaRaporu = await sayfadaDoldur(page, [
         { anahtar: "kullaniciAdi", desen: "kullan\u0131c\u0131 ad\u0131|kullanici adi|kullan\u0131c\u0131|kullanici|username|user", deger: kullaniciAdi },
         { anahtar: "sistemSifre", desen: "sistem \u015Fifresi|sistem sifresi|sistem \u015Fifre|sistem sifre|sistem", deger: sistemSifre },
@@ -15608,7 +15614,7 @@ const ISLER = {
         console.log("[sgk-borc-sorgula] page.type ile doldurulan:", typeSayisi);
       }
       await new Promise((r) => setTimeout(r, 500));
-      console.log("[sgk-borc-sorgula] doldurma sonrasi inputlar:", JSON.stringify(await inputlariListele(), null, 2));
+      logAyrinti("[sgk-borc-sorgula] doldurma sonrasi inputlar:", JSON.stringify(await inputlariListele(), null, 2));
       if (kullaniciEki) {
         try {
           const ekiSonuc = await page.evaluate((eki) => {
@@ -15679,7 +15685,7 @@ const ISLER = {
         console.log("[sgk-borc-sorgula] captcha bilgi hatasi:", e.message);
         return { ok: false, neden: "eval-hatasi" };
       }
-      console.log(`[sgk-borc-sorgula] captcha bilgi:`, JSON.stringify(captchaBilgi));
+      logAyrinti(`[sgk-borc-sorgula] captcha bilgi:`, JSON.stringify(captchaBilgi));
       if (!captchaBilgi.inputVar || !captchaBilgi.imgSrc && !captchaBilgi.canvasVar) {
         return { ok: false, neden: !captchaBilgi.inputVar ? "input-yok" : "resim-yok" };
       }
@@ -15755,7 +15761,7 @@ const ISLER = {
           gizliAlanlar: gizli
         };
       }).catch(() => null);
-      console.log(`[sgk-borc-sorgula] deneme ${deneme} gonderim oncesi form:`, JSON.stringify(formDurumu));
+      logAyrinti(`[sgk-borc-sorgula] deneme ${deneme} gonderim oncesi form:`, JSON.stringify(formDurumu));
       if (deneme === 1) {
         const jsBilgi = await page.evaluate(() => {
           const btn = document.querySelector('input[name="btnSubmit"], #buttonOK');
@@ -15767,7 +15773,7 @@ const ISLER = {
             popupSSK: typeof window.EBildirgeUygulamaPopupSSK === "function" ? window.EBildirgeUygulamaPopupSSK.toString().substring(0, 2e3) : "yok"
           };
         }).catch(() => null);
-        console.log("[sgk-borc-sorgula] buton JS bilgisi:", JSON.stringify(jsBilgi));
+        logAyrinti("[sgk-borc-sorgula] buton JS bilgisi:", JSON.stringify(jsBilgi));
       }
       await page.evaluate(() => {
         try {
@@ -16832,7 +16838,7 @@ const ISLER = {
         return sonuc;
       });
     }
-    console.log("[gib-borc-sorgula] sayfadaki inputlar:", JSON.stringify(await tumInputlariBul(), null, 2));
+    logAyrinti("[gib-borc-sorgula] sayfadaki inputlar:", JSON.stringify(await tumInputlariBul(), null, 2));
     async function iframeDoldur() {
       const frames = page.frames();
       let doldurulan = 0;
@@ -17003,7 +17009,7 @@ const ISLER = {
           imgSrc: img ? img.getAttribute("src") || img.src : null
         };
       });
-      console.log(`[gib-borc-sorgula] captcha bilgi:`, JSON.stringify(captchaBilgi));
+      logAyrinti(`[gib-borc-sorgula] captcha bilgi:`, JSON.stringify(captchaBilgi));
       if (!captchaBilgi.inputVar) return { ok: false, neden: "input-yok" };
       if (!captchaBilgi.imgSrc) return { ok: false, neden: "resim-yok", inputAdi: captchaBilgi.inputName };
       let base64 = await sayfaResimBase64Dom(page, captchaBilgi.imgSrc.substring(0, 60));
@@ -37535,7 +37541,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.492";
+var SURUM = "2.8.493";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

@@ -410,6 +410,9 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       const stopaj = Math.round(matrah * 20) / 100 // e-SMM GV stopaji sabit %20
       const satir = new Array(BASLIKLAR.length).fill('')
       satir[0] = 'GELİR'
+      // 2.8.496: Luca ici aktariminda KATEGORİ ZORUNLU — serbest meslek
+      // makbuzlari icin gecerli deger: "Serbest Meslek Fişleri"
+      satir[1] = 'Serbest Meslek Fişleri'
       satir[2] = 'SERBEST MESLEK MAKBUZU'
       satir[3] = f.tarih ? formatDateTR(f.tarih) : ''
       satir[4] = f.tarih ? formatDateTR(f.tarih) : ''

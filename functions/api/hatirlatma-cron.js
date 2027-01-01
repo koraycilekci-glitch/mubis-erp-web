@@ -122,8 +122,6 @@ function buAyinYukumlulukleri(client, Y, F) {
 
   if (profilAcik(profile, 'kdv', M).active) ekle('kdv', 'KDV Beyannamesi', M, MY, beyanSonGunu(Y, F, 28))
   if (profilAcik(profile, 'kdv2', M).active) ekle('kdv2', 'KDV-2 Beyannamesi', M, MY, beyanSonGunu(Y, F, 25))
-  const posetMd = profile.poset?.[M]
-  if (posetMd && posetMd.active !== false && posetMd.period !== 'yok') ekle('poset', 'Poşet Beyannamesi', M, MY, beyanSonGunu(Y, F, 25))
   if (profilAcik(profile, 'sgk', M).active) {
     ekle('sgk', 'SGK Bildirgesi', M, MY, beyanSonGunu(Y, F, 26))
     const sgkOdeme = sgkOdemeGunu(Y, F)
@@ -144,6 +142,12 @@ function buAyinYukumlulukleri(client, Y, F) {
       return mc.active && mc.period === '3aylik'
     })
     if (has3) ekle('muhtasar_3aylik', 'Muhtasar (3 Aylık) Beyannamesi', qStart, MY, beyanSonGunu(Y, F, 26))
+    // Poşet / GEKAP (3 aylık): profilde çeyrek SON ayı (M = F-1),
+    // son ödeme izleyen ayın son günü (tatilde ileri iş günü).
+    const posetMd = profile.poset?.[M]
+    if (posetMd && posetMd.active !== false && (posetMd.period === '3aylik' || posetMd.period === 'aylik')) {
+      ekle('poset', 'Poşet / GEKAP (3 Aylık) Beyannamesi', M, MY, sgkOdemeGunu(MY, M))
+    }
   }
 
   const geciciDonemler = {

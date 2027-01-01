@@ -176,10 +176,32 @@ export function getBeyanDeadline(year, month, day) {
   return date
 }
 
+// GEKAP / Poşet (3 aylık): çeyrek sonu ayı (Mart/Haziran/Eylül/Aralık) için
+// beyan ve ödemenin RESMİ son günü = izleyen ayın SON günü
+// (30 Nisan / 31 Temmuz / 31 Ekim / 31 Ocak); hafta sonu/tatilde ileri iş günü.
+export function getPosetSonOdeme(belongYear, qEndMonth) {
+  const y = Number(belongYear), m = Number(qEndMonth)
+  if (!Number.isInteger(y) || ![2, 5, 8, 11].includes(m)) return null
+  const filingY = m === 11 ? y + 1 : y
+  const filingM = (m + 1) % 12
+  const sonGun = new Date(filingY, filingM + 1, 0).getDate()
+  return getBeyanDeadline(filingY, filingM, sonGun)
+}
+
+export function posetSonOdemeTarihi(belongYear, qEndMonth) {
+  const date = getPosetSonOdeme(belongYear, qEndMonth)
+  if (!date) return ''
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
 // 2.8.456: Beyan türüne göre RESMİ son ödeme günü ('dd/mm/yyyy').
 // AI/PDF okuması fişteki "kabul/düzenleme tarihini" (ör. 18/12/2026) vade sanıp
 // yanlış yazabiliyor; mesaj ve kayıt bu takvim kuralını esas alır:
-//   KDV -> izleyen ayın 28'i, KDV2/Poşet -> 25'i, Muhtasar -> 26'sı,
+//   KDV -> izleyen ayın 28'i, KDV2 -> 25'i, Muhtasar -> 26'sı,
+//   Poşet/GEKAP -> çeyrek sonu ayının izleyen ayının son günü (3 aylık),
 //   SGK -> izleyen ayın son günü; hafta sonu/tatile denk gelirse ileri iş günü.
 export function resmiOdemeSonGunu(type, year, month) {
   const y = Number(year), m = Number(month)
@@ -191,7 +213,12 @@ export function resmiOdemeSonGunu(type, year, month) {
   if (t.includes('muhtasar')) date = getBeyanDeadline(izleyenYil, izleyenAy, 26)
   else if (t.includes('sgk')) date = getSgkOdemeGunu(izleyenYil, izleyenAy)
   else if (t === 'kdv') date = getBeyanDeadline(izleyenYil, izleyenAy, 28)
-  else if (t === 'kdv2' || t.includes('poset')) date = getBeyanDeadline(izleyenYil, izleyenAy, 25)
+  else if (t === 'kdv2') date = getBeyanDeadline(izleyenYil, izleyenAy, 25)
+  else if (t.includes('poset') || t.includes('gekap')) {
+    date = [2, 5, 8, 11].includes(m)
+      ? getPosetSonOdeme(y, m)
+      : getBeyanDeadline(izleyenYil, izleyenAy, 25) // eski aylık kayıtlar
+  }
   else return ''
   const d = String(date.getDate()).padStart(2, '0')
   const a = String(date.getMonth() + 1).padStart(2, '0')
@@ -304,6 +331,14 @@ export function getBeyanDeadlineByType(beyanType, year, month, mukellefTipi = 'c
     return null
   }
 
+  // Poşet / GEKAP (3 aylık): verilme ayı Nisan/Temmuz/Ekim/Ocak, son gün
+  // izleyen ayın son günü (30/31) — hafta sonu/tatilde ileri iş günü.
+  if (beyanType === 'poset' || beyanType === 'gekap') {
+    if (![3, 6, 9, 0].includes(month)) return null
+    const qEnd = (month + 11) % 12
+    return posetSonOdemeTarihi(month === 0 ? year - 1 : year, qEnd)
+  }
+
   if (specialDeadlines[beyanType]) {
     const special = specialDeadlines[beyanType]
     if (special.months.includes(month)) {
@@ -334,7 +369,7 @@ export function isBeyanActive(beyanType, month) {
   if (beyanType === 'gelir_vergi') {
     return month === 2
   }
-  if (beyanType === 'muhtasar_3aylik') {
+  if (beyanType === 'muhtasar_3aylik' || beyanType === 'poset' || beyanType === 'gekap') {
     return [3, 6, 9, 0].includes(month)
   }
   return true
@@ -373,6 +408,19 @@ export function getBeyanStorageKey(beyanType, filingYear, filingMonth) {
       belongYear,
       belongMonth: aitMonth,
       statusKey: `${belongYear}_${aitMonth}_${beyanType}`
+    }
+  }
+
+  if (beyanType === 'poset' || beyanType === 'gekap') {
+    // Çeyreklik poşet/GEKAP: verilme ayı Nisan/Temmuz/Ekim/Ocak (3/6/9/0),
+    // durum anahtarı çeyrek SON ayı (2/5/8/11) — AylıkBeyanTakip ile aynı.
+    if (![3, 6, 9, 0].includes(filingMonth)) return null
+    const qEnd = (filingMonth + 11) % 12
+    const belongYear = filingMonth === 0 ? filingYear - 1 : filingYear
+    return {
+      belongYear,
+      belongMonth: qEnd,
+      statusKey: `${belongYear}_${qEnd}_poset`
     }
   }
 
@@ -431,6 +479,7 @@ export function getBeyanAciklama(beyanType) {
     'kurumlar_vergi': 'Nisan 30',
     'gelir_vergi': 'Mart 31',
     'muhtasar_3aylik': 'Nisan 26, Temmuz 26, Ekim 26, Ocak 26',
+    'poset': 'Poşet / GEKAP (3 aylık): 30 Nisan, 31 Temmuz, 31 Ekim, 31 Ocak (hafta sonu/tatilde ileri iş günü)',
   }
   return aciklamalar[beyanType] || ''
 }

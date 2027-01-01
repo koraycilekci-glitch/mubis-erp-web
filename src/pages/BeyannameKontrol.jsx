@@ -49,8 +49,8 @@ const TUR_GRUPLARI = [
   { id: 'gelir-gecici', ad: 'Gelir Geçici Vergi', kodlar: ['GGECICI'], test: t => /ggec[ıi]c[ıi]|gelir.*ge[çc]ici|ge[çc]ici.*gelir/i.test(t) },
   { id: 'kurum-gecici', ad: 'Kurum Geçici Vergi', kodlar: ['KGECICI'], test: t => /kgec[ıi]c[ıi]|kurum.*ge[çc]ici|ge[çc]ici.*kurum/i.test(t) },
   { id: 'kurumlar', ad: 'Kurumlar/Gelir', kodlar: ['KURUMLAR', 'GELIR'], test: t => /kurumlar|gelir/.test(t) },
-  { id: 'poset', ad: 'Poşet', kodlar: [], test: t => /po[şs]et/.test(t) },
-  { id: 'diger', ad: 'Diğer', kodlar: [], test: t => !(/kdv\s*1|kdv\s*2|muhtasar|muhsgk|ge[çc]ici|kurumlar|gelir|po[şs]et/.test(t)) }
+  { id: 'poset', ad: 'Poşet / GEKAP', kodlar: [], test: t => /po[şs]et|gekap/.test(t) },
+  { id: 'diger', ad: 'Diğer', kodlar: [], test: t => !(/kdv\s*1|kdv\s*2|muhtasar|muhsgk|ge[çc]ici|kurumlar|gelir|po[şs]et|gekap/.test(t)) }
 ]
 
 export default function BeyannameKontrol() {
@@ -387,8 +387,11 @@ export default function BeyannameKontrol() {
       hucreler.push(`${minY}_0_kurumlar_vergi`)
     } else if (/gelir/.test(t)) {
       hucreler.push(`${minY}_0_gelir_vergi`)
-    } else if (/po[şs]et/.test(t)) {
-      hucreler.push(`${tekAy ? minY : +yil}_${(tekAy ? minM : +ay) - 1}_poset`)
+    } else if (/po[şs]et|gekap/.test(t)) {
+      // GEKAP/Poşet 3 aylık: durum anahtarı çeyrek SON ayıdır
+      // (Mart=2, Haziran=5, Eylül=8, Aralık=11) — AylıkBeyanTakip ile aynı.
+      const qEnd = Math.floor((minM - 1) / 3) * 3 + 2
+      hucreler.push(`${minY}_${qEnd}_poset`)
     }
     // damga vb. aylık takip karşılığı olmayan türler: bos
     return hucreler

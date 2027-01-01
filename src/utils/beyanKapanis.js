@@ -131,7 +131,9 @@ export function matrisBeyanAylari(type, month) {
     const d = geciciVergiDonemi(month)
     return d ? [...d.months] : []
   }
-  if (type === 'muhtasar_3aylik') {
+  if (type === 'muhtasar_3aylik' || type === 'poset' || type === 'gekap') {
+    // 3 aylık muhtasar ve GEKAP/Poşet: matris hücresi çeyrek SON ayındadır
+    // (Mart/Haziran/Eylül/Aralık), dönem o çeyreğin 3 ayıdır.
     return [2, 5, 8, 11].includes(month) ? [month - 2, month - 1, month] : []
   }
   return [month]

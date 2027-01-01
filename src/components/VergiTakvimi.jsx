@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Calendar, AlertTriangle, CheckCircle, Clock, Download, MessageCircle, Mail, X, FileText, RefreshCw, CreditCard } from 'lucide-react'
 import { getFormattedBeyanDeadline, getFormattedSgkOdemeGunu, getMonthName, getBeyanStorageKey } from '../utils/dateUtils'
+import { posetUcAylikMi } from '../utils/posetProfil'
 import { getTahakkukList, sumTahakkukTutar, oluTahakkukTemizle } from '../utils/tahakkukUtils'
 import { tahakkuklariKesfet, tahakkukDonemi } from '../services/documentService'
 import { supabase } from '../lib/supabase'
@@ -242,13 +243,23 @@ export default function VergiTakvimi({ clientId, beyanDurumlari: propBeyanDuruml
     if (month === 10) {
       specialItems.push({ id: 'gecici_vergi', name: 'Gecici Vergi (3. Donem)', day: 17, type: 'gecici_vergi' })
     }
+    // GEKAP / Poşet (3 aylık): profilde çeyrek SON ayı işaretliyse beyan ve
+    // ödeme izleyen ayın SON günü (30 Nisan / 31 Temmuz / 31 Ekim / 31 Ocak).
+    if ([3, 6, 9, 0].includes(month)) {
+      const qEnd = (month + 11) % 12
+      if (posetUcAylikMi(p.poset, qEnd)) {
+        specialItems.push({ id: 'poset', name: 'Poşet / GEKAP (3 Aylık)', lastDayOfMonth: true, type: 'poset' })
+      }
+    }
 
     const allItems = [...calendarItems, ...specialItems].map(i => {
       const dl = i.lastBusinessDay
         // 2.7.266: SGK odemesi hafta sonu/resmi tatile denk gelirse takip eden
         // ilk is gunune ILERI ertelenir (Ekim 2026: 31 Cumartesi -> 2 Kasim)
         ? getFormattedSgkOdemeGunu(year, month)
-        : getFormattedBeyanDeadline(year, month, i.day)
+        : i.lastDayOfMonth
+          ? getFormattedBeyanDeadline(year, month, new Date(year, month + 1, 0).getDate())
+          : getFormattedBeyanDeadline(year, month, i.day)
       const tahakkukInfo = getTahakkukStatus({ ...i, filingMonth: month, filingYear: year })
 
       return {

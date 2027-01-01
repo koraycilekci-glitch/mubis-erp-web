@@ -11,6 +11,7 @@ const HIZLI_BEYAN_SECENEKLERI = [
   { id: 'kdv2', label: 'KDV2', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
   { id: 'muhtasar', label: 'Muhtasar', options: [{ value: 'aylik', label: 'Aylık' }, { value: '3aylik', label: '3 Aylık' }, { value: 'ikisi', label: 'İkisi (Aylık + 3 Aylık)' }, { value: 'yok', label: 'Yok' }] },
   { id: 'sgk', label: 'SGK', options: [{ value: 'aylik', label: 'Var' }, { value: 'yok', label: 'Yok' }] },
+  { id: 'poset', label: 'Poşet / GEKAP (3 Aylık)', options: [{ value: '3aylik', label: '3 Aylık' }, { value: 'yok', label: 'Yok' }] },
 ]
 
 export function beyanSatiriOlustur(period) {
@@ -72,7 +73,7 @@ export default function ClientBeyanProfile() {
       { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
       ...sgkBeyanTipleri(clientData || {}, kayitliIsyerleri),
       { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
-      { id: 'poset', label: 'Poşet', icon: '🛍️' },
+      { id: 'poset', label: 'Poşet / GEKAP (3 Aylık)', icon: '🛍️' },
       { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
       { id: 'gelir_vergi', label: 'Gelir Vergisi', icon: '👤' },
     ]
@@ -94,7 +95,7 @@ export default function ClientBeyanProfile() {
       { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
       ...sgkBeyanTipleri(clientData || {}),
       { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
-      { id: 'poset', label: 'Poşet', icon: '🛍️' },
+      { id: 'poset', label: 'Poşet / GEKAP (3 Aylık)', icon: '🛍️' },
       { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
       { id: 'gelir_vergi', label: 'Gelir Vergisi', icon: '👤' },
     ]
@@ -165,6 +166,10 @@ export default function ClientBeyanProfile() {
         }
       } else if (beyan.id === 'muhtasar') {
         profile[beyan.id] = beyanSatiriOlustur(varsayilanAcikMi ? '3aylik' : 'yok')
+      } else if (beyan.id === 'poset') {
+        // GEKAP poşet beyanı çeyreklik ve opt-in: varsayılan kapalı,
+        // açıldığında yalnızca çeyrek SON ayı (Mart/Haziran/Eylül/Aralık) işaretlenir.
+        profile[beyan.id] = beyanSatiriOlustur('yok')
       } else if (beyan.id === 'kdv2' || beyan.id === 'sgk') {
         profile[beyan.id] = beyanSatiriOlustur(varsayilanAcikMi ? 'aylik' : 'yok')
       } else {
@@ -238,12 +243,22 @@ export default function ClientBeyanProfile() {
 
   // ✅ Aktif/Pasif değiştirme fonksiyonu
   const toggleActive = (beyanId, month) => {
+    if (beyanId === 'poset' && !UC_AYLIK_DONEM_AYLARI.includes(month)) return
     setBeyanProfile(prev => {
       const newProfile = { ...prev, [beyanId]: { ...(prev[beyanId] || {}) } }
       const current = newProfile[beyanId][month] || { period: 'aylik', active: true }
+      const yeniAktif = !current.active
+      let period = current.period || 'aylik'
+      if (beyanId === 'poset') {
+        // 3 aylık GEKAP: çeyrek sonu ayında açılır, kapanınca 'yok' olur
+        period = yeniAktif ? '3aylik' : 'yok'
+      } else if (yeniAktif && period === 'yok') {
+        period = 'aylik'
+      }
       newProfile[beyanId][month] = {
         ...current,
-        active: !current.active
+        period,
+        active: yeniAktif
       }
       return newProfile
     })
@@ -260,6 +275,7 @@ export default function ClientBeyanProfile() {
 
   // ✅ Periyot değiştirme fonksiyonu
   const handlePeriodChange = (beyanId, month, period) => {
+    if (beyanId === 'poset' && !UC_AYLIK_DONEM_AYLARI.includes(month)) return
     setBeyanProfile(prev => {
       const newProfile = { ...prev, [beyanId]: { ...(prev[beyanId] || {}) } }
       newProfile[beyanId][month] = {
@@ -376,6 +392,13 @@ export default function ClientBeyanProfile() {
       { value: 'aylik', label: 'Aylık' },
       { value: 'yok', label: 'Yok' }
     ]
+    if (beyanId === 'poset') {
+      // GEKAP poşet: yalnızca 3 aylık (çeyrek sonu ayı) veya yok
+      return [
+        { value: '3aylik', label: '3 Aylık' },
+        { value: 'yok', label: 'Yok' }
+      ]
+    }
     if (beyanId === 'gecici_vergi' || beyanId === 'edefter') {
       options.push({ value: '3aylik', label: '3 Aylık' })
     }
@@ -525,16 +548,18 @@ export default function ClientBeyanProfile() {
                     </td>
                     {months.map((_, monthIndex) => {
                       const data = beyanProfile[beyan.id]?.[monthIndex]
-                      const period = data?.period || 'aylik'
-                      const active = data?.active ?? true
+                      const posetDisi = beyan.id === 'poset' && !UC_AYLIK_DONEM_AYLARI.includes(monthIndex)
+                      const period = posetDisi ? 'yok' : (data?.period || (beyan.id === 'poset' ? '3aylik' : 'aylik'))
+                      const active = posetDisi ? false : (data?.active ?? true)
                       
                       return (
                         <td key={monthIndex} className="px-2 py-2 text-center">
                           <div className="flex items-center justify-center space-x-1">
                             <select
                               value={period}
+                              disabled={posetDisi}
                               onChange={(e) => handlePeriodChange(beyan.id, monthIndex, e.target.value)}
-                              className={`text-xs rounded-lg px-1.5 py-1 border ${getPeriodColor(period)} focus:outline-none focus:border-yellow-400 transition-colors w-full max-w-[70px]`}
+                              className={`text-xs rounded-lg px-1.5 py-1 border ${getPeriodColor(period)} focus:outline-none focus:border-yellow-400 transition-colors w-full max-w-[70px] ${posetDisi ? 'opacity-40 cursor-not-allowed' : ''}`}
                             >
                               {getPeriodOptions(beyan.id).map(opt => (
                                 <option key={opt.value} value={opt.value} title={opt.label}>
@@ -544,7 +569,13 @@ export default function ClientBeyanProfile() {
                             </select>
                             {/* ✅ Aktif/Pasif Butonu */}
                             <button
+                              disabled={posetDisi}
                               onClick={() => toggleActive(beyan.id, monthIndex)}
+                              className={`w-5 h-5 rounded-full transition-all flex items-center justify-center ${
+                                active 
+                                  ? 'bg-green-500 hover:bg-green-400 text-white' 
+                                  : 'bg-gray-600 hover:bg-gray-500 text-gray-300'
+                              } ${posetDisi ? 'opacity-30 cursor-not-allowed' : ''}`}
                               className={`w-5 h-5 rounded-full transition-all flex items-center justify-center ${
                                 active 
                                   ? 'bg-green-500 hover:bg-green-400 text-white' 
@@ -660,6 +691,10 @@ export default function ClientBeyanProfile() {
                       period = 'yok'
                       active = false
                     }
+                  } else if (beyan.id === 'poset') {
+                    // GEKAP: yalnızca çeyrek sonu aylarında 3 aylık olarak açılır
+                    active = UC_AYLIK_DONEM_AYLARI.includes(month)
+                    period = active ? '3aylik' : 'yok'
                   }
                   newProfile[beyan.id][month] = { period, active }
                 }

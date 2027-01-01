@@ -3,7 +3,8 @@
 // Son odeme gununden BIR GUN ONCE, secili musterilere o gune ait odemeleri
 // hatirlatan WhatsApp mesaji gonderir. Kalemler aylik beyan takibindeki
 // (beyan_profile) mükellefiyetlere gore belirlenir:
-//   KDV (ayin 28'i), KDV2 (25'i), aylik Muhtasar (26'si), Poset (25'i),
+//   KDV (ayin 28'i), KDV2 (25'i), aylik Muhtasar (26'si),
+//   Poset / GEKAP (3 aylık: çeyrek sonunu izleyen ayın son günü),
 //   Gecici Vergi (17'si), SGK Sigorta Primi (ay sonu), BAGKUR Primi (ay sonu,
 //   musteri kartinda BAGKUR = Var ise; beyan_durumlari._bagkur === true),
 //   Tecilli Tahsilat (tecilli_plan taksit vadesi gelen gun; musteri kartinda
@@ -30,7 +31,7 @@ export const KALEM_ETIKETLERI = {
   kdv: 'KDV',
   kdv2: 'KDV2',
   muhtasar: 'Muhtasar',
-  poset: 'Poşet',
+  poset: 'Poşet / GEKAP',
   gecici_vergi: 'Geçici Vergi',
   sgk: 'Sigorta Primi',
   bagkur: 'BAGKUR Primi',
@@ -161,7 +162,11 @@ export function ayinVadeleri(Y, F) {
   ekle('kdv', KALEM_ETIKETLERI.kdv, beyanSonGunu(Y, F, 28), M, MY)
   ekle('kdv2', KALEM_ETIKETLERI.kdv2, beyanSonGunu(Y, F, 25), M, MY)
   ekle('muhtasar', KALEM_ETIKETLERI.muhtasar, beyanSonGunu(Y, F, 26), M, MY)
-  ekle('poset', KALEM_ETIKETLERI.poset, beyanSonGunu(Y, F, 25), M, MY)
+  // Poşet / GEKAP (3 aylık): verilme ayı Nisan/Temmuz/Ekim/Ocak, son gün
+  // çeyrek sonu ayını izleyen ayın SON günü (30 Nisan/31 Temmuz/31 Ekim/31 Ocak).
+  if ([0, 3, 6, 9].includes(F)) {
+    ekle('poset', KALEM_ETIKETLERI.poset, sgkOdemeGunu(MY, M), M, MY)
+  }
   if (GECICI_DONEMLER[F]) {
     const gd = GECICI_DONEMLER[F]
     ekle('gecici_vergi', KALEM_ETIKETLERI.gecici_vergi, beyanSonGunu(Y, F, 17), gd.qEnd, Y + gd.yilFarki, { geciciDonem: gd.donem })
@@ -193,8 +198,10 @@ export function kalemGecerliMi(client, v) {
   }
   if (v.tur === 'muhtasar') return muhtasarAylikMi(profile.muhtasar, v.M)
   if (v.tur === 'poset') {
+    // 3 aylık GEKAP: profil işareti çeyrek SON ayındadır (2/5/8/11).
+    if (![2, 5, 8, 11].includes(v.M)) return false
     const md = profile.poset?.[v.M]
-    return !!(md && md.active !== false && md.period !== 'yok')
+    return !!(md && md.active !== false && (md.period === '3aylik' || md.period === 'aylik'))
   }
   return false
 }

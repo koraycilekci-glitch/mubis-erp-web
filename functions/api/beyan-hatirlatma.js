@@ -18,7 +18,7 @@ import { json, supabaseAdmin, normalizePhone, whatsappNumaralari, epostaAdresler
 const BEYAN_ETIKETLERI = {
   kdv: 'KDV Beyannamesi', kdv2: 'KDV-2 Beyannamesi', muhtasar: 'Muhtasar Beyannamesi',
   muhtasar_3aylik: 'Muhtasar (3 Aylık) Beyannamesi', sgk: 'SGK Bildirgesi',
-  gecici_vergi: 'Geçici Vergi Beyannamesi', poset: 'Poşet Beyannamesi',
+  gecici_vergi: 'Geçici Vergi Beyannamesi', poset: 'Poşet / GEKAP (3 Aylık) Beyannamesi',
   edefter: 'e-Defter Beratı', gelir_vergi: 'Gelir Vergisi Beyannamesi',
   kurumlar_vergi: 'Kurumlar Vergisi Beyannamesi', damga: 'Damga Vergisi Beyannamesi'
 }
@@ -103,10 +103,6 @@ function buAyinBeyanlari(client, Y, F) {
   // ---- AYLIK BEYANLAR (ait ay = M) ----
   if (profilAcik(profile, 'kdv', M).active) push('kdv', BEYAN_ETIKETLERI.kdv, M, MY, beyanSonGunu(Y, F, 28))
   if (profilAcik(profile, 'kdv2', M).active) push('kdv2', BEYAN_ETIKETLERI.kdv2, M, MY, beyanSonGunu(Y, F, 25))
-  const posetMd = profile.poset?.[M]
-  if (posetMd && posetMd.active !== false && posetMd.period !== 'yok') {
-    push('poset', BEYAN_ETIKETLERI.poset, M, MY, beyanSonGunu(Y, F, 25))
-  }
   if (profilAcik(profile, 'sgk', M).active) {
     push('sgk', BEYAN_ETIKETLERI.sgk, M, MY, beyanSonGunu(Y, F, 26), { odeme: sgkOdemeGunu(Y, F) })
   }
@@ -124,6 +120,12 @@ function buAyinBeyanlari(client, Y, F) {
       return mc.active && mc.period === '3aylik'
     })
     if (has3Aylik) push('muhtasar_3aylik', BEYAN_ETIKETLERI.muhtasar_3aylik, qStart, MY, beyanSonGunu(Y, F, 26))
+    // Poşet / GEKAP (3 aylık): profilde çeyrek SON ayı (M = F-1 = 2/5/8/11),
+    // durum anahtarı `${MY}_${M}_poset`, son ödeme izleyen ayın son günü.
+    const posetMd = profile.poset?.[M]
+    if (posetMd && posetMd.active !== false && (posetMd.period === '3aylik' || posetMd.period === 'aylik')) {
+      push('poset', BEYAN_ETIKETLERI.poset, M, MY, sgkOdemeGunu(MY, M))
+    }
   }
 
   // ---- GECICI VERGI: filing aylari Subat/Mayis/Agustos/Kasim ----

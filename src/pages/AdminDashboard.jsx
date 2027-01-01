@@ -32,6 +32,7 @@ import GoogleDriveUyari from '../components/GoogleDriveUyari'
 import EHacizOnayUyari from '../components/EHacizOnayUyari'
 import { useTema } from '../components/tema/TemaSarmalayici'
 import TemaBannerDekoru from '../components/tema/TemaBannerDekoru'
+import { posetUcAylikMi } from '../utils/posetProfil'
 
 // ── Beyan tipleri ve son tarih gunleri ──
 const BEYAN_TYPES = [
@@ -39,6 +40,7 @@ const BEYAN_TYPES = [
   { id: 'kdv2', label: 'KDV2', day: 25, color: 'rose' },
   { id: 'muhtasar', label: 'Muhtasar', day: 26, color: 'orange' },
   { id: 'muhtasar_3aylik', label: 'Muhtasar (3 Aylık)', day: 26, color: 'amber' },
+  { id: 'poset', label: 'Poşet / GEKAP (3 Aylık)', day: 31, color: 'emerald', months: [3, 6, 9, 0] },
   { id: 'sgk', label: 'SGK', day: 26, color: 'blue' },
   { id: 'gecici_vergi', label: 'Gecici Vergi', day: 17, color: 'purple', months: [1, 4, 7, 10] },
   { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', day: 30, color: 'indigo', months: [3] },
@@ -561,6 +563,14 @@ export default function AdminDashboard() {
           // 3 aylık muhtasarın anahtarı çeyreğin İLK ayıdır (örn. Eylül=8 -> 2026_9_muhtasar_3aylik)
           durumAy = beyanAyi - 2
           donemAylar = [durumAy, durumAy + 1, durumAy + 2]
+        } else if (beyanType.id === 'poset') {
+          // GEKAP/Poşet (3 aylık): profilde çeyrek SON ayı (2/5/8/11) işaretli,
+          // beyan/ödeme çeyreği izleyen ayın SON günü (30 Nisan/31 Temmuz/31 Ekim/31 Ocak).
+          const qEnd = (currentMonth + 11) % 12
+          durumAy = qEnd
+          durumYil = currentMonth === 0 ? currentYear - 1 : currentYear
+          donemAylar = [qEnd - 2, qEnd - 1, qEnd]
+          isActive = posetUcAylikMi(profile, qEnd)
         } else if (beyanType.id === 'kdv2') {
           // KDV2 opt-in: profilde o ay açık olmalı (Aylık Beyan Takip kuralı).
           const md = profile.kdv2?.[beyanAyi]
@@ -612,7 +622,9 @@ export default function AdminDashboard() {
         // Mükellef türü, dönem yılına göre belirlenir (Aylık Beyan Takip ile aynı).
         const deadlineDate = beyanType.id === 'edefter'
           ? getBeyanDeadline(currentYear, currentMonth, vergiMukellefTuru(client, durumYil) === 'gelir' ? 10 : 14)
-          : getBeyanDeadline(currentYear, currentMonth, beyanType.day)
+          : beyanType.id === 'poset'
+            ? getBeyanDeadline(currentYear, currentMonth, new Date(currentYear, currentMonth + 1, 0).getDate())
+            : getBeyanDeadline(currentYear, currentMonth, beyanType.day)
         const daysLeft = getDaysUntil(deadlineDate)
         // SGK odeme tarihi (son gunden ILERI ertelenmis is gunu) — kartta "Odeme:" olarak yazilir
         const odemeTarihi = beyanType.id === 'sgk'

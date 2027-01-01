@@ -18,6 +18,7 @@ import {
   getFormattedBeyanDeadline,
   getFormattedSgkOdemeGunu,
   resmiOdemeSonGunu,
+  posetSonOdemeTarihi,
   formatDateTimeTR,
   getMonthName,
   isResmiTatil
@@ -39,6 +40,7 @@ import { edefterAktifYil, edefterPeriyotYil, vergiMukellefTuru } from '../utils/
 import { tevkifatMi } from '../services/tevkifatService'
 import { edefterKontrolSonuclariniUygula } from '../services/edefterDurumSenkronService'
 import { muhtasarAylikMi, muhtasarUcAylikMi, muhtasarDonemiKapsar } from '../utils/muhtasarProfil'
+import { posetUcAylikMi, posetMukellefiMi } from '../utils/posetProfil'
 import { getVeriYedekleri, geriYukleVeriYedegi, yedekOzeti, yedekTarihi } from '../services/veriYedekService'
 
 /**
@@ -129,7 +131,7 @@ const GIB_TUR_TESTLERI = {
   gecici_vergi: t => /ge[çc]ici/.test(t),
   kurumlar_vergi: t => /kurumlar/.test(t),
   gelir_vergi: t => /gelir/.test(t),
-  poset: t => /po[şs]et/.test(t)
+  poset: t => /po[şs]et|gekap/.test(t)
 }
 
 // e-Defter listesinde kullanilan durum secenekleri. Beyan takipteki genel
@@ -382,7 +384,7 @@ export default function AylikBeyanTakip() {
     { id: 'muhtasar', label: 'Muhtasar', icon: '📄' },
     { id: 'sgk', label: 'SGK', icon: '🏥' },
     { id: 'gecici_vergi', label: 'Geçici Vergi', icon: '📊' },
-    { id: 'poset', label: 'Poşet', icon: '🛍️' },
+    { id: 'poset', label: 'Poşet (3 Aylık)', icon: '🛍️' },
     { id: 'kurumlar_vergi', label: 'Kurumlar Vergisi', icon: '🏢' },
     { id: 'gelir_vergi', label: 'Gelir Vergisi', icon: '👤' },
     { id: 'edefter', label: 'e-Defter', icon: '📓' },
@@ -627,7 +629,9 @@ export default function AylikBeyanTakip() {
       // Yillik beyanlarda (Gelir/Kurumlar Vergisi) donem etiketi tek ay gosterilir: "Mart 2026".
       const aitLabel = tekAy !== null
         ? getMonthName(tekAy)
-        : belongMonths.length === 1
+        : id === 'poset'
+          ? `${getMonthName(belongMonths[0] - 2)}-${getMonthName(belongMonths[0])}`
+          : belongMonths.length === 1
           ? getMonthName(belongMonths[0])
           : belongMonths.length <= 3
             ? belongMonths.map(m => getMonthName(m)).join(', ')
@@ -678,13 +682,22 @@ export default function AylikBeyanTakip() {
         getFormattedBeyanDeadline(filingY, filingM, 25))
     }
 
-    // Poset beyani — yalniz profilde O AY icin acilmis musterilerde gorunur
-    // (opt-in tur; profil anahtari hic yoksa beyan olusturulmaz)
-    const posetMd = profile.poset?.[M]
-    if ((posetMd && posetMd.active !== false && posetMd.period !== 'yok') || kapanmisBeyanGoster('poset', [M], Y)) {
-      addResult('poset', 'Poşet', '🛍️', [M], Y,
-        getFormattedBeyanDeadline(filingY, filingM, 25),
-        `${getMonthName(filingM)} ${filingY}`)
+    // ===== POŞET / GEKAP (3 AYLIK) =====
+    // Profilde çeyrek SON ayı (Mart/Haziran/Eylül/Aralık) işaretlidir.
+    // 3 aylık muhtasar gibi satır çeyreğin HER ayında üretilir; durum anahtarı
+    // çeyrek sonu ayıdır (örn. 2026_2_poset) — matris ve GİB aktarımıyla aynı.
+    // Beyan ve ödeme izleyen ayın SON günü (30 Nisan / 31 Temmuz / 31 Ekim / 31 Ocak).
+    const qStart = Math.floor(M / 3) * 3
+    const qMonths = [qStart, qStart + 1, qStart + 2]
+    const qEnd = qStart + 2
+    const qFilingM = (qEnd + 1) % 12
+    const qFilingY = qEnd === 11 ? Y + 1 : Y
+    const posetSonOdeme = posetSonOdemeTarihi(Y, qEnd)
+    const posetKapandi = beyanDonemiKapandi(client, 'poset', Y, qMonths) || beyanDonemiAcilmadi(client, Y, qMonths)
+    const posetBaskaDonemAktif = posetKapandi && !!profile.poset && Object.values(profile.poset).some(md => md && md.active !== false && md.period !== 'yok')
+    if (posetUcAylikMi(profile, qEnd) || posetBaskaDonemAktif) {
+      addResult('poset', 'Poşet (3 Aylık)', '🛍️', [qEnd], Y,
+        posetSonOdeme, `${getMonthName(qFilingM)} ${qFilingY}`, posetSonOdeme)
     }
 
     // SGK - bildirge muhtasar ile birlikte verilir: son beyan zamanı her ayin
@@ -730,10 +743,8 @@ export default function AylikBeyanTakip() {
     //    (Q4 -> Ocak Y+1, 26'sı).
     const muhtasarGecmisDurumlari = client.beyanDurumlari || {}
     const gecmisDurumVar = (key) => typeof muhtasarGecmisDurumlari[key] === 'string' && muhtasarGecmisDurumlari[key].trim()
-    const qStart = Math.floor(M / 3) * 3
-    const qMonths = [qStart, qStart + 1, qStart + 2]
-    const qFilingM = (qStart + 3) % 12
-    const qFilingY = qStart >= 9 ? Y + 1 : Y
+    // qStart / qMonths / qFilingM / qFilingY yukarıda POŞET / GEKAP bloğunda hesaplandı
+    // (qFilingM = çeyrek sonu ayını izleyen ay: Nisan/Temmuz/Ekim/Ocak).
 
     // 1) AYLIK MUHTASAR satırı — yalnız profilde o ay aylık/ikisi ise.
     // (Eski hatalı kayıtlardan kalan `_muhtasar` verisi 3 aylık mükellefte
@@ -3201,7 +3212,7 @@ export default function AylikBeyanTakip() {
             // (Şubat, Mayıs, Ağustos, Kasım). 4. dönem önceki yılın
             // Ekim-Aralık dönemidir.
             if (tur === 'gecici_vergi' && matrisBeyanAylari(tur, m).length === 0) continue
-            if (tur === 'muhtasar_3aylik' && ![2, 5, 8, 11].includes(m)) continue
+            if ((tur === 'muhtasar_3aylik' || tur === 'poset') && ![2, 5, 8, 11].includes(m)) continue
             // 2.7.582: yillik beyanlar (Kurumlar/Gelir) "Tum Beyanlar" matrisinde
             // yalniz kendi beyan ayinda gorunur — Ocak-Aralik boyunca tekrarlanmaz
             if (!yillikBeyanBuAyGosterilirMi(tur, m)) continue
@@ -3222,11 +3233,10 @@ export default function AylikBeyanTakip() {
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
-            // Poset beyani yalniz profilde ACILMIS musterilerde gorunur
-            // (profil anahtari hic yoksa beyan yok sayilir — opt-in tur)
+            // GEKAP/Poşet (3 aylık): çeyrek sonu ayında profilde açık olan müşterilerde görünür
+            // (profil anahtarı hiç yoksa beyan yok sayılır — opt-in tür)
             if (tur === 'poset') {
-              const mp = c.beyanProfile?.poset?.[m]
-              if (!mp || mp.active === false || mp.period === 'yok') continue
+              if (!posetUcAylikMi(c.beyanProfile, m)) continue
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
@@ -3267,7 +3277,7 @@ export default function AylikBeyanTakip() {
         const hucreAktif = (c, m) => {
           // Gecici vergi (3 aylik) ve yillik beyanlar (Gelir/Kurumlar -> sadece
           // Mart) icin ay disi hucre acilmaz.
-          if ((mType === 'gecici_vergi' || yillikBeyanTekAyi(mType) !== null) && matrisBeyanAylari(mType, m).length === 0) return false
+          if ((mType === 'gecici_vergi' || mType === 'poset' || yillikBeyanTekAyi(mType) !== null) && matrisBeyanAylari(mType, m).length === 0) return false
           // 2.7.579: Muhtasar donem gecisi — musteri bazi aylarda aylik, bazi
           // ceyreklerde 3aylik olabilir. 3aylik hucre, ceyregin HERHANGI bir ayi
           // profilde '3aylik' ise aktiftir (tablo görünümüyle ayni kural).
@@ -3298,11 +3308,11 @@ export default function AylikBeyanTakip() {
             : dnmAylar && dnmAylar.length
               ? dnmAylar[dnmAylar.length - 1]
               : m
+          // GEKAP/Poşet (3 aylık): yalnızca çeyrek sonu ayında profil işaretliyse aktif
+          if (mType === 'poset') return posetUcAylikMi(c.beyanProfile, m)
           const md = c.beyanProfile?.[mType]?.[profilAyi]
           if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false
-          // Poset: profil anahtari hic yoksa da PASIF sayilir (opt-in tur)
-          if (mType === 'poset' && !md) return false
           return true
         }
         const matrisRows = clients.filter(c => {
@@ -3327,14 +3337,8 @@ export default function AylikBeyanTakip() {
           // Kurumlar/Gelir: mukellef turu (tax_type, yedek sinif yili) eslesmeli
           if (mType === 'kurumlar_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'kurumlar') return false
           if (mType === 'gelir_vergi' && vergiMukellefTuru(c, selectedYear - 1) !== 'gelir') return false
-          // Poset: yalniz profilde en az bir ay acik olan musteriler listelenir
-          if (mType === 'poset') {
-            const posetVar = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some(m => {
-              const mp = c.beyanProfile?.poset?.[m]
-              return mp && mp.active !== false && mp.period !== 'yok'
-            })
-            if (!posetVar) return false
-          }
+          // GEKAP/Poşet: yalniz çeyrek sonu aylarından en az biri açık olan müşteriler listelenir
+          if (mType === 'poset' && !posetMukellefiMi(c.beyanProfile?.poset)) return false
           // KDV2: yalniz en az bir ay profilde secili veya o ay tevkifatli alis
           // faturasi olan musteriler listelenir (opt-in tur).
           if (mType === 'kdv2') {

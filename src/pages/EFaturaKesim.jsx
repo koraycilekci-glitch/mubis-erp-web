@@ -869,11 +869,16 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       // olusturma zamani korunur, guncelleme zamani eklenir.
       const eski = duzeltmeKey ? taslaklar.find(t => t.key === duzeltmeKey) : null
       const key = duzeltmeKey || `${taslakOnek}${Date.now()}`
+      // 2.8.490: "Faturayı kesen" (SMM) bilgisi YALNIZ e-SMM makbuzunda
+      // saklanır. e-Fatura/e-Arşiv'de satıcı müşterinin kendisidir; taslağa
+      // SMM yazılınca listede "Faturayı kesen: AZİZ KORAY ÇİLEKCİ" görünüyordu.
+      // Eski taslaktan gelen satici da bu türlerde temizlenir.
+      const { satici: _eskiSatici, ...formTemiz } = form
       const payload = {
         tur, durum, olusturma: eski?.olusturma || new Date().toISOString(),
         ...(duzeltmeKey ? { guncelleme: new Date().toISOString() } : {}),
         client_id: efektifClientId,
-        fatura: { ...form, ...(faturaKesen ? { satici: faturaKesen } : {}), kalemler: form.kalemler.map(k => tur === 'esmm'
+        fatura: { ...formTemiz, ...(tur === 'esmm' && faturaKesen ? { satici: faturaKesen } : {}), kalemler: form.kalemler.map(k => tur === 'esmm'
           ? { ...k, ...esmmSatirHesap(k) }
           : (() => { const h = satirHesap(k); return { ...k, matrah: h.matrah, kdvTutar: h.kdv } })()) },
         toplamlar: tur === 'esmm' ? esmmToplamlar : toplamlar
@@ -1086,10 +1091,11 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       })
       return
     }
+    const { satici: _eskiSatici2, ...formTemiz2 } = form
     const payload = {
       key, tur, durum: 'gib_bekliyor', olusturma: new Date().toISOString(),
       client_id: efektifClientId,
-      fatura: { ...form, kalemler: form.kalemler.map(k => { const h = satirHesap(k); return { ...k, matrah: h.matrah, kdvTutar: h.kdv } }) },
+      fatura: { ...formTemiz2, ...(tur === 'esmm' && faturaKesen ? { satici: faturaKesen } : {}), kalemler: form.kalemler.map(k => { const h = satirHesap(k); return { ...k, matrah: h.matrah, kdvTutar: h.kdv } }) },
       toplamlar
     }
     // e-Imza: once "e-imza'yi bilgisayara takin" uyarisi; TAMAM ile akis
@@ -1199,7 +1205,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
       aliciIlce: t.fatura.aliciIlce || t.fatura.ilce || ''
     })
     setMesaj({ tip: 'ok', metin: `Taslak yüklendi (${new Date(t.olusturma || '').toLocaleString('tr-TR')}) — düzeltme modu: Kaydet aynı taslağın üzerine yazar.` })
-    if (t.fatura?.satici) setFaturaKesen(t.fatura.satici)
+    if (t.tur === 'esmm' && t.fatura?.satici) setFaturaKesen(t.fatura.satici)
     setDuzeltmeKey(t.key)
   }
 
@@ -1912,7 +1918,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
                       <span className="text-yellow-400 ml-2">· {fmt(t.tur === 'esmm' ? (t.toplamlar?.netTahsilat || 0) : (t.toplamlar?.genel || 0))} {t.fatura?.paraBirimi || 'TL'}</span>
                       {t.durum === 'gib_bekliyor' && <span className="ml-2 px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400 text-xs">GİB kuyrukta</span>}
                       {t.durum === 'gib_dolduruldu' && <span className="ml-2 px-2 py-0.5 rounded-full bg-teal-400/20 text-teal-300 text-xs">GİB'de dolduruldu</span>}
-                      {t.fatura?.satici?.unvan && (
+                      {t.tur === 'esmm' && t.fatura?.satici?.unvan && (
                         <span className="block text-[11px] text-teal-300/80 mt-0.5">Faturayı kesen: {t.fatura.satici.unvan}{t.fatura.satici.kimlik ? ` · ${t.fatura.satici.kimlik}` : ''}</span>
                       )}
                       </div>

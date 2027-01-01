@@ -375,7 +375,7 @@ export default function FaturaSorgulama() {
               setTopluMesaj(onEk + "Luca'da sorgulaniyor (GİB isleminin bitmesi bekleniyor)...")
               try {
                 const sonuc = await efaturaSorgula({
-                  client: clientArg, yardimciKaynak: 'sunucu',
+                  client: clientArg,
                   yil: topluYil || new Date().getFullYear(),
                   ay: topluAy || '',
                   sorguTip: tur,
@@ -467,7 +467,7 @@ export default function FaturaSorgulama() {
               const onEkD = `${ad} - ${turAd}${yonEtiket}: `
               setTopluMesaj(onEkD + "Luca'daki hazır faturalar indiriliyor (sorgu yapılmaz)...")
               const res = await efaturaSorgula({
-                client: clientArg, yardimciKaynak: 'sunucu',
+                client: clientArg,
                 yil: topluYil || new Date().getFullYear(),
                 ay: topluAy || '',
                 sorguTip: tur,

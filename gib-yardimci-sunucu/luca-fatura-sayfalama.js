@@ -187,16 +187,38 @@ function arsiviDogrula(bytes, records) {
       candidates.push({ stem: path.basename(leaf.name.replace(/\\/g, "/"), path.extname(leaf.name)).toUpperCase() });
     }
   }
+  // performans: arsiv eşleştirmesini O(kayıt × aday) yerine O(kayıt + aday)
+  // yapar; 1000+ faturalı Luca ZIP'lerinde lineer taramayı önler (sonuç aynı).
+  const xmlByNo = new Map(), stemByNo = new Map(), byEttn = new Map(), noCounts = new Map();
+  const ekle = (map, anahtar, aday) => {
+    if (!anahtar) return;
+    const liste = map.get(anahtar);
+    if (liste) liste.push(aday); else map.set(anahtar, [aday]);
+  };
+  for (const candidate of candidates) {
+    if (candidate.stem) {
+      ekle(stemByNo, candidate.stem, candidate);
+      ekle(byEttn, comparable(candidate.stem), candidate);
+    } else {
+      ekle(xmlByNo, candidate.no, candidate);
+      ekle(byEttn, comparable(candidate.ettn || candidate.stem), candidate);
+    }
+  }
+  for (const record of records) {
+    const no = record.no.toUpperCase();
+    noCounts.set(no, (noCounts.get(no) || 0) + 1);
+  }
   const tani = { dosya: leaves.length, xml: leaves.filter((leaf) => /\.xml$/i.test(leaf.name)).length, aday: candidates.length, numaraUyusmazligi: 0, uuidUyusmazligi: 0, adayBulunamadi: 0 };
   const missing = records.filter((record) => {
     const no = record.no.toUpperCase();
-    const matches = candidates.some((candidate) => {
-      if (candidate.stem) return record.ettn && comparable(candidate.stem) === comparable(record.ettn) || candidate.stem === no && records.filter((other) => other.no.toUpperCase() === no).length === 1;
-      return candidate.no === no && (!(candidate.ettn && record.ettn) || comparable(candidate.ettn) === comparable(record.ettn));
-    });
+    const recordEttn = record.ettn ? comparable(record.ettn) : "";
+    const xmls = xmlByNo.get(no) || [];
+    const matches = xmls.some((candidate) => !(candidate.ettn && record.ettn) || comparable(candidate.ettn) === comparable(record.ettn))
+      || (stemByNo.get(no) && noCounts.get(no) === 1)
+      || Boolean(recordEttn && (byEttn.get(recordEttn) || []).some((candidate) => candidate.stem && comparable(candidate.stem) === recordEttn));
     if (matches) return false;
-    if (candidates.some((candidate) => candidate.no === no)) tani.uuidUyusmazligi++;
-    else if (record.ettn && candidates.some((candidate) => comparable(candidate.ettn || candidate.stem) === comparable(record.ettn))) tani.numaraUyusmazligi++;
+    if (xmls.length) tani.uuidUyusmazligi++;
+    else if (recordEttn && (byEttn.get(recordEttn) || []).length) tani.numaraUyusmazligi++;
     else tani.adayBulunamadi++;
     return true;
   });
@@ -303,7 +325,9 @@ async function iptalItirazSorgula({ frame, menu, bas, bit, records, iptal, log, 
       if (parsed) { result = parsed; takipFrame = candidate; break; }
     }
     if (result) break;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // performans: 1 sn -> 2 sn aralik (20 dk ust sinir ve tüm sonuçların
+    // okunması korunur; gereksiz frame evaluate sayısı yarıya iner).
+    await new Promise((resolve) => setTimeout(resolve, 2000));
   }
   if (!result) throw new Error("Luca iptal/itiraz sorgusunun tüm faturalar için tamamlandığı doğrulanamadı; indirme başlatılmadı.");
   await takipFrame.evaluate(iptalTakipEkrani, "kapat");
@@ -530,11 +554,11 @@ async function sayfalariIndir({ frame, menu, bas, bit, indir, log, iptal, ilerle
           if (!/^onaylandı[.!]?$/i.test(status)) throw new Error("Luca fatura onay durumu doğrulanamadı; indirme başlatılmadı.");
           return true;
         });
-        // 2.8.462: paket boyutu 500 -> 25. Luca gorunur toplu indirmede her
-        // faturayi TEK TEK hazirlar (~2-3 sn basarili, hatali faturada ~100 sn);
-        // kucuk paketler ilerlemeyi ve hata izolasyonunu saglar.
-        for (let offset = 0; offset < indirilecek.length; offset += 25) {
-          await recover(indirilecek.slice(offset, offset + 25));
+        // 2.8.462: paket boyutu 500 -> 25'ti. performans: 25 -> 50 (paket
+        // secimi/hazirlik turu sayisi yariya iner). Hata izolasyonu korunur:
+        // recover eksik faturalari missingNos ile ayirir veya ikili boler.
+        for (let offset = 0; offset < indirilecek.length; offset += 50) {
+          await recover(indirilecek.slice(offset, offset + 50));
         }
       }
     }

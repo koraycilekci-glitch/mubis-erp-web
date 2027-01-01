@@ -1054,7 +1054,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
   ilerle('indirme', 0)
   const yeniDosyalar = []
   const baslangic = Date.now()
-  let bosTur = 0
+  let sonDosyaZamani = baslangic
   // 2.7.468: listele hatasi toleransi — yardimci is hâlâ mesgalse/cevap
   // vermezse catch-continue donguyu 6 dakikalik ust sinira kadar dolduruyor
   // ve her tur+yon arasinda ~6 dk "cok bekliyor" oluyordu (19.10.2026
@@ -1073,7 +1073,10 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
     }
   }
   while (!beklenenDosyalar && Date.now() - baslangic < 6 * 60 * 1000) {
-    await new Promise(r => setTimeout(r, 6000))
+    // performans: ilk 30 sn 2 sn, sonrasinda 3 sn aralik (eski 6 sn sabit
+    // aralik her tur+yon arasina ortalama 3-10 sn gereksiz gecikme ekliyordu).
+    // Cikis esikleri SURE bazinda korunur (12 sn / 48 sn sessizlik).
+    await new Promise(r => setTimeout(r, Date.now() - baslangic < 30 * 1000 ? 2000 : 3000))
     let simdi = []
     try {
       simdi = await gibDosyalariListele(etkilenenKaynak)
@@ -1096,14 +1099,13 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
     }
     if (yeniDosyalar.length > 0) ilerle('indirme', Math.min(30, 3 + yeniDosyalar.length), { dosyaSayisi: yeniDosyalar.length })
     if (eklenen === 0) {
-      bosTur++
-      // 2 bos tur (12 sn) hic dosya inmeden indirme bitti sayilir; tek tur
-      // yetmez — Luca toplu indirmede paketler arasi 6-12 sn sessizlik
-      // olabiliyor ve erken break yarim liste birakiyordu.
-      if (yeniDosyalar.length > 0 && bosTur >= 2) break
-      if (yeniDosyalar.length === 0 && bosTur >= 8) break // hic inmedi
+      // 12 sn sessizlik = indirme bitti; tek-iki tur yetmez — Luca toplu
+      // indirmede paketler arasi 6-12 sn sessizlik olabiliyor ve erken break
+      // yarim liste birakiyordu. Hic dosya inmediyse 48 sn beklenir.
+      if (yeniDosyalar.length > 0 && Date.now() - sonDosyaZamani >= 12000) break
+      if (yeniDosyalar.length === 0 && Date.now() - baslangic >= 48000) break // hic inmedi
     } else {
-      bosTur = 0
+      sonDosyaZamani = Date.now()
     }
   }
 
@@ -1121,7 +1123,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
     const bekBaslangic = Date.now()
     let pdfBeklemeHata = 0
     while (Date.now() - bekBaslangic < 180 * 1000 && pdfBekleyenVar()) {
-      await new Promise(r => setTimeout(r, 4000))
+      await new Promise(r => setTimeout(r, 2000))
       try {
         (await gibDosyalariListele(etkilenenKaynak)).forEach(d => {
           if (/\.pdf$/i.test(d.ad) && dosyaDegistiMi(oncekiSet, d) && !yeniDosyalar.some(x => x.ad === d.ad)) yeniDosyalar.push(d)
@@ -1129,7 +1131,7 @@ export async function dosyalariMubisYukle({ client, yil, ay, sorguTip = 'efatura
         pdfBeklemeHata = 0
       } catch {
         pdfBeklemeHata++
-        if (pdfBeklemeHata >= 15) break // ~1 dk ust uste hata — bekleme birakin
+        if (pdfBeklemeHata >= 20) break // ~40 sn ust uste hata — bekleme birakin
       }
     }
   }

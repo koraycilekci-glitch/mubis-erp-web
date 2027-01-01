@@ -419,11 +419,14 @@ async function sunucuyaIsGonder(isAdi, params = {}, zamanAsimiMs = 10 * 60 * 100
   while (!yerelYedegeDus && Date.now() - t0 < zamanAsimiMs) {
     if (iptalEdildiMi()) return iptalSonucu()
     if (adimZamanAsimi()) return zamanAsimiSonucu()
-    await new Promise(r => setTimeout(r, 3000))
+    // performans: durum yoklamasi 3 sn -> 2 sn; VPS yuk altinda 15 sn
+    // status timeout'u gereksiz "islem takibi suresinde tamamlanmadi"
+    // uretiyordu (devre kesici ve adim zaman asimlari korunur).
+    await new Promise(r => setTimeout(r, 2000))
     if (iptalEdildiMi()) return iptalSonucu()
     let j1 = null
     try {
-      const r1 = await yardimciFetch(`/api/yardimci/is-sonuc?id=${encodeURIComponent(isId)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(15000) })
+      const r1 = await yardimciFetch(`/api/yardimci/is-sonuc?id=${encodeURIComponent(isId)}`, { headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(30000) })
       j1 = await r1.json().catch(() => null)
       if (r1.status === 404) return { ok: false, reason: isAdi === 'iptal-itiraz-sorgula' ? 'Luca işlemi devam ediyor olabilir; iş sonucu bulunamadı. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.' : 'VPS_IS_BULUNAMADI' }
       if ([401, 403, 503].includes(r1.status)) return { ok: false, reason: isAdi === 'iptal-itiraz-sorgula' ? 'Luca işlemi devam ediyor olabilir; iş durumuna erişilemiyor. İşlem Takip penceresini kontrol etmeden yeniden sorgulamayın.' : j1?.error || `HTTP ${r1.status}` }
@@ -595,8 +598,15 @@ export async function gibLucaSorguDurdur(kaynak = 'otomatik', tumu = false) {
           yardimciFetch(`${YARDIMCI_BASE()}/is-durdur${ek}`, { method: 'POST', headers: yardimciBasliklar(), signal: AbortSignal.timeout(5000) }),
           yardimciFetch(`/api/yardimci/is-durdur${ek}`, { method: 'POST', headers: sunucuZorunluBasliklar(), signal: AbortSignal.timeout(5000) })
         ]
-  const yanitlar = await Promise.allSettled(istekler)
-  return yanitlar.some(r => r.status === 'fulfilled' && r.value.ok)
+  const yanitlar = await Promise.allSettled(istekler.map(async (istek) => {
+    const r = await istek
+    if (!r.ok) return false
+    // Sunucu HTTP 200 + {success:false}/{ok:false} dondurebildigi icin
+    // yalnizca HTTP durumuna bakmak yanlis "durduruldu" algisi veriyordu.
+    const govde = await r.json().catch(() => null)
+    return !govde || (govde.success !== false && govde.ok !== false)
+  }))
+  return yanitlar.some(r => r.status === 'fulfilled' && r.value === true)
 }
 
 export async function gibYardimciIleDoldur(bilgi) {

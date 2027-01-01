@@ -34433,7 +34433,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.494";
+var SURUM = "2.8.495";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {
@@ -34935,7 +34935,7 @@ async function guncellemeKontrolEt() {
     const enYeni = String(j.surum || "").trim();
     const notlar = Array.isArray(j.notlar) ? j.notlar : [];
     if (!enYeni) return { ok: false, error: "surum-bilinmiyor" };
-    return { ok: true, enYeni, guncelVar: surumKiyaslaNumara(enYeni, SURUM) > 0, notlar };
+    return { ok: true, enYeni, guncelVar: surumKiyaslaNumara(enYeni, SURUM) > 0, notlar, sha256: String(j.zip_sha256 || "").trim() };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -35046,6 +35046,18 @@ async function guncelleUygula(kaynak, zorla = false) {
       }
     }
     if (!indirildi) throw new Error("zip indirme 3 denemede basarisiz");
+    // 2.8.495: zip sha256 dogrulamasi — helper-surum.json zip_sha256 iceriyorsa
+    // (içermiyorsa eski surumlarla uyum icin atlanir) hash tutmazsa indirme
+    // bozuk/degistirilmis sayilir ve guncelleme HIC baslatilmaz.
+    if (kontrol.sha256) {
+      const cryptoMod = require("crypto");
+      const hash = cryptoMod.createHash("sha256").update(fs.readFileSync(zipPath)).digest("hex").toLowerCase();
+      if (hash !== kontrol.sha256.toLowerCase()) {
+        try { fs.rmSync(tmpKlasor, { recursive: true, force: true }); } catch { }
+        throw new Error("zip sha256 eslesmedi — indirme bozuk veya dosya degistirilmis, guncelleme iptal");
+      }
+      logla("zip sha256 dogrulandi");
+    }
     durumYaz("aciliyor");
     const tarExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
     if (fs.existsSync(tarExe)) {
@@ -35082,6 +35094,27 @@ async function guncelleUygula(kaynak, zorla = false) {
       } catch {
       }
       throw new Error("exe kopyalanamadi (15 deneme) \u2014 eski surum calismaya devam ediyor");
+    }
+    // 2.8.495: zip'teki YARDIMCI dosyalar da taşınır (eskiden yalnız exe
+    // kopyalanırdı; tesseract wasm/worker ve butunluk.json eski kalırdı).
+    // butunluk.json EN SON kopyalanır ki manifest ile dosyalar tutarlı kalsın;
+    // açılamayan (AV meşgul) dosya 5 denemeden sonra atlanır ve loglanır.
+    try {
+      const tasi = fs.readdirSync(cikarmaKlasoru).filter((ad) => !/\.exe$/i.test(ad));
+      tasi.sort((a, b) => (String(a) === "butunluk.json" ? 1 : 0) - (String(b) === "butunluk.json" ? 1 : 0));
+      for (const ad of tasi) {
+        let tamam = false;
+        for (let deneme = 1; deneme <= 5 && !tamam; deneme++) {
+          try { fs.copyFileSync(path.join(cikarmaKlasoru, ad), path.join(KOK_DIZIN, ad)); tamam = true; }
+          catch (e) {
+            if (deneme === 5) logla("yardimci dosya kopyalanamadi (" + ad + "): " + (e.code || e.message));
+            else await new Promise((r) => setTimeout(r, 700));
+          }
+        }
+      }
+      logla("yardimci dosyalar guncellendi (" + tasi.length + " dosya)");
+    } catch (e) {
+      logla("yardimci dosya tasima hatasi: " + (e && e.message));
     }
     durumYaz("baslatiliyor");
     logla("http portu kapatiliyor");

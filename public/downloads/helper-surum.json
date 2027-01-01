@@ -1,6 +1,14 @@
-{
-  "surum": "2.8.484",
-  "notlar": [
-    "Dijital Vergi Dairesi, e-Bildirge ve e-BildirgeV2 sayfaları MUBİS içindeki canlı tarayıcı panelinde açılabilir; giriş bilgileri ve güvenlik kodu otomatik doldurulur, gerekirse sayfa panelden elle kullanılabilir."
-  ]
+﻿{
+    "surum":  "2.8.491",
+    "notlar":  [
+                   "İndirme \"Farklı Kaydet\" konum sorusu: profil tercihi logu düzeltildi; manuel indirmelerde konum sorma (prompt_for_download) varsayılanı korunur.",
+                   "e-Arşiv toplu doldurmada satır doldurma retry: \"alan bulunamadı/faturada boş\" gibi yapısal eksikler için gereksiz 3 tekrar kaldırıldı (2. satıra geçiş gecikmesi düzeldi).",
+                   "e-Ä°mza imzalama aracÄ± (EFaturaWebSocket.jnlp) artÄ±k .jnlp dosya iliÅŸkisiyle otomatik aÃ§Ä±lÄ±r (GÄ°B\u0027e GÃ¶nder sonrasÄ± elle Ã§alÄ±ÅŸtÄ±rmak gerekmez); aÃ§Ä±lmazsa javaws/jp2launcher yedekleri denenir.",
+                   "Otomatik gÃ¶nderim dÃ¼zeltmesi: OluÅŸtur tek kez tÄ±klanÄ±r (Ã§ift tÄ±klama GÄ°B \"Teknik hata oluÅŸtu\" veriyordu); Tamam penceresi tek kez kapatÄ±lÄ±r; otomatik akÄ±ÅŸta Ä°ptal dÃ¼ÄŸmesi kalan faturalarÄ± durdurur.",
+                   "e-Fatura/e-ArÅŸiv/e-SMM toplu gÃ¶nderim: \"Otomatik gÃ¶nder\" seÃ§eneÄŸi eklendi â€” her faturada (OluÅŸtur) ve aÃ§Ä±lan (Tamam) penceresi otomatik basÄ±lÄ±r, sÄ±radaki faturaya geÃ§ilir. Tarih seÃ§eneÄŸi tÃ¼m kayÄ±tlÄ± taslaklara uygulanÄ±r.",
+                   "Borcu Yok (Vergi/MÃ¼kellefiyet): Cevap bekleyen DVS dilekÃ§eleri 10 dakikada bir otomatik kontrol edilir; cevaplandÄ±ÄŸÄ±nda belge indirilir ve \"Borcu yok yazÄ±sÄ± cevaplandÄ±\" bildirimi oluÅŸturulur.",
+                   "Borcu Yok (Vergi): CevaplanmamÄ±ÅŸ dilekÃ§e iÃ§in DVS\u0027nin \"UyarÄ±! DilekÃ§e Durum CevaplanmadÄ± !\" PDF\u0027i artÄ±k belge olarak indirilmiyor/kaydedilmiyor; talep \"Cevap Bekliyor\" kalÄ±r.",
+                   "WhatsApp mesajlari satir satir gonderilir: satir sonlari korunur (onceden newline bosluga cevrilip tek paragrafa sikisiyordu).",
+                   "Mail gonderimi: gonderim kaydina SMTP Message-ID (Kayit No) yazilir."
+               ]
 }

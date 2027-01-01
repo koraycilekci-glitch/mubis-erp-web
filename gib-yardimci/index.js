@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // MUBiS GIB Yardimci Servisi - Gorev Motoru
 // ------------------------------------------------------------
 // Luca Baglanti Merkezi mantiginda calisir:
@@ -759,7 +759,7 @@ async function tarayiciBaslat() {
       p.savefile = Object.assign({}, p.savefile, { default_directory: indirmeKlasoru })
       p.select_file_dialogs = Object.assign({}, p.select_file_dialogs, { allowed: true })
       fs.writeFileSync(dosya, JSON.stringify(p))
-      console.log('[tarayici] indirme tercihleri profile yazildi (Farkli Kaydet kapali):', dosya)
+      console.log('[tarayici] indirme tercihleri profile yazildi (Farkli Kaydet ' + (p.download.prompt_for_download ? 'ACIK - konum sorulur' : 'kapali - otomatik') + '):', dosya)
     } catch (e) {
       console.log('[tarayici] tercih yazilamadi:', e.message)
     }
@@ -20117,7 +20117,37 @@ const ISLER = {
           not: `Fatura ${i + 1}/${faturalar.length} doldurulamadi: ${doldurma.hata || "bilinmeyen"}. Kalan faturalar gonderilmedi.`
         };
       }
+      if (p.otomatik) {
+        if (gonderimIptalGlobal) {
+          log("otomatik: kullanici iptal etti, kalan faturalar gonderilmeyecek");
+          return { girisOk: true, ok: true, iptalEdildi: true, doldurulan: sonuclar, not: `${i + 1}/${faturalar.length} fatura olusturuldu, gonderim kullanici tarafindan iptal edildi.` };
+        }
+        const os = await gibOlusturTamamla(page, log, "e-Arşiv");
+        if (gonderimIptalGlobal) {
+          log("otomatik: kullanici iptal etti (Oluştur sonrasi)");
+          try { await page.evaluate(() => { const b = document.getElementById("mubis-dolduruldu-bant"); if (b) b.remove(); }); } catch { /* yoksay */ }
+          return { girisOk: true, ok: true, iptalEdildi: true, doldurulan: sonuclar, not: `${i + 1}/${faturalar.length} fatura olusturuldu, gonderim kullanici tarafindan iptal edildi.` };
+        }
+        if (!os.ok) {
+          sonuclar[sonuclar.length - 1] = { ...sonuclar[sonuclar.length - 1], olusturuldu: false };
+          try { await page.evaluate(() => { const b = document.getElementById("mubis-dolduruldu-bant"); if (b) b.remove(); }); } catch { /* yoksay */ }
+          return {
+            girisOk: true,
+            ok: false,
+            doldurulan: sonuclar,
+            hata: os.hata || "Otomatik oluşturma başarısız",
+            not: `Fatura ${i + 1}/${faturalar.length} otomatik oluşturulamadı: ${os.hata || "bilinmeyen hata"}.${os.govde ? " (" + String(os.govde).slice(0, 100) + ")" : ""} Kalan faturalar gonderilmedi.`
+          };
+        }
+        sonuclar[sonuclar.length - 1] = { ...sonuclar[sonuclar.length - 1], olusturuldu: true };
+        log("otomatik: fatura " + (i + 1) + " olusturuldu");
+        await bekle2(1500);
+        continue;
+      }
       if (i < faturalar.length - 1) {
+        // 2.8.491: Kullanici onayi beklenirken (Devam/İptal) manuel indirmelerde
+        // "Farklı Kaydet" sorulsun; otomasyon sonraki faturaya gecince tekrar sessiz.
+        await indirmeModuUygula(false).catch(() => {});
         earsivKontrol.bekliyor = true;
         earsivKontrol.devam = false;
         earsivKontrol.iptal = false;
@@ -20137,6 +20167,7 @@ const ISLER = {
         earsivKontrol.bekliyor = false;
         earsivKontrol.devam = false;
         earsivKontrol.iptal = false;
+        await indirmeModuUygula(true).catch(() => {});
         if (karar === "iptal") {
           log("kullanici iptal etti, kalan faturalar gonderilmeyecek");
           return {
@@ -20152,6 +20183,8 @@ const ISLER = {
         }
         log("kullanici devam etti: fatura " + (i + 2));
       } else {
+        // 2.8.491: Son faturada da kullanici onayi beklerken indirme konumu sorulsun.
+        await indirmeModuUygula(false).catch(() => {});
         earsivKontrol.bekliyor = true;
         earsivKontrol.devam = false;
         earsivKontrol.iptal = false;
@@ -20171,6 +20204,7 @@ const ISLER = {
         earsivKontrol.bekliyor = false;
         earsivKontrol.devam = false;
         earsivKontrol.iptal = false;
+        await indirmeModuUygula(true).catch(() => {});
         if (karar === "iptal") {
           log("kullanici son faturada iptal etti");
           return {
@@ -20285,6 +20319,23 @@ const ISLER = {
         ts: Date.now()
       });
     } catch (e) {
+    }
+    if (p.otomatik) {
+      if (doldurma.ok === false) {
+        return { girisOk: true, ok: false, hata: doldurma.hata || "form doldurulamadi", doldurulan: doldurma.doldurulan || {}, not: "Doldurma eksik: " + (doldurma.hata || "?") };
+      }
+      const os = await gibOlusturTamamla(page, log, "e-Fatura");
+      try { await page.evaluate(() => { const b = document.getElementById("mubis-dolduruldu-bant"); if (b) b.remove(); }); } catch { /* yoksay */ }
+      if (!os.ok) {
+        return {
+          girisOk: true,
+          ok: false,
+          hata: os.hata || "Otomatik oluşturma başarısız",
+          doldurulan: doldurma.doldurulan || {},
+          not: "e-Fatura otomatik oluşturulamadı: " + (os.hata || "bilinmeyen hata") + (os.govde ? " (" + String(os.govde).slice(0, 100) + ")" : ""),
+        };
+      }
+      return { girisOk: true, ok: true, olusturuldu: true, otomatik: true, doldurulan: doldurma.doldurulan || {}, not: "e-Fatura oluşturuldu (otomatik)." };
     }
     efaturaKontrol.bekliyor = true;
     efaturaKontrol.devam = false;
@@ -20552,7 +20603,17 @@ const ISLER = {
         if (kutuH) {
           await kutuH.click().catch(() => {});
           await bekle2(300);
-          await page.keyboard.type(mesaj.replace(/\r?\n/g, " "), { delay: 15 });
+          // 2.8.483: Mesaj satir satir yazilir (Shift+Enter ile satir sonu).
+          const satirlarY = String(mesaj || "").split(/\r?\n/);
+          for (let i = 0; i < satirlarY.length; i++) {
+            if (i > 0) {
+              await page.keyboard.down("Shift");
+              await page.keyboard.press("Enter");
+              await page.keyboard.up("Shift");
+              await bekle2(70);
+            }
+            if (satirlarY[i]) await page.keyboard.type(satirlarY[i], { delay: 15 });
+          }
           await bekle2(800);
         }
       }
@@ -20722,6 +20783,22 @@ const ISLER = {
         ts: Date.now()
       });
     } catch (e) {
+    }
+    if (p.otomatik) {
+      if (doldurma.ok === false) {
+        return { girisOk: true, ok: false, hata: doldurma.hata || "form doldurulamadi", not: "e-SMM form doldurulamadi: " + (doldurma.hata || "bilinmeyen") };
+      }
+      const os = await gibOlusturTamamla(page, log, "e-SMM");
+      try { await page.evaluate(() => { const b = document.getElementById("mubis-dolduruldu-bant"); if (b) b.remove(); }); } catch { /* yoksay */ }
+      if (!os.ok) {
+        return {
+          girisOk: true,
+          ok: false,
+          hata: os.hata || "Otomatik oluşturma başarısız",
+          not: "e-SMM makbuzu otomatik oluşturulamadı: " + (os.hata || "bilinmeyen hata") + (os.govde ? " (" + String(os.govde).slice(0, 100) + ")" : ""),
+        };
+      }
+      return { girisOk: true, ok: true, olusturuldu: true, otomatik: true, not: "e-SMM makbuzu oluşturuldu (otomatik)." };
     }
     return {
       girisOk: true,
@@ -29338,23 +29415,51 @@ async function eimzaAraciniBaslat(log) {
   if (!jnlp) throw new Error("EFaturaWebSocket.jnlp bulunamadi (Masaustu/Indirilenler arandi, GIB indirmesi de basarisiz). Dosyayi Masaustune koyup tekrar deneyin.");
   const javaws = javawsBul();
   if (!javaws) throw new Error("Java (javaws.exe / jp2launcher.exe) bulunamadi. Imzalama araci icin Java kurulu olmali; kurduktan sonra tekrar deneyin.");
-  log("imzalama araci baslatiliyor:", javaws.tip, javaws.exe, jnlp);
-  try {
-    const cocuk = spawn(javaws.exe, [jnlp], { detached: true, stdio: "ignore" });
-    cocuk.unref();
-  } catch (e) {
-    throw new Error("Imzalama araci baslatilamadi: " + (e && e.message || e));
-  }
-  for (let i = 0; i < 60; i++) {
-    await _eimzaBekle(2e3);
-    if (await eimzaAraciDinliyorMu()) {
-      log("imzalama araci hazir (localhost:8543)");
-      log("imzalama araci tam baslangici icin 6 saniye ek bekleniyor...");
-      await _eimzaBekle(6e3);
+  // 2.8.490: Windows'ta .jnlp dosya iliskisi (jp2launcher -securejws) ile
+  // acilir. Eski kod javaws.exe shim'ini dogrudan spawn ediyordu; bazi
+  // makinelerde pencere acilmadan sessizce cikiyor ve kullanici JNLP'yi elle
+  // calistirmak zorunda kaliyordu. Artik once "cmd /c start" ile dosya
+  // iliskisi (cift tiklama ile ayni yol) denenir; olmazsa javaws/jp2launcher
+  // dogrudan baslatilir. spawn hatalari da yakalanir.
+  const baslat = (etiket, exe, args) => {
+    try {
+      const cocuk = spawn(exe, args, { detached: true, stdio: "ignore", windowsHide: true });
+      cocuk.on("error", (err) => { try { log("imzalama araci spawn hatasi (" + etiket + "):", err && err.message); } catch { /* yoksay */ } });
+      cocuk.unref();
       return true;
+    } catch (e) {
+      try { log("imzalama araci baslatilamadi (" + etiket + "):", e && e.message); } catch { /* yoksay */ }
+      return false;
     }
+  };
+  log("imzalama araci baslatiliyor (dosya iliskisi):", jnlp);
+  baslat("dosya-iliskisi", "cmd.exe", ["/d", "/s", "/c", 'start "" "' + jnlp + '"']);
+  const bekleBas = async (sn) => {
+    for (let i = 0; i < Math.ceil(sn / 2); i++) {
+      await _eimzaBekle(2e3);
+      if (await eimzaAraciDinliyorMu()) return true;
+    }
+    return await eimzaAraciDinliyorMu();
+  };
+  let hazir = await bekleBas(20);
+  if (!hazir) {
+    log("dosya iliskisi ile acilmadi, dogrudan deneniyor:", javaws.tip, javaws.exe);
+    baslat(javaws.tip, javaws.exe, [jnlp]);
+    hazir = await bekleBas(25);
   }
-  throw new Error("Imzalama araci 120 saniyede localhost:8543 dinlemeye baslamadi. Java guvenlik uyarisi cikmissa onaylayin; jnlp elle calistirilabilir.");
+  if (!hazir) {
+    log("dogrudan acilmadi, alternatif jp2launcher deneniyor");
+    const jp2 = "C:\\Program Files\\Java\\jre1.8.0_511\\bin\\jp2launcher.exe";
+    if (fs.existsSync(jp2)) baslat("jp2launcher", jp2, ["-securejws", jnlp]);
+    hazir = await bekleBas(20);
+  }
+  if (hazir) {
+    log("imzalama araci hazir (localhost:8543)");
+    log("imzalama araci tam baslangici icin 6 saniye ek bekleniyor...");
+    await _eimzaBekle(6e3);
+    return true;
+  }
+  throw new Error("Imzalama araci localhost:8543 dinlemeye baslamadi. Java guvenlik uyarisi cikmissa onaylayin; Masaustu\\EFaturaWebSocket.jnlp dosyasina cift tiklayarak da acabilirsiniz.");
 }
 async function eimzaAraciniKapat(log) {
   log = log || (() => {
@@ -31291,6 +31396,135 @@ async function earsivModulSec(page, log) {
   await bekle2(2500);
   return !!liTikla.ok;
 }
+// 2.8.487: GİB e-Arşiv / e-Fatura / e-SMM formunda "Oluştur" butonuna basar,
+// ardından açılan "Mesaj" penceresindeki "Tamam" düğmesine basar. Otomatik
+// gönderim seçeneğinde her fatura için kullanılır; başarılıysa { ok: true }.
+// 2.8.489: GİB e-Arşiv / e-Fatura / e-SMM formunda "Oluştur" butonuna bir kez
+// basar, ardından açılan "Mesaj" penceresindeki "Tamam" düğmesine basar.
+// 2.8.488'deki hata: Oluştur tıklandıktan 1,5 sn sonra buton hâlâ görünüyor
+// diye DOM'dan İKİNCİ kez tıklanıyordu; GİB çift istekte "Teknik hata oluştu"
+// veriyordu. Artık tıklama tek seferliktir; Tamam penceresi de yalnızca bir kez
+// (fare + gerekirse tek DOM yedeği) tıklanır.
+async function gibOlusturTamamla(page, log, etiket = "gib") {
+  const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
+  const logf = (m) => { try { log && log("[" + etiket + "] " + m); } catch { /* yoksay */ } };
+  try { await page.bringToFront().catch(() => {}); } catch { /* yoksay */ }
+  const temizleIsaret = async () => {
+    try {
+      await page.evaluate(() => {
+        document.querySelectorAll("[data-mubis-gib-olustur],[data-mubis-gib-tamam]").forEach((e) => {
+          e.removeAttribute("data-mubis-gib-olustur"); e.removeAttribute("data-mubis-gib-tamam");
+        });
+        const b = document.getElementById("mubis-dolduruldu-bant");
+        if (b) b.remove();
+      });
+    } catch { /* yoksay */ }
+  };
+  const olusturBul = () => page.evaluate(() => {
+    const gor = (el) => el && el.getClientRects().length > 0 && !el.disabled;
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLocaleLowerCase("tr");
+    const esles = (el) => {
+      const t = norm(el.value || el.textContent || el.alt || "");
+      return /^olu[şs]tur$/.test(t) || /^(faturay[ıi]|makbuzu?)\s*olu[şs]tur$/.test(t) || /^kaydet\s*(ve)?\s*g[öo]nder$/.test(t);
+    };
+    const adaylar = [...document.querySelectorAll('button, input[type="button"], input[type="submit"], input[type="image"], a')].filter(gor).filter(esles);
+    if (!adaylar.length) return null;
+    const el = adaylar.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+    el.setAttribute("data-mubis-gib-olustur", "1");
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch { /* yoksay */ }
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, metin: norm(el.value || el.textContent || "") };
+  }).catch(() => null);
+  const tamamBul = () => page.evaluate(() => {
+    const gor = (el) => el && el.getClientRects().length > 0 && !el.disabled;
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLocaleLowerCase("tr");
+    const esles = (el) => {
+      const t = norm(el.value || el.textContent || "");
+      if (/^(tamam|ok)$/.test(t)) return true;
+      if (/^evet$/.test(t)) {
+        const kap = el.closest('[role="dialog"], .modal, .ui-dialog, .swal2-popup, .sweet-alert, [class*="modal" i], [class*="dialog" i], [class*="popup" i]');
+        return !!kap && /emin|onay|kaydet|olu[şs]tur/i.test(String(kap.innerText || ""));
+      }
+      return false;
+    };
+    const adaylar = [...document.querySelectorAll('button, input[type="button"], input[type="submit"], a, div[role="button"], span[role="button"]')].filter(gor).filter(esles);
+    if (!adaylar.length) return null;
+    const el = adaylar.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+    el.setAttribute("data-mubis-gib-tamam", "1");
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch { /* yoksay */ }
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, metin: norm(el.value || el.textContent || "") };
+  }).catch(() => null);
+  const govdeOku = () => page.evaluate(() => String(document.body ? document.body.innerText : "").replace(/\s+/g, " ").slice(0, 600)).catch(() => "");
+  let olustur = null;
+  for (let i = 0; i < 15 && !olustur; i++) {
+    olustur = await olusturBul();
+    if (!olustur) await bekle(500);
+  }
+  if (!olustur) return { ok: false, hata: "Oluştur butonu bulunamadı" };
+  const oncekiGovde = await govdeOku();
+  logf("Oluştur tıklandı (tek): " + olustur.metin);
+  await page.mouse.click(olustur.x, olustur.y).catch(() => {});
+  let tamam = null;
+  let domDenendi = false;
+  let hataMetni = "";
+  for (let i = 0; i < 80; i++) {
+    await bekle(500);
+    tamam = await tamamBul();
+    if (tamam) break;
+    const govde = await govdeOku();
+    // Portal "Teknik hata" / hata penceresi gösterdiyse tekrar tıklama, hatayı bildir
+    if (/teknik\s*hata|hata\s*olu[şs]tu|beklenmeyen\s*bir\s*hata/i.test(govde) && !/teknik\s*hata|hata\s*olu[şs]tu|beklenmeyen\s*bir\s*hata/i.test(oncekiGovde)) {
+      hataMetni = "GİB: Teknik hata oluştu";
+      break;
+    }
+    // Butona hiç etki etmediyse yalnızca BİR kez, 8 sn sonra DOM yedeği dene
+    if (!domDenendi && i >= 16) {
+      domDenendi = true;
+      const hala = await page.$$eval('[data-mubis-gib-olustur="1"]', (els) => els.filter((e) => e.getClientRects().length > 0).length).catch(() => 0);
+      const govdeDegisti = govde !== oncekiGovde;
+      if (hala > 0 && !govdeDegisti) {
+        logf("Tamam penceresi 8 sn gelmedi — Oluştur için tek DOM yedeği");
+        await page.evaluate(() => {
+          const el = document.querySelector('[data-mubis-gib-olustur="1"]');
+          if (el) { try { el.click(); } catch { /* yoksay */ } }
+        }).catch(() => {});
+      }
+    }
+  }
+  if (!tamam) {
+    const govde = await govdeOku();
+    await temizleIsaret();
+    return { ok: false, hata: hataMetni || "Onay penceresi (Tamam) bulunamadı", govde };
+  }
+  const mesaj = await page.evaluate(() => {
+    const el = document.querySelector('[data-mubis-gib-tamam="1"]');
+    if (!el) return "";
+    let n = el;
+    for (let i = 0; i < 6 && n; i++) {
+      n = n.parentElement;
+      if (!n) break;
+      const t = String(n.innerText || "").replace(/\s+/g, " ").trim();
+      if (t.length > 20) return t.slice(0, 300);
+    }
+    return "";
+  }).catch(() => "");
+  logf("Tamam tıklandı" + (mesaj ? ": " + mesaj.slice(0, 120) : ""));
+  await page.mouse.click(tamam.x, tamam.y).catch(() => {});
+  await bekle(600);
+  const halaTamam = await page.$$eval('[data-mubis-gib-tamam="1"]', (els) => els.filter((e) => e.getClientRects().length > 0).length).catch(() => 0);
+  if (halaTamam > 0) {
+    // fare tıklaması pencereyi kapatmadıysa tek DOM yedeği
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-mubis-gib-tamam="1"]');
+      if (el) { try { el.click(); } catch { /* yoksay */ } }
+    }).catch(() => {});
+    await bekle(500);
+  }
+  await bekle(1500);
+  await temizleIsaret();
+  return { ok: true, mesaj };
+}
 async function earsivMetinTikla(ctx, rxSource, log, maxDeneme = 10, maxMetinUzunluk = 0) {
   const bekle2 = (ms) => new Promise((r) => setTimeout(r, ms));
   const mouse = ctx.mouse || null;
@@ -32816,7 +33050,11 @@ async function earsivFaturaFormunuDoldur(ctx, f, log, page) {
       await bekle(1500);
     }
     sonRapor = await ctx.evaluate(satirDoldurFn, veri, i).catch((e) => ({ ok: false, hata: String(e && e.message || e) }));
-    for (let rt = 0; rt < 3 && sonRapor && Array.isArray(sonRapor.eksik) && sonRapor.eksik.length && sonRapor.eksik.every((e) => !/tevkifat secenekleri/.test(e)); rt++) {
+    // 2.8.491: "(alan bulunamadi)" / "(faturada bos)" gibi yapisal eksikleri
+    // yeniden denemek faydasiz (alan yoksa 3x1500ms bekletir, 2. satira gecisi
+    // geciktirir). Yalnizca GIB'in temizledigi/yazilip kaybolan alanlar retry edilir.
+    const _retryAnlamsiz = (e) => /alan bulunamadi|faturada bos|vergi girilmemis/.test(String(e || ""));
+    for (let rt = 0; rt < 3 && sonRapor && Array.isArray(sonRapor.eksik) && sonRapor.eksik.length && sonRapor.eksik.every((e) => !/tevkifat secenekleri/.test(e)) && sonRapor.eksik.some((e) => !_retryAnlamsiz(e)); rt++) {
       log("satir " + i + " eksik, tekrar deneme " + (rt + 1) + ":", JSON.stringify(sonRapor.eksik).slice(0, 200));
       await bekle(1500);
       const r = await ctx.evaluate(satirDoldurFn, veri, i).catch((e) => ({ ok: false, hata: String(e && e.message || e) }));
@@ -34133,7 +34371,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.484";
+var SURUM = "2.8.491";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

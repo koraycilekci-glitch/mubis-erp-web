@@ -287,7 +287,9 @@ export default function FaturaSorgulama() {
         const client = { ...musteri, vkn: vergiKimligi(musteri) }
         const ad = musteriAdi(musteri)
         const turlar = sorguTurleriSec(client, topluTip)
-        if (!devam) {
+        // 2.8.492: dokum taramasi yalniz tum tur sorgusunda (belirli tur seciliyse
+        // sorgu hemen baslar; Z raporu/gider dokuimleri "Hepsi" akisinda yuklenir)
+        if (!devam && (!topluTip || topluTip === 'hepsi')) {
           const dokumler = await edefterDokumleriniYukle({ client, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
           toplam += dokumler.sayi
           notlar.push(...dokumler.notlar)

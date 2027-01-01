@@ -26764,6 +26764,10 @@ function faturaMetadatasiXmlNode(xmlText, musteriVkn = "", sorguYon = "") {
           konaklama = true;
           continue;
         }
+        // 2.8.492 KRITIK: e-SMM G.V. stopaji (kod 0003 / ad GELIR VERGISI STOPAJI)
+        // ayni matrah + %20 ile ayri TaxSubtotal; KDV sanilip toplanirdi -> matrah
+        // ve KDV iki katina cikardi (18.000/3.600 -> 36.000/7.200). Stopaj KDV degildir.
+        if (ttc === "0003" || /STOPAJ|GEL[Iİ]R\s*VER/i.test(nm)) continue;
         if (ttc !== "0015" && !/KDV|KATMA\s*DE[ĞG]ER/i.test(nm)) continue;
         const kdvEl = s.getElementsByTagName("cbc:TaxAmount")[0];
         const k = sayi(kdvEl && kdvEl.textContent);
@@ -26780,7 +26784,13 @@ function faturaMetadatasiXmlNode(xmlText, musteriVkn = "", sorguYon = "") {
       }
     }
     const birlesik = new Map();
+    // 2.8.492: (oran|matrah|kdv) uclusu birebir ayni blok iki kez yazilmissa
+    // (mukerrer TaxTotal / stopaj blogu) TOPLANMAZ, tek sayilir.
+    const gorulenBlok = new Set();
     for (const p of parcalar) {
+      const blokAnahtar = `${p.oran}|${p.matrah}|${p.kdv}`;
+      if (gorulenBlok.has(blokAnahtar)) continue;
+      gorulenBlok.add(blokAnahtar);
       if (birlesik.has(p.oran)) {
         const q = birlesik.get(p.oran);
         q.matrah = Math.round((q.matrah + (p.matrah || 0)) * 100) / 100;
@@ -37525,7 +37535,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.491";
+var SURUM = "2.8.492";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

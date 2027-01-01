@@ -324,6 +324,11 @@ export function faturaMetadatasiXml(xmlText, musteriVkn = '', sorguYon = '') {
         // 2.7.462: Konaklama vergisi (0059 / "KONAKLAMA VERGİSİ") KDV DEGIL —
         // otel faturalarinda %1 satiri KDV parcalarina karismasin
         if (ttc === '0059' || /KONAKLAMA/i.test(nm)) { konaklama = true; continue }
+        // 2.8.492 KRITIK: e-SMM'de G.V. stopaji ayni matrah + ayni %20 oranıyla
+        // ayri TaxSubtotal olarak yazilir (kod 0003 / ad "GELIR VERGISI STOPAJI").
+        // KDV sanilip parcalara karisirdi -> matrah ve KDV iki katina cikardi
+        // (Ates Mekanik 18.000/3.600 -> 36.000/7.200). Stopaj asla KDV degildir.
+        if (ttc === '0003' || /STOPAJ|GEL[Iİ]R\s*VER/i.test(nm)) continue
         if (ttc !== '0015' && !/KDV|KATMA\s*DE[ĞG]ER/i.test(nm)) continue
         const k = sayi(s.getElementsByTagName('cbc:TaxAmount')[0]?.textContent)
         if (k == null) continue
@@ -343,8 +348,15 @@ export function faturaMetadatasiXml(xmlText, musteriVkn = '', sorguYon = '') {
       }
     }
     // Ayni oran birden cok kez gelirse birlestir (mukerrer TaxSubtotal koru)
+    // 2.8.492: (oran|matrah|kdv) uclusu birebir ayni olan blok iki kez yazilmissa
+    // (mukerrer TaxTotal veya KDV ile birebir aynı degerli stopaj blogu) TOPLANMAZ,
+    // tek sayilir — aksi halde matrah/KDV iki katina cikardi.
     const birlesik = new Map()
+    const gorulenBlok = new Set()
     for (const p of parcalar) {
+      const blokAnahtar = `${p.oran}|${p.matrah}|${p.kdv}`
+      if (gorulenBlok.has(blokAnahtar)) continue
+      gorulenBlok.add(blokAnahtar)
       if (birlesik.has(p.oran)) {
         const q = birlesik.get(p.oran)
         q.matrah = Math.round((q.matrah + (p.matrah || 0)) * 100) / 100

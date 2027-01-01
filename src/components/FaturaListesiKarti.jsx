@@ -278,7 +278,10 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       let liste = await faturalariGetir(clientId, donemQ)
       if (istek !== listeIstekRef.current) return
       setFaturalar(liste)
-      void uttsUnvanlariniSorgula(liste, clientId)
+      // 2.8.492: sorgu sirasinda arka plan unvan (GIB VKN) sorgusu baslatilmaZ —
+      // kullanici "sorgula" dediginde e-SMM/diger sorgular onden gitsin; liste
+      // sorgu sonunda zaten tekrar yuklenir ve unvanlar o zaman tamamlanir.
+      if (sorguBaslangicRef.current === null) void uttsUnvanlariniSorgula(liste, clientId)
       // DB detayı olmayan fiş/Z raporu kayıtlarına sentetik detay ekle
       const birlestir = (h) => {
         if (istek !== listeIstekRef.current) return
@@ -556,10 +559,16 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       const oncedenYukluler = []
       const hatalar = []
       const notlar = []
-      const dokumler = await edefterDokumleriniYukle({
-        client: clientArg, yil: sorguYiliEff, ay: sorguAyiEff,
-        onDurum: metin => { if (!durdurRef.current) setMesaj(metin) }, iptalKontrol
-      })
+      // 2.8.492: Drive EDEFTER dokum taramasi (Z raporu/gider/gumruk) yalniz
+      // "Hepsi" veya dogrudan belge tipleri (Z Raporu/Gider Fis) secilince yapilir —
+      // belirli tur (orn. e-SMM) secilince kullanicinin bekledigi sorgu hemen baslar.
+      let dokumler = { sayi: 0, notlar: [], hatalar: [] }
+      if (sorguTipEff === 'hepsi' || ['zrapor', 'giderfisi'].includes(sorguTipEff)) {
+        dokumler = await edefterDokumleriniYukle({
+          client: clientArg, yil: sorguYiliEff, ay: sorguAyiEff,
+          onDurum: metin => { if (!durdurRef.current) setMesaj(metin) }, iptalKontrol
+        })
+      }
       toplam += dokumler.sayi
       notlar.push(...dokumler.notlar)
       hatalar.push(...dokumler.hatalar)

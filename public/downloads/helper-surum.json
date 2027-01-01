@@ -1,6 +1,8 @@
 ﻿{
-    "surum":  "2.8.492",
+    "surum":  "2.8.494",
     "notlar":  [
+                   "Günlük log dosyası: yardımcı artık indirilenler\\loglar\\yardimci-YYYY-AA-GG.log dosyasına yazar (14 gün saklanır) — sorun durumunda bu dosyayı göndermek yeterli.",
+                   "Bütünlük kontrolü: açılışta butunluk.json (SHA256) ile program dosyalarının eksik/bozulup bozulmadığı doğrulanır; eksikse uyarı verilir ama çalışma engellenmez.",
                    "e-SMM matrah/KDV düzeltmesi: G.V. stopajı (vergi kodu 0003) KDV sanılıp toplanıyordu; matrah ve KDV artık iki katına çıkmıyor (ör. 36.000/7.200 → 18.000/3.600).",
                    "Birebir aynı vergi bloğu (mükerrer TaxTotal) ikinci kez toplanmaz — matrah/KDV şişmesi engellendi.",
                    "İndirme \"Farklı Kaydet\" konum sorusu: profil tercihi logu düzeltildi; manuel indirmelerde konum sorma (prompt_for_download) varsayılanı korunur.",

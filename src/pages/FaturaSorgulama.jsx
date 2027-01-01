@@ -1116,14 +1116,14 @@ if (hatalar.length) ozet.push('Hatalar: ' + hatalar.join(' | '))
             <span className="text-[9px] font-normal opacity-70 whitespace-nowrap">Birden fazla müşteri</span>
           </button>
           <button
-            onClick={() => islemTikla('dosya', () => setDisEylem({ tur: 'dosya', sira: Date.now() }))}
+            onClick={() => islemTikla('esmm-excel', () => setDisEylem({ tur: 'esmm-excel', sira: Date.now() }))}
             disabled={!seciliId}
-            className={`islem-btn flex-1 min-w-[104px] px-2 py-2.5 rounded-xl bg-violet-600 text-white disabled:opacity-40 hover:bg-violet-500 flex flex-col items-center justify-center text-center gap-1 leading-tight transition-transform${basilanEfekt('dosya')}`}
-            title="XML / ZIP / PDF dosyalarını elle yükle"
+            className={`islem-btn flex-1 min-w-[104px] px-2 py-2.5 rounded-xl bg-violet-600 text-white disabled:opacity-40 hover:bg-violet-500 flex flex-col items-center justify-center text-center gap-1 leading-tight transition-transform${basilanEfekt('esmm-excel')}`}
+            title="Kayıtlı e-SMM makbuzlarını Luca gelir aktarımına uygun CSV olarak indir (Excel/Luca açar)"
           >
-            <FolderOpen className="w-4 h-4 shrink-0" />
-            <span className="text-[11px] font-semibold whitespace-nowrap">Dosyadan Yükle</span>
-            <span className="text-[9px] font-normal opacity-70 whitespace-nowrap">XML / ZIP / PDF</span>
+            <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-300" />
+            <span className="text-[11px] font-semibold whitespace-nowrap">e-SMM → Excel</span>
+            <span className="text-[9px] font-normal opacity-70 whitespace-nowrap">Luca gelir formatı</span>
           </button>
           <button
             onClick={() => islemTikla('excel', () => setDisEylem({ tur: 'excel', sira: Date.now() }))}

@@ -365,6 +365,7 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
     else if (disEylem.tur === 'dokum-gider') giderInputRef.current?.click()
     else if (disEylem.tur === 'dokum-zraporu') zRaporuInputRef.current?.click()
     else if (disEylem.tur === 'excel') excelAktar()
+    else if (disEylem.tur === 'esmm-excel') esmmLucaExcel()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disEylem?.sira])
 
@@ -390,6 +391,53 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
     a.download = `Fatura_Listesi_${sorguYili}_${sorguAyi}.csv`
     a.click()
     URL.revokeObjectURL(a.href)
+  }
+
+  // 2.8.494: kayitli e-SMM makbuzlarini Luca "Serbest Meslek Geliri" iche
+  // aktarimina uygun CSV olarak indir — kullanici ornek sablonla birebir
+  // ayni kolon sirasi/basliklari (noktalı virgül ayracli, Windows-1254 kodlamali).
+  // Bos birakilan kolonlari Luca actiktan sonra kullanici doldurabilir.
+  const esmmLucaExcel = () => {
+    const kayitlar = gorunen.filter(f => f.tur === 'esmm').slice().sort((a, b) => String(a.tarih || '').localeCompare(String(b.tarih || '')))
+    if (!kayitlar.length) { setMesaj('Bu listede e-SMM kaydı yok — tür/dönem filtresini kontrol edin.'); return }
+    // Basliklar Luca sablonundan BIREBIR kopyalanir (ornek: luca_isletme.csv).
+    // "FAALIYET" sablonda noktasiz I ile yazili — degistirmeyin.
+    const BASLIKLAR = ['İŞLEM', 'KATEGORİ', 'BELGE TURU', 'EVRAK TARİHİ', 'KAYIT TARİHİ', 'SERİ NO', 'EVRAK NO', 'TCKN/VKN', 'VERGİ DAİRESİ', 'SOYADI ÜNVAN', 'ADI DEVAMI', 'ADRES', 'CARİ HESAP', 'KDV İSTİSNASI', 'KOD', 'BELGE TÜRÜ(DB)', 'ALIŞ/SATIŞ TÜRÜ', 'KAYIT ALT TÜRÜ', 'MAL VE HİZMET KODU', 'AÇIKLAMA', 'MİKTAR', 'B.FİYAT', 'TUTAR', 'TEVKİFAT', 'KDV ORANI', 'ÖZEL MATRAH İŞLEM BEDELİ', 'MATRAHTAN DÜŞÜLECEK TUTAR', 'MATRAHA DAHİL OLMAYAN BEDEL', 'KDV TUTARI', 'TOPLAM TUTAR', 'KREDİLİ TUTAR', 'STOPAJ KODU', 'STOPAJ TUTARI', 'DÖNEMSELLİK İLKESİ', 'FAALIYET KODU', 'ÖDEME TÜRÜ']
+    const tutarMetni = (n) => { const v = Number(n); return Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : '' }
+    const satirlar = kayitlar.map(f => {
+      const matrah = Number(f.matrah) || 0, kdv = Number(f.kdv) || 0
+      const oran = matrah > 0 ? String(Math.round((kdv / matrah) * 10000) / 100) : ''
+      const stopaj = Math.round(matrah * 20) / 100 // e-SMM GV stopaji sabit %20
+      const satir = new Array(BASLIKLAR.length).fill('')
+      satir[0] = 'GELİR'
+      satir[2] = 'SERBEST MESLEK MAKBUZU'
+      satir[3] = f.tarih ? formatDateTR(f.tarih) : ''
+      satir[4] = f.tarih ? formatDateTR(f.tarih) : ''
+      satir[6] = f.fatura_no || ''
+      satir[7] = f.karsi_vkn || ''
+      satir[9] = f.karsi_unvan || ''
+      satir[16] = 'SATIŞ'
+      satir[19] = ['e-SMM', f.fatura_no || '', f.karsi_unvan || ''].filter(Boolean).join(' ')
+      satir[22] = tutarMetni(matrah)
+      satir[24] = oran
+      satir[28] = tutarMetni(kdv)
+      satir[29] = tutarMetni(matrah + kdv)
+      satir[32] = tutarMetni(stopaj)
+      return satir
+    })
+    // Luca sablonu Windows-1254 (Turkish) kodlamali — ayni sekilde uret.
+    // Windows-1254 gercek tablosu: 0x80-0x9F bosluktur — s ile baslayan
+    // kucuk harfler 0x9E DEGIL 0xFE olmali (Luca aksi halde "?" gosterir).
+    const CP1254 = { 'Ğ': 0xD0, 'ğ': 0xF0, 'İ': 0xDD, 'ı': 0xFD, 'Ş': 0xDE, 'ş': 0xFE, 'Ç': 0xC7, 'ç': 0xE7, 'Ö': 0xD6, 'ö': 0xF6, 'Ü': 0xDC, 'ü': 0xFC, 'Â': 0xC2, 'â': 0xE2, 'Î': 0xCE, 'î': 0xEE, 'Û': 0xDB, 'û': 0xFB }
+    const metin = [BASLIKLAR, ...satirlar].map(r => r.map(h => String(h).replace(/[";\r\n]/g, ' ')).join(';')).join('\r\n') + '\r\n'
+    const baytlar = new Uint8Array([...metin].map(k => CP1254[k] ?? (k.charCodeAt(0) < 128 ? k.charCodeAt(0) : 0x3F)))
+    const blob = new Blob([baytlar], { type: 'text/csv;charset=windows-1254' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `luca-serbest-meslek-gelir-${sorguYili}${sorguAyi ? '-' + String(sorguAyi).padStart(2, '0') : ''}.csv`
+    a.click()
+    URL.revokeObjectURL(a.href)
+    setMesaj(`${kayitlar.length} e-SMM makbuzu Luca gelir CSV dosyasına aktarıldı (indirilenler klasörüne bakın).`)
   }
 
   // 2.8.60: Filtrelenmiş listedeki tüm PDF/XML dosyalarını ZIP arşivine

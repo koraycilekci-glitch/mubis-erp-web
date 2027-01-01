@@ -40,7 +40,7 @@ async function adminOfficeContext() {
 
 // Ofise ozel admin bildirimleri: baska ofisin personeli gormemeli.
 // (e-Defter uyarilari musteri adi icerdigi icin ofis bazinda ayrilir.)
-const OFIS_BILDIRIM_TIPLERI = ['work_permit_expiry', 'edefter_hatirlatma', 'edefter_odeme_uyarisi', 'borcu_yok']
+const OFIS_BILDIRIM_TIPLERI = ['work_permit_expiry', 'edefter_hatirlatma', 'edefter_odeme_uyarisi', 'borcu_yok', 'drive_baglanti']
 
 async function canAdminReadOfficeNotification(notification) {
   if (!OFIS_BILDIRIM_TIPLERI.includes(notification?.type)) return true

@@ -223,6 +223,9 @@ export default function Settings() {
   // Google Drive bağlantısi (admin) — belgeler Drive'da saklanir, Supabase'de
   // yalnizca dosya kimligi/adi tutulur.
   const [driveDurum, setDriveDurum] = useState(null) // { bagli, kaynak, hata }
+  // Zil bildiriminden gelen "?drive=koptu" akisi, asagida tanimlanan
+  // driveBaglan fonksiyonunun EN GUNCEL halini ref uzerinden cagrir.
+  const driveBaglanRef = useRef(null)
   const [driveYukleniyor, setDriveYukleniyor] = useState(false)
   const [driveMsg, setDriveMsg] = useState('')
   const [driveErr, setDriveErr] = useState('')
@@ -251,6 +254,13 @@ export default function Settings() {
       if (p.get('drive') === 'ok') {
         setDriveMsg('Google Drive bağlantısı kuruldu. Belgeler artık Drive\'a kaydediliyor.')
         setActiveTab('depolama')
+      }
+      // Zil bildirimi tiklamasi: baglanti kopuk — Depolama sekmesine gec ve
+      // Google onay akisini otomatik baslat (kullanici 2 tikta baglanir).
+      if (p.get('drive') === 'koptu') {
+        setActiveTab('depolama')
+        setDriveMsg('Drive bağlantısı kopmuş görünüyor. Google onay ekranı açılıyor; izin verdikten sonra bağlantı yenilenir.')
+        setTimeout(() => { driveBaglanRef.current?.() }, 700)
       }
     } catch { /* yoksay */ }
   }, [])
@@ -370,6 +380,7 @@ export default function Settings() {
       setDriveYukleniyor(false)
     }
   }
+  driveBaglanRef.current = driveBaglan
 
   const driveBağlantıyiKes = async () => {
     if (!window.confirm('Google Drive bağlantısı kaldırılsın mı? Belgeler Drive\'da kalır; yalnızca erişim anahtarı silinir.')) return

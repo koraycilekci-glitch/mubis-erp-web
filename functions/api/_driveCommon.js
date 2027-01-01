@@ -83,6 +83,31 @@ export async function refreshTokenGetir(admin, env) {
   return env?.GOOGLE_REFRESH_TOKEN || ''
 }
 
+// Baglanti koptugunda (refresh token reddedildi) admin ziline tek seferlik
+// bildirim birakir. Kullanici bildirime tiklayinca Ayarlar > Depolama'da
+// "Google Drive Bagla" akisi otomatik baslar (2 tikta yeniden baglanti).
+// Ayni tip bildirim 24 saatte birden fazla olusturulmaz (spam korumasi).
+async function koptuBildirimOlustur(admin, hataMesaji) {
+  try {
+    const { data: son } = await admin
+      .from('notifications')
+      .select('created_at')
+      .eq('type', 'drive_baglanti')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (son?.created_at && Date.now() - Date.parse(son.created_at) < 24 * 3600 * 1000) return
+    await admin.from('notifications').insert({
+      audience: 'admin',
+      type: 'drive_baglanti',
+      title: 'Google Drive bağlantısı koptu',
+      message: 'Drive yetki anahtarı Google tarafından reddedildi. Bildirime tıklayıp onay vererek yeniden bağlanabilirsiniz.',
+      route: '/admin/ayarlar?drive=koptu',
+      metadata: { office_id: 1, hata: String(hataMesaji || '').slice(0, 200) },
+    })
+  } catch { /* bildirim asil akisi asla bloklamamali */ }
+}
+
 // Access token uretir: { ok, token } | { ok:false, hata }
 let accessTokenCache = null
 
@@ -115,6 +140,9 @@ export async function accessTokenAl(admin, env) {
   const j = await yanit.json().catch(() => ({}))
   if (!yanit.ok || !j.access_token) {
     const mesaj = j?.error_description || j?.error || `HTTP ${yanit.status}`
+    // Refresh token varken Google reddettiyse baglanti kopmus demektir
+    // (invalid_grant / iptal / sure dolusu): zil bildirimi olustur.
+    await koptuBildirimOlustur(admin, mesaj)
     return { ok: false, hata: 'Google token yenilenemedi: ' + mesaj }
   }
   const expiresIn = Math.max(0, Number(j.expires_in) || 3300)

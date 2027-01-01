@@ -607,19 +607,9 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       const oncedenYukluler = []
       const hatalar = []
       const notlar = []
-      // 2.8.492: Drive EDEFTER dokum taramasi (Z raporu/gider/gumruk) yalniz
-      // "Hepsi" veya dogrudan belge tipleri (Z Raporu/Gider Fis) secilince yapilir —
-      // belirli tur (orn. e-SMM) secilince kullanicinin bekledigi sorgu hemen baslar.
-      let dokumler = { sayi: 0, notlar: [], hatalar: [] }
-      if (sorguTipEff === 'hepsi' || ['zrapor', 'giderfisi'].includes(sorguTipEff)) {
-        dokumler = await edefterDokumleriniYukle({
-          client: clientArg, yil: sorguYiliEff, ay: sorguAyiEff,
-          onDurum: metin => { if (!durdurRef.current) setMesaj(metin) }, iptalKontrol
-        })
-      }
-      toplam += dokumler.sayi
-      notlar.push(...dokumler.notlar)
-      hatalar.push(...dokumler.hatalar)
+      // 2.8.495: Drive EDEFTER dokum taramasi (Z raporu/gider/gumruk) kuyrugun
+      // SONUNA tasindi — "Alis"/"Hepsi" sorgusunda kullanici once gercek fatura
+      // sorgusunu gormek istiyor. Kosul asagida, sorgu bittikten sonra kontrol edilir.
       for (const tur of turlar) {
         if (durdur || durdurRef.current) { durdur = true; break }
         // UTTS'te satis yok (yalniz SATIS secildiyse UTTS tamamen atlanir);
@@ -788,6 +778,19 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       // Sorgu bitti — acik Luca oturumunu kapat (best-effort)
       if (turlar.length && !durdurNedeni && !durdur && !durdurRef.current) {
         try { await yardimciIsSunucu('luca-oturumu-kapat', {}, 10 * 60 * 1000, undefined, { yerelYedek: false }) } catch { /* yoksay */ }
+      }
+      // 2.8.495: Drive EDEFTER dokum taramasi (Z raporu/gider/gumruk) — yalniz
+      // "Hepsi" veya dogrudan belge tipleri secilince ve sorgu durdurulmadıysa;
+      // artik fatura sorgularindan SONRA kosar (kullanici tercihi).
+      if (!durdur && !durdurRef.current && (sorguTipEff === 'hepsi' || ['zrapor', 'giderfisi'].includes(sorguTipEff))) {
+        setMesaj((turlar.length ? 'Fatura sorgusu bitti — ' : '') + 'Z raporu / gider fişleri taranıyor (Drive EDEFTER)...')
+        const dokumler = await edefterDokumleriniYukle({
+          client: clientArg, yil: sorguYiliEff, ay: sorguAyiEff,
+          onDurum: metin => { if (!durdurRef.current) setMesaj(metin) }, iptalKontrol
+        })
+        toplam += dokumler.sayi
+        notlar.push(...dokumler.notlar)
+        hatalar.push(...dokumler.hatalar)
       }
       const ozet = []
       if (toplam > 0) ozet.push(toplam + ' fatura indirildi ve kaydedildi (musteri portalinda da gorunur).')

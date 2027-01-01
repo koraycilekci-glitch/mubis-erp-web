@@ -287,14 +287,7 @@ export default function FaturaSorgulama() {
         const client = { ...musteri, vkn: vergiKimligi(musteri) }
         const ad = musteriAdi(musteri)
         const turlar = sorguTurleriSec(client, topluTip)
-        // 2.8.492: dokum taramasi yalniz tum tur sorgusunda (belirli tur seciliyse
-        // sorgu hemen baslar; Z raporu/gider dokuimleri "Hepsi" akisinda yuklenir)
-        if (!devam && (!topluTip || topluTip === 'hepsi')) {
-          const dokumler = await edefterDokumleriniYukle({ client, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
-          toplam += dokumler.sayi
-          notlar.push(...dokumler.notlar)
-          hatalar.push(...dokumler.hatalar)
-        }
+        // 2.8.495: dokum taramasi asagida, bu musterinin fatura sorgularindan SONRA
         for (const tur of turlar) {
           if (iptalKontrol() || guvenliDurus) break
           for (const yon of sorguYonleriniSec(tur, client)) {
@@ -319,6 +312,14 @@ export default function FaturaSorgulama() {
               guvenliDurus = !hata.baslamadi && (['LUCA_BEKLENIYOR', 'AKTARIM_BEKLIYOR', 'AKTARIM_KILITLI'].includes(hata.code) || lucaIslemiBelirsiz(hata.message))
             }
           }
+        }
+        // 2.8.495: Drive EDEFTER dokum taramasi (Z raporu/gider) bu musterinin
+        // fatura sorgulari bittikten sonra; iptal edildiyse atlanir.
+        if (!devam && !iptalKontrol() && (!topluTip || topluTip === 'hepsi')) {
+          const dokumler = await edefterDokumleriniYukle({ client, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
+          toplam += dokumler.sayi
+          notlar.push(...dokumler.notlar)
+          hatalar.push(...dokumler.hatalar)
         }
       }
     } catch (hata) {
@@ -451,10 +452,7 @@ export default function FaturaSorgulama() {
         const ad = musteriAdi(musteri)
         const clientArg = { ...musteri, id: musteri.id, vkn: vergiKimligi(musteri) }
         const turlar = FIS_TIPLERI.includes(topluTip) ? [] : sorguTurleriSec(clientArg, topluTip)
-        const dokumler = await edefterDokumleriniYukle({ client: clientArg, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
-        toplam += dokumler.sayi
-        notlar.push(...dokumler.notlar.map(metin => `${ad}: ${metin}`))
-        hatalar.push(...dokumler.hatalar.map(metin => `${ad}: ${metin}`))
+        // 2.8.495: dokum taramasi asagida, indirme bittikten sonra yapilir
         for (const tur of turlar) {
           // UTTS'te satis yok; serbest meslek olmayan firmada e-SMM (Satış) yok
           const turYonleri = sorguYonleriniSec(tur, clientArg)
@@ -532,6 +530,14 @@ export default function FaturaSorgulama() {
             }
           }
           if (durdur || durdurRef.current) { durdur = true; break }
+        }
+        // 2.8.495: Drive EDEFTER dokum taramasi (Z raporu/gider) fatura indirmeleri
+        // bittikten sonra; durdurulduysa atlanir.
+        if (!durdur && !durdurRef.current && !iptalKontrol()) {
+          const dokumler = await edefterDokumleriniYukle({ client: clientArg, yil: topluYil, ay: topluAy, onDurum: setTopluMesaj, iptalKontrol })
+          toplam += dokumler.sayi
+          notlar.push(...dokumler.notlar.map(metin => `${ad}: ${metin}`))
+          hatalar.push(...dokumler.hatalar.map(metin => `${ad}: ${metin}`))
         }
       }
       if (turlar.length && !durdur && !durdurRef.current) {

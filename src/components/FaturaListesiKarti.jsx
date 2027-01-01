@@ -420,7 +420,8 @@ export default function FaturaListesiKarti({ clientId, client, disDonem, sorguSe
       satir[6] = f.fatura_no || ''
       satir[7] = f.karsi_vkn || ''
       satir[9] = f.karsi_unvan || ''
-      satir[16] = 'SATIŞ'
+      // 2.8.497: ALIŞ/SATIŞ TÜRÜ serbest meslek gelirinde BOŞ kalmalı —
+      // Luca'nin kabul listesi bu belge turu icin bos (mal/hizmet kolonu).
       satir[19] = ['e-SMM', f.fatura_no || '', f.karsi_unvan || ''].filter(Boolean).join(' ')
       satir[22] = tutarMetni(matrah)
       satir[24] = oran

@@ -180,7 +180,7 @@ export async function onRequestPatch({ env, request }) {
       type: 'borc_cron',
       title: 'Otomatik borç sorgulama',
       message: String(govde.sonuc.ozet).slice(0, 400),
-      route: '/admin/ayarlar'
+      route: '/admin/musteri-borc-dokumu'
     })
   }
   return json({ ok: true })

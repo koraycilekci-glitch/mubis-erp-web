@@ -9,6 +9,9 @@ import {
 } from '../services/notificationService'
 
 const notificationRoute = (notification) => {
+  // Eski kayitlarda /admin/ayarlar yazili olabilen otomatik borc sorgulama
+  // bildirimleri her zaman Musteri Borc Dokumu sayfasina yonlendirilir.
+  if (notification.type === 'borc_cron') return '/admin/musteri-borc-dokumu'
   if (notification.route) return notification.route
   if (notification.type === 'kira_artisi' || notification.type === 'kira_yenileme') {
     return notification.client_id

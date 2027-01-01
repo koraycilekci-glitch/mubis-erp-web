@@ -139,7 +139,8 @@ export default function Notifications() {
                           type="button"
                           onClick={() => {
                             markAsRead(notif.id)
-                            if (notif.route) navigate(notif.route)
+                            const rota = notif.type === 'borc_cron' ? '/admin/musteri-borc-dokumu' : notif.route
+                            if (rota) navigate(rota)
                             else if (notif.type === 'ehaciz' && notif.client_id) navigate(`/admin/sgk-vergi-sorgulamalar/ehaciz?clientId=${notif.client_id}`)
                             else navigate(`/admin/client/${notif.client_id}?tab=kira`)
                           }}
@@ -161,7 +162,8 @@ export default function Notifications() {
                     type="button"
                     onClick={() => {
                       markAsRead(notif.id)
-                      if (notif.route) navigate(notif.route)
+                      const rota = notif.type === 'borc_cron' ? '/admin/musteri-borc-dokumu' : notif.route
+                      if (rota) navigate(rota)
                       else if (notif.type === 'ehaciz' && notif.client_id) navigate(`/admin/sgk-vergi-sorgulamalar/ehaciz?clientId=${notif.client_id}`)
                       else if (notif.client_id) navigate(`/admin/client/${notif.client_id}?tab=kira`)
                     }}

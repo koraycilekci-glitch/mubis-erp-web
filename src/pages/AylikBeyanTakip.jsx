@@ -695,7 +695,7 @@ export default function AylikBeyanTakip() {
     const posetSonOdeme = posetSonOdemeTarihi(Y, qEnd)
     const posetKapandi = beyanDonemiKapandi(client, 'poset', Y, qMonths) || beyanDonemiAcilmadi(client, Y, qMonths)
     const posetBaskaDonemAktif = posetKapandi && !!profile.poset && Object.values(profile.poset).some(md => md && md.active !== false && md.period !== 'yok')
-    if (posetUcAylikMi(profile, qEnd) || posetBaskaDonemAktif) {
+    if (posetUcAylikMi(profile.poset, qEnd) || posetBaskaDonemAktif) {
       addResult('poset', 'Poşet (3 Aylık)', '🛍️', [qEnd], Y,
         posetSonOdeme, `${getMonthName(qFilingM)} ${qFilingY}`, posetSonOdeme)
     }
@@ -3236,7 +3236,7 @@ export default function AylikBeyanTakip() {
             // GEKAP/Poşet (3 aylık): çeyrek sonu ayında profilde açık olan müşterilerde görünür
             // (profil anahtarı hiç yoksa beyan yok sayılır — opt-in tür)
             if (tur === 'poset') {
-              if (!posetUcAylikMi(c.beyanProfile, m)) continue
+              if (!posetUcAylikMi(c.beyanProfile?.poset, m)) continue
               liste.push({ tur, key: tumKey(tur, m) })
               continue
             }
@@ -3309,7 +3309,7 @@ export default function AylikBeyanTakip() {
               ? dnmAylar[dnmAylar.length - 1]
               : m
           // GEKAP/Poşet (3 aylık): yalnızca çeyrek sonu ayında profil işaretliyse aktif
-          if (mType === 'poset') return posetUcAylikMi(c.beyanProfile, m)
+          if (mType === 'poset') return posetUcAylikMi(c.beyanProfile?.poset, m)
           const md = c.beyanProfile?.[mType]?.[profilAyi]
           if (mType === 'kdv2') return kdv2AktifMi(c, m)
           if (md && (md.active === false || md.period === 'yok')) return false

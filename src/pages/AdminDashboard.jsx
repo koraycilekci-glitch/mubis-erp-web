@@ -118,6 +118,14 @@ function getAyinSonTarihleri(yil, ay) {
       : { gun: ayinSonGunu, ad: `SGK Prim Ödemesi (${formatDateTR(getFormattedSgkOdemeGunu(yil, ay))})` }
   ]
 
+  // GEKAP / Poşet (3 aylık): beyan ve ödeme, çeyreği izleyen ayın SON günüdür
+  // (Ocak/Nisan/Temmuz/Ekim); hafta sonu/tatilde ileri iş gününe ertelenir.
+  if ([0, 3, 6, 9].includes(ay)) {
+    kalemler.push(sgkOdeme.getMonth() === ay
+      ? { gun: sgkOdeme.getDate(), ad: 'Poşet / GEKAP (3 Aylık)' }
+      : { gun: ayinSonGunu, ad: `Poşet / GEKAP (3 Aylık) (${formatDateTR(sgkOdeme)})` })
+  }
+
   const geciciDonem = { 1: '4. Dönem', 4: '1. Dönem', 7: '2. Dönem', 10: '3. Dönem' }[ay]
   if (geciciDonem) kalemler.push({ gun: 17, ad: `Geçici Vergi (${geciciDonem})` })
   if (ay === 2) kalemler.push({ gun: 31, ad: 'Gelir Vergisi Beyannamesi' })
@@ -570,7 +578,7 @@ export default function AdminDashboard() {
           durumAy = qEnd
           durumYil = currentMonth === 0 ? currentYear - 1 : currentYear
           donemAylar = [qEnd - 2, qEnd - 1, qEnd]
-          isActive = posetUcAylikMi(profile, qEnd)
+          isActive = posetUcAylikMi(profile?.poset, qEnd)
         } else if (beyanType.id === 'kdv2') {
           // KDV2 opt-in: profilde o ay açık olmalı (Aylık Beyan Takip kuralı).
           const md = profile.kdv2?.[beyanAyi]

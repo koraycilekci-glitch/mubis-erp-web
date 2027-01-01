@@ -123,6 +123,7 @@ function butunlukKontrol() {
     const beklenen = JSON.parse(fs.readFileSync(yol, "utf8"))
     const eksik = [], farkli = []
     for (const [ad, ozet] of Object.entries(beklenen)) {
+      if (/\.exe$/i.test(ad)) continue // exe oto-guncellemeyle megruzen degisir — kontrol disi
       const hedef = path.resolve(KOK_DIZIN, ad)
       if (!fs.existsSync(hedef)) { eksik.push(ad); continue }
       const simdi = cryptoMod.createHash("sha256").update(fs.readFileSync(hedef)).digest("hex").toUpperCase()

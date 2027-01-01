@@ -83,6 +83,58 @@ const indirmeKlasoru = (() => {
     : path.join(__dirname, 'indirilenler')
 })()
 if (!fs.existsSync(indirmeKlasoru)) fs.mkdirSync(indirmeKlasoru, { recursive: true })
+
+// 2.8.494: (1) Gunluk log dosyasi + (2) butunluk manifestosu — Luca Ofis Client
+// Servis modelinden uyarlandi. Loglar: indirilenler\loglar\yardimci-YYYY-AA-GG.log
+// (14 gun saklanir, console'a ek yazilir; 4000 karakterle sinirli satirlar).
+// butunluk.json (exe/index.js yaninda, build betigi uretir) eksik veya degismis
+// dosyalari acilista uyararak raporlar; islemeyi asla engellemez.
+const KOK_DIZIN = isExe ? exeDizini : __dirname
+const LOG_KLASORU = path.join(indirmeKlasoru, "loglar")
+try { fs.mkdirSync(LOG_KLASORU, { recursive: true }) } catch { }
+function logDosyaAdi(t = new Date()) {
+  return `yardimci-${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}.log`
+}
+function logDosyayaYaz(seviye, arglar) {
+  try {
+    const metin = arglar.map((a) => typeof a === "string" ? a : a instanceof Error ? (a.stack || a.message) : (() => { try { return JSON.stringify(a) } catch { return String(a) } })()).join(" ")
+    const govde = metin.length > 4000 ? metin.slice(0, 4000) + " ...(kesildi)" : metin
+    fs.appendFileSync(path.join(LOG_KLASORU, logDosyaAdi()), `${new Date().toISOString()} [${seviye}] ${govde}\n`)
+  } catch { }
+}
+function loglariTemizle(gun = 14) {
+  try {
+    const sinir = Date.now() - gun * 864e5
+    for (const ad of fs.readdirSync(LOG_KLASORU)) {
+      const yol = path.join(LOG_KLASORU, ad)
+      try { if (fs.statSync(yol).mtimeMs < sinir) fs.unlinkSync(yol) } catch { }
+    }
+  } catch { }
+}
+const _eskiConsole = { log: console.log.bind(console), warn: console.warn.bind(console), error: console.error.bind(console) }
+console.log = (...a) => { _eskiConsole.log(...a); logDosyayaYaz("BILGI", a) }
+console.warn = (...a) => { _eskiConsole.warn(...a); logDosyayaYaz("UYARI", a) }
+console.error = (...a) => { _eskiConsole.error(...a); logDosyayaYaz("HATA", a) }
+function butunlukKontrol() {
+  try {
+    const yol = path.join(KOK_DIZIN, "butunluk.json")
+    if (!fs.existsSync(yol)) { console.log("[butunluk] manifestasi bulunamadi (butunluk.json) — kontrol atlandi"); return }
+    const cryptoMod = require("crypto")
+    const beklenen = JSON.parse(fs.readFileSync(yol, "utf8"))
+    const eksik = [], farkli = []
+    for (const [ad, ozet] of Object.entries(beklenen)) {
+      const hedef = path.resolve(KOK_DIZIN, ad)
+      if (!fs.existsSync(hedef)) { eksik.push(ad); continue }
+      const simdi = cryptoMod.createHash("sha256").update(fs.readFileSync(hedef)).digest("hex").toUpperCase()
+      if (simdi !== String(ozet).toUpperCase()) farkli.push(ad)
+    }
+    if (eksik.length || farkli.length) console.warn(`[butunluk] ${(eksik.length ? eksik.length + " dosya eksik (" + eksik.join(", ") + ")" : "") + (eksik.length && farkli.length ? " | " : "") + (farkli.length ? farkli.length + " dosya beklenenden farkli (" + farkli.join(", ") + ")" : "")} — kurulum eksik/yarida kalmis olabilir.`)
+    else console.log(`[butunluk] dogrulandi: ${Object.keys(beklenen).length} dosya tam`)
+  } catch (e) { console.warn("[butunluk] kontrol edilemedi:", e && e.message) }
+}
+loglariTemizle()
+butunlukKontrol()
+setTimeout(() => { try { console.log(`[baslangic] MUBiS GIB Yardimci surum ${SURUM} (${isExe ? "exe" : "sunucu"}) — log: ${path.join(LOG_KLASORU, logDosyaAdi())}`) } catch { } }, 4000)
 console.log('[indirme] indirilenler klasoru: ' + indirmeKlasoru)
 
 // Tarayici profili (cerez/oturum) AYRI tutulur: canli Chrome profilini bulut
@@ -34381,7 +34433,7 @@ async function efaturaAkisiYurut(page, etiket, p = {}) {
   if (!indirmeBitti) log("akis sure siniri doldu — tamamlanamadi; son adim:", sDurum.adim);
   return indirmeBitti;
 }
-var SURUM = "2.8.492";
+var SURUM = "2.8.494";
 var trayBildirimKuyrugu = [];
 var trayBaslatildi = false;
 function trayBaslat() {

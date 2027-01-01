@@ -171,6 +171,18 @@ export default function BorcuYokIcerik({ clientId, client, baslangicSekme = 'sgk
   }
   useEffect(() => { void yukle() }, [clientId])
 
+  // 2.8.486: Cevap bekleyen DVS dilekçesi (Vergi Borcu Yok / Mükellefiyet)
+  // varken sayfa açıkken 10 dakikada bir kayıtlar yeniden okunur. Arka planda
+  // VPS yardımcısı DVS'ye bağlanıp durumu günceller ve cevap gelince bildirim
+  // oluşturur; burada yalnız liste tazelenir.
+  const bekleyenDilekceVar = talepler.some(t =>
+    t.durum === 'bekliyor' && (t.tur === 'vergi_borcu_yok' || t.tur === 'mukellefiyet'))
+  useEffect(() => {
+    if (!clientId || !bekleyenDilekceVar) return undefined
+    const zamanlayici = setInterval(() => { void yukle() }, 10 * 60 * 1000)
+    return () => clearInterval(zamanlayici)
+  }, [clientId, bekleyenDilekceVar])
+
   const gorunurSekmeler = sadeceSekme ? SEKMELER.filter(s => s.id === sadeceSekme) : SEKMELER
   const sekmeTalepleri = tur => talepler.filter(t => t.tur === tur)
 
@@ -375,7 +387,22 @@ export default function BorcuYokIcerik({ clientId, client, baslangicSekme = 'sgk
       })
       setTalepler(onceki => onceki.map(t => t.id === talep.id ? { ...t, durum: 'cevaplandi', file_url: kayit.file_url, dosya_adi: kayit.dosya_adi } : t))
       setIzleyici({ file_url: kayit.file_url, dosya_adi: kayit.dosya_adi })
-    } catch (e) { hataIsle(e, talep) }
+    } catch (e) {
+      // 2.8.485: Cevaplanmamış dilekçe için DVS "Uyarı! Dilekçe Durum
+      // Cevaplanmadı !" PDF'i döndürüyordu; bu belge kaydedilip talep yanlışlıkla
+      // "Cevaplandı" işaretleniyordu. Artık VPS cevaplanmamış satırı indirmiyor,
+      // burada hata durumu değil bilgi olarak gösterilir ve satır "Cevap Bekliyor" kalır.
+      const mesaj = String(e?.message || '')
+      if (/henüz cevaplanmadı|cevap bekliyor|değerlendiriliyor/i.test(mesaj)) {
+        setBilgi(mesaj.replace(/^DVS:\s*/i, ''))
+        if (talep?.id) {
+          talebiGuncelleGuvenli(talep.id, { durum: 'bekliyor', hata: null }).catch(() => {})
+          setTalepler(onceki => onceki.map(t => t.id === talep.id ? { ...t, durum: 'bekliyor', hata: null } : t))
+        }
+        return
+      }
+      hataIsle(e, talep)
+    }
     finally { setIslemde(false); setDurduruluyor(false) }
   }
 
@@ -497,7 +524,7 @@ export default function BorcuYokIcerik({ clientId, client, baslangicSekme = 'sgk
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold text-white">{sekme === 'mukellefiyet' ? 'Vergi Mükellefiyet Yazısı' : 'Vergi Borcu Yoktur Yazısı'}</h3>
-              <p className="mt-1 text-xs text-blue-300">Dijital Vergi Dairesi dilekçe talebi oluşturulur; cevap e-posta ile gönderilir.</p>
+              <p className="mt-1 text-xs text-blue-300">Dijital Vergi Dairesi dilekçe talebi oluşturulur; cevap e-posta ile gönderilir. Cevap bekleyen dilekçeler 10 dakikada bir otomatik kontrol edilir; cevaplandığında bildirim gelir.</p>
             </div>
             <div className="flex gap-2">
               {islemde && (

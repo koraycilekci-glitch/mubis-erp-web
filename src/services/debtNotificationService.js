@@ -1,5 +1,5 @@
 ﻿import { supabase } from '../lib/supabase'
-import { getAccountingFee, getPayments, hesaplaBorcOzeti, getBankInfo, getBankAccounts, buildBorcMesaji, getActivePaymentProvider } from './paymentService'
+import { getAccountingFee, getPayments, hesaplaBorcOzeti, getBankInfo, getBankAccounts, buildBorcMesaji } from './paymentService'
 import { getWhatsAppConfig, getSMTPConfig, getSettings } from './settingsService'
 import { getWhatsAppChannel, openWhatsAppWeb } from './whatsappService'
 
@@ -91,34 +91,12 @@ async function sendEmailMessage({ to, subject, body }) {
   return sendEmail({ toEmail: to, subject, message: body })
 }
 
-function buildDebtText(client, ozet, fee = null, bankInfo = null, linkUrl = '', bankAccounts = null) {
+function buildDebtText(client, ozet, fee = null, bankInfo = null, bankAccounts = null) {
   const name = client.company || client.name || 'Değerli Müşterimiz'
-  return buildBorcMesaji({ clientName: name, fee, ozet, bankInfo, bankAccounts, linkUrl })
-}
-
-// Musteri icin kalan borc tutarinda online odeme linki olusturur
-async function createClientPaymentLink(client, ozet) {
-  try {
-    if (!(Number(ozet?.kalanBorc) > 0)) return ''
-    const provider = await getActivePaymentProvider()
-    if (provider !== 'paytr' && provider !== 'odeal') return ''
-    const res = await fetch(`/api/${provider}-payment`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        amount: Math.round(Number(ozet.kalanBorc) * 100) / 100,
-        clientId: client.id,
-        customerName: client.company || client.name || '',
-        customerEmail: client.email || '',
-        description: 'Muhasebe Ucreti Odemesi'
-      })
-    })
-    const data = await res.json()
-    return data?.success && data?.paymentUrl ? data.paymentUrl : ''
-  } catch (err) {
-    console.warn('Odeme linki olusturulamadi:', err.message)
-    return ''
-  }
+  // 2.8.484: Muhasebe borcu mesajinda online odeme (PayTR) linki YOK.
+  // Banka/IBAN bilgisi yeterli; kredi karti linki yalnizca Ödeme Takip'teki
+  // "Ödeme linki gönder" penceresinden elle olusturulup gönderilir.
+  return buildBorcMesaji({ clientName: name, fee, ozet, bankInfo, bankAccounts, linkUrl: '' })
 }
 
 // Sirali (etkilesimli) WhatsApp gonderimi icin musteri verisini hazirlar
@@ -149,8 +127,7 @@ export async function buildDebtPayload(clientId, { settings = null, bankInfo = n
       effBank = effHesaplar?.[0] || null
     }
 
-    const linkUrl = paymentLink ? await createClientPaymentLink(client, ozet) : ''
-    const message = buildDebtText(client, ozet, fee, effBank, linkUrl, effHesaplar)
+    const message = buildDebtText(client, ozet, fee, effBank, effHesaplar)
 
     const waNumbers = []
     if (client?.phone) waNumbers.push(client.phone)
@@ -197,9 +174,6 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
   const bankInfo = await getBankInfo().catch(() => null)
   const bankAccounts = await getBankAccounts().catch(() => null)
 
-  // Musteriye ozel online odeme linki (kalan borc tutariyla)
-  const linkUrl = await createClientPaymentLink(client, ozet)
-
   // Kayit olustur
   const { data: notifRecord, error: nErr } = await supabase
     .from('debt_notifications')
@@ -230,7 +204,7 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
       
       if (waNumbers.length === 0) throw new Error('Telefon numarasi yok')
       
-      const message = buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)
+      const message = buildDebtText(client, ozet, fee, bankInfo, bankAccounts)
 
       const waChannel = getWhatsAppChannel(effSettings)
       let gonderilen = 0
@@ -275,7 +249,7 @@ export async function sendDebtNotification(clientId, channel, settings = null) {
       
       if (emailList.length === 0) throw new Error('E-posta adresi yok')
       
-      const html = buildDebtText(client, ozet, fee, bankInfo, linkUrl, bankAccounts)
+      const html = buildDebtText(client, ozet, fee, bankInfo, bankAccounts)
       
       for (const to of emailList) {
         try {

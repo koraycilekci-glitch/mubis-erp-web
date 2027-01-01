@@ -821,12 +821,20 @@ async function dvsDilekcePdfIndir(page, params, { indirmeKlasoru, ilerleme, ipta
   const arananTarih = dvsTarihIso(params.onayTarihi)
   ilerleme?.('satir-bulunuyor', 55)
   const aday = satirlar.filter(s => !arananAd || normal(s.dilekceAdi).includes(arananAd) || arananAd.includes(normal(s.dilekceAdi)))
+  // 2.8.485 KRİTİK: Yalnız "Cevaplandı" durumundaki dilekçenin PDF'i indirilir.
+  // Cevaplanmamış dilekçede DVS "Uyarı! Dilekçe Durum Cevaplanmadı !" başlıklı
+  // bir PDF döndürüyordu; bu PDF geçerli belge sanılıp talep "Cevaplandı"
+  // işaretleniyordu (ELEKTRO-AK vergi borcu yok yazısı). Artık cevaplanmamış
+  // satır için indirme denenmez, net hata döner.
   const hedef = (arananTarih
     ? aday.find(s => dvsTarihIso(s.onayTarihi) === arananTarih) ||
       aday.find(s => Math.abs(new Date(dvsTarihIso(s.onayTarihi) || 0) - new Date(arananTarih)) < 3 * 86400000)
     : null) || aday[0]
   if (!hedef || !hedef.dilekceOid || !hedef.secureId) {
     throw new Error('DVS: "' + (params.dilekceAdi || 'dilekçe') + '" için indirilebilir kayıt bulunamadı.')
+  }
+  if (hedef.durum !== 'Cevaplandı') {
+    throw new Error('DVS: Bu dilekçe henüz cevaplanmadı (durum: ' + (hedef.durum || 'Cevaplanmadı') + '). Belge, dilekçe "Cevaplandı" durumuna geçince indirilebilir; şimdilik cevap bekliyor.')
   }
 
   ilerleme?.('pdf-hazirlaniyor', 70)

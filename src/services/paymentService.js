@@ -351,16 +351,23 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
   const kalanBorc = Number(ozet?.kalanBorc) || 0
   const odenmeyenAylar = ozet?.odenmeyenAylar || []
 
-  const satirlar = [`Sayın ${clientName || 'Değerli Müşterimiz'},`]
+  // 2.8.483: Mesaj DÜZENLİ bloklar hâlinde yazılır (başlık / borç kalemleri /
+  // toplam / bilgilendirme / banka / imza). Bloklar arası boş satır, kalemler
+  // madde işaretiyle alt alta görünür.
+  const bloklar = []
+  const ekle = (satir) => bloklar.push(satir)
+
+  ekle(`Sayın ${clientName || 'Değerli Müşterimiz'},`)
 
   // Gecerli aylık ücret bilgisi (o yil icin son gecerli tarife)
   const aylikUcret = Number(ozet?.aylikUcret) || 0
-  if (aylikUcret > 0) satirlar.push(`${yil} yılı muhasebe ücretiniz aylık ${fmtTL(aylikUcret)} TL'dir.`)
+  if (aylikUcret > 0) ekle(`${yil} yılı muhasebe ücretiniz aylık ${fmtTL(aylikUcret)} TL'dir.`)
 
-  // Yalniz odenmeyen kisimlar yazilir; odenenler mesaja girmez
+  // Borç kalemleri (yalniz odenmeyen kisimlar yazilir; odenenler girmez)
+  const kalemler = []
   if (aylikKalan > 0) {
     const ayListesi = odenmeyenAylar.map(m => AY_ADLARI[m - 1]).join(', ')
-    satirlar.push(`${yil} Yılı Muhasebe Ücreti (Ödenmeyen Aylar: ${ayListesi}): ${fmtTL(aylikKalan)} TL`)
+    kalemler.push(`• ${yil} Yılı Muhasebe Ücreti (Ödenmeyen Aylar: ${ayListesi}): ${fmtTL(aylikKalan)} TL`)
   }
   // Geçmiş yılların kalanı: aylık borçlar ve elle girilen toplamlar (tasdik
   // kalemleri yıl satırlarında ayrıca yazıldığı için mükerrer olmasın diye hariç).
@@ -373,42 +380,61 @@ export function buildBorcMesaji({ clientName = '', ozet = {}, bankInfo = null, b
       kalan: kayit.kalan - (kayit.tasdikKalemleri || []).reduce((t, tasdik) => t + (Number(tasdik.kalan) || 0), 0)
     })).filter(kayit => kayit.kalan > 0)
     const dokum = gecmisYillar.length ? ` (${gecmisYillar.map(kayit => `${kayit.yil}: ${fmtTL(kayit.kalan)} TL`).join(', ')})` : ''
-    satirlar.push(`Önceki Yıllardan Kalan: ${fmtTL(oncekiAylikKalan)} TL${dokum}`)
+    kalemler.push(`• Önceki Yıllardan Kalan: ${fmtTL(oncekiAylikKalan)} TL${dokum}`)
   }
   // Defter tasdik: yıl yıl yazılır — geçmiş yıllar, güncel yıl ve gelecek yıl
   // (ör. 2027 ücreti 2026 mesajında) kalan tutarlarıyla ayrı satır olur.
   for (const kayit of (ozet?.tasdikYillari || [])) {
-    if (kayit.kalan > 0) satirlar.push(`Dijital Dönüşüm Katkı Payı ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
+    if (kayit.kalan > 0) kalemler.push(`• Dijital Dönüşüm Katkı Payı ${kayit.yil}: ${fmtTL(kayit.kalan)} TL`)
   }
-  satirlar.push(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
-  // Sonraki yılın aylık ücreti (tarife girildiyse) toplam borçtan sonra duyurulur.
+  if (kalemler.length) {
+    ekle('')
+    ekle('Ödemeleriniz:')
+    ekle(kalemler.join('\n'))
+  }
+  ekle('')
+  ekle(`Toplam Borcunuz: ${fmtTL(kalanBorc)} TL'dir.`)
+
+  // Sonraki yılın aylık ücreti ve bilgilendirme (tarife girildiyse)
   const sonrakiYilUcret = Number(ozet?.sonrakiYilAylikUcret) || 0
-  if (sonrakiYilUcret > 0) satirlar.push(`${sonrakiYil} yılı muhasebe ücretiniz aylık ${fmtTL(sonrakiYilUcret)} TL'dir.`)
+  const bilgiler = []
+  if (sonrakiYilUcret > 0) bilgiler.push(`${sonrakiYil} yılı muhasebe ücretiniz aylık ${fmtTL(sonrakiYilUcret)} TL'dir.`)
   if ((ozet?.tasdikYillari || []).some(kayit => Number(kayit.yil) === sonrakiYil && Number(kayit.kalan) > 0)) {
-    satirlar.push(`${sonrakiYil} yılı dijital dönüşüm katkı payının ve geçmiş dönem borçlarının 31.12.${yil} tarihine kadar ödenmesi gerekmektedir.`)
-    satirlar.push('Ödeme yapılmaması durumunda doğacak cezalardan mali müşavir sorumlu değildir.')
+    bilgiler.push(`${sonrakiYil} yılı dijital dönüşüm katkı payının ve geçmiş dönem borçlarının 31.12.${yil} tarihine kadar ödenmesi gerekmektedir.`)
+    bilgiler.push('Ödeme yapılmaması durumunda doğacak cezalardan mali müşavir sorumlu değildir.')
   }
-  satirlar.push('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')
+  if (bilgiler.length) {
+    ekle('')
+    ekle(bilgiler.join('\n'))
+  }
+  ekle('')
+  ekle('Ödemelerinizi düzenli olarak yapmanızı rica ederiz.')
+
   // Coklu banka: tum hesaplar satir satir yazilir; eski tek bankInfo da desteklenir
   const hesaplar = (Array.isArray(bankAccounts) && bankAccounts.length)
     ? bankAccounts
     : (bankInfo?.iban || bankInfo?.hesapSahibi) ? [bankInfo] : []
+  const bankaSatirlari = []
   for (const h of hesaplar) {
     if (!h?.iban && !h?.hesapSahibi) continue
-    satirlar.push(`Banka Bilgileri: ${[h.hesapSahibi, h.iban, h.banka ? `(${h.banka})` : ''].filter(Boolean).join(' ')}`.trim())
+    bankaSatirlari.push(`Banka Bilgileri: ${[h.hesapSahibi, h.iban, h.banka ? `(${h.banka})` : ''].filter(Boolean).join(' ')}`.trim())
   }
   if (linkUrl) {
-    satirlar.push('Kredi Kartı ile ödeme yapmak için linke tıklayın:')
-    satirlar.push(linkUrl)
+    bankaSatirlari.push('Kredi Kartı ile ödeme yapmak için linke tıklayın:')
+    bankaSatirlari.push(linkUrl)
+  }
+  if (bankaSatirlari.length) {
+    ekle('')
+    ekle(bankaSatirlari.join('\n'))
   }
   if (imza) {
     const imzaAdi = hesaplar[0]?.hesapSahibi || BANKA_BILGILERI.hesapSahibi
-    satirlar.push('')
-    satirlar.push('Saygılarımızla,')
-    satirlar.push(`Smmm ${imzaAdi}`)
-    satirlar.push('MUBİS ERP')
+    ekle('')
+    ekle('Saygılarımızla,')
+    ekle(`Smmm ${imzaAdi}`)
+    ekle('MUBİS ERP')
   }
-  return satirlar.join('\n')
+  return bloklar.join('\n')
 }
 
 // ============ BANKA BILGILERI ============

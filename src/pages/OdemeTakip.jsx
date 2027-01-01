@@ -15,7 +15,7 @@ import { sendEmail, sendShareDocumentsViaWhatsApp, logWhatsAppWebSend, getWhatsA
 import { getSettings } from '../services/settingsService'
 import { buildDebtPayload } from '../services/debtNotificationService'
 import { getClient } from '../services/clientService'
-import { ODEME_TEST_MESAJI, odemeGonderimAdresleri, odemeGonderimKuyrugunuCalistir } from '../utils/odemeGonderimKuyrugu'
+import { ODEME_TEST_MESAJI, odemeGonderimAdresleri, whatsappBorcHedefleri, odemeGonderimKuyrugunuCalistir } from '../utils/odemeGonderimKuyrugu'
 import { aylikDonem, aylikOdemeDurumu, aylikUcretGetir, defterTasdikUcretiGetir, hesaplaAylikTahsilatOzeti, normalizeDonem, odemeDonemi, tahsilEdildi, tasdikDonemi, ucretBaslangicOncesiAy, ucretTarifeleri } from '../utils/muhasebeUcretleri'
 import { kapanisSonrasiAy } from '../utils/beyanKapanis'
 import AylikUcretTarifeleri from '../components/AylikUcretTarifeleri'
@@ -1933,7 +1933,16 @@ const fmtKisa = (n) => {
     if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
     // Elle/kuyrukla yapılan ödeme gönderimidir; otomatik bildirim izni engel değil.
     const adresler = odemeGonderimAdresleri(client, channel)
-    if (!adresler.length) return { durum: 'atlandi', aciklama: channel === 'whatsapp' ? 'WhatsApp numarası yok' : 'E-posta adresi yok' }
+    // 2.8.485: WhatsApp'ta müşteri kartındaki grup ayarı ("Sadece gruba gönder" /
+    // "Müşteri + grup") borç hatırlatma mesajında da geçerlidir.
+    const waHedef = channel === 'whatsapp' ? whatsappBorcHedefleri(client) : null
+    if (channel === 'whatsapp') {
+      if (!waHedef.hedefler.length) {
+        return { durum: 'atlandi', aciklama: waHedef.hata || 'WhatsApp numarası yok' }
+      }
+    } else if (!adresler.length) {
+      return { durum: 'atlandi', aciklama: 'E-posta adresi yok' }
+    }
     const payload = mod === 'test' ? null : await buildDebtPayload(item.clientId)
     if (durduruldu()) return { durum: 'bekliyor', aciklama: 'Gönderim durduruldu' }
     if (mod !== 'test' && !payload) return { durum: 'atlandi', aciklama: 'Borç yok veya borç bilgisi alınamadı' }
@@ -1945,24 +1954,38 @@ const fmtKisa = (n) => {
       // iletişim kartındaki ek numaralar). Önceden yalnızca ilk numaraya
       // gidiyordu; ek numaralar sessizce atlanıyordu.
       const webKanal = getWhatsAppChannel(settings) === 'web'
+      const hedefler = waHedef.hedefler
       let basariliTel = 0
       let otomatikTel = 0
       const telHatalar = []
       let sonTeslim = 'gonderildi'
-      for (const adres of adresler) {
+      for (const hedef of hedefler) {
         if (durduruldu()) break
+        const hedefAdi = hedef.grup ? `grup:${hedef.grup}` : hedef.phone
         try {
-          const sonuc = await sendShareDocumentsViaWhatsApp({ phone: adres, message: mesaj, settings, fallbackOnHelperFailure: false })
+          let sonuc
+          if (hedef.grup) {
+            if (!webKanal) {
+              throw new Error('Grup gönderimi yalnız WhatsApp Web kanalında desteklenir')
+            }
+            sonuc = await openWhatsAppWeb({
+              grup: hedef.grup,
+              message: mesaj,
+              fallbackOnHelperFailure: false
+            })
+          } else {
+            sonuc = await sendShareDocumentsViaWhatsApp({ phone: hedef.phone, message: mesaj, settings, fallbackOnHelperFailure: false })
+          }
           if (sonuc?.ok === false) {
             if (webKanal) {
               await logWhatsAppWebSend({
                 clientId: item.clientId, beyanType: 'muhasebe_borc',
                 documentType: mod === 'test' ? 'test' : 'borc_bildirimi',
-                target: adres, status: 'failed',
+                target: hedefAdi, status: 'failed',
                 errorMessage: sonuc.not || sonuc.reason || 'Gonderim dogrulanamadi'
               }).catch(() => {})
             }
-            telHatalar.push(`${adres}: ${sonuc.not || sonuc.reason || 'doğrulanamadı'}`)
+            telHatalar.push(`${hedef.etiket}: ${sonuc.not || sonuc.reason || 'doğrulanamadı'}`)
             continue
           }
           basariliTel++
@@ -1972,11 +1995,11 @@ const fmtKisa = (n) => {
             await logWhatsAppWebSend({
               clientId: item.clientId, beyanType: 'muhasebe_borc',
               documentType: mod === 'test' ? 'test' : 'borc_bildirimi',
-              target: adres, status: sonuc?.otomatik ? 'sent' : 'pending'
+              target: hedefAdi, status: sonuc?.otomatik ? 'sent' : 'pending'
             })
           }
         } catch (e) {
-          telHatalar.push(`${adres}: ${e?.message || 'gönderilemedi'}`)
+          telHatalar.push(`${hedef.etiket}: ${e?.message || 'gönderilemedi'}`)
         }
       }
       if (!basariliTel) {
@@ -1991,8 +2014,8 @@ const fmtKisa = (n) => {
         durum: telHatalar.length ? 'kismi' : 'gonderildi',
         teslim: sonTeslim,
         aciklama: telHatalar.length
-          ? `${basariliTel}/${adresler.length} numaraya gönderildi. ${telHatalar[0]}`
-          : (adresler.length > 1 ? `${adresler.length} numaraya gönderildi` : ''),
+          ? `${basariliTel}/${hedefler.length} hedefe gönderildi. ${telHatalar[0]}`
+          : (hedefler.length > 1 ? `${hedefler.length} hedefe gönderildi` : ''),
       }
     }
     let basarili = 0
@@ -2212,19 +2235,6 @@ const fmtKisa = (n) => {
               <X className="w-4 h-4" />
             </button>
           </div>
-        </div>
-      )}
-
-      {topluBekleyenOzet.length > 0 && (
-        <div className="mb-4 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
-          <p className="font-semibold text-cyan-50">Toplu ödemede bekleyen {topluBekleyenOzet.reduce((t, x) => t + (Array.isArray(x.odemeler) ? x.odemeler.length : 0), 0)} ödeme var</p>
-          <p className="mt-1 text-xs text-cyan-100/80">
-            {topluBekleyenOzet.map(x => {
-              const m = musteriById.get(String(x.clientId))
-              return `${m ? (m.company || m.name) : `Müşteri #${x.clientId}`} (${x.odemeler.length})`
-            }).join(', ')}
-            {" — ilgili müşterinin ödeme penceresinde “Şimdi Tek Mesajla Gönder”e basınca biriken ödemeler tek WhatsApp mesajıyla gider; ya da aynı müşteriye “Toplu ödeme” işaretsiz yeni ödeme girince otomatik gönderilir."}
-          </p>
         </div>
       )}
 

@@ -49,6 +49,36 @@ export function odemeGonderimAdresleri(client, channel) {
   return sonuc
 }
 
+// 2.8.485: Müşteri kartındaki "Tahakkuk WhatsApp Grubu" + "Sadece gruba gönder /
+// Müşteri + grup" seçimi BORÇ HATIRLATMA mesajında da geçerli.
+//  - mod 'sadece' -> YALNIZ grup sohbetine gider (müşteri numaralarına GİTMEZ).
+//  - mod 'ek'     -> müşteri numaraları + grup birlikte.
+// grup adı boşsa eski davranış: yalnız numaralar.
+export function whatsappBorcHedefleri(client) {
+  const grupAdi = String(
+    client?.beyanDurumlari?._whatsapp_grup || client?.beyan_durumlari?._whatsapp_grup || ''
+  ).replace(/\s+/g, ' ').trim()
+  const mod = String(
+    client?.beyanDurumlari?._whatsapp_grup_mod || client?.beyan_durumlari?._whatsapp_grup_mod || 'ek'
+  )
+  const sadeceGrup = mod === 'sadece'
+  const numaralar = odemeGonderimAdresleri(client, 'whatsapp')
+  if (sadeceGrup) {
+    if (!grupAdi) {
+      return { sadeceGrup, grupAdi: '', hedefler: [], hata: 'Sadece gruba gönder seçili ama müşteri kartında WhatsApp grup adı tanımlı değil' }
+    }
+    return { sadeceGrup, grupAdi, hedefler: [{ grup: grupAdi, etiket: `WhatsApp grup "${grupAdi}"` }] }
+  }
+  return {
+    sadeceGrup,
+    grupAdi,
+    hedefler: [
+      ...numaralar.map(tel => ({ phone: tel, etiket: `WhatsApp ${tel}` })),
+      ...(grupAdi ? [{ grup: grupAdi, etiket: `WhatsApp grup "${grupAdi}"` }] : [])
+    ]
+  }
+}
+
 export async function odemeGonderimKuyrugunuCalistir({ liste, otomatik, durduruldu, durumGuncelle, gonder }) {
   const bekle = (ms) => new Promise((r) => setTimeout(r, ms))
   for (let index = 0; index < liste.length; index++) {

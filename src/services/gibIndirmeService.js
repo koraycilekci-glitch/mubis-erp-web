@@ -15,6 +15,7 @@ let sonArsivListelemeYerelCevap = true
 import { uploadClientDocument, uploadMakbuz } from './documentService'
 import { extractTahakkukBilgileri } from './tahakkukService'
 import { pdfMetniOku, kdvBelgeAltTuru } from './documentIntelligenceEngine'
+import { kdvTahakkukSatiriOku, kdvDevredenAyAdi } from '../utils/kdvTahakkuk'
 import { isBusinessDay, isVergiHaftaSonu, isResmiTatil, getNextVergiWorkDay, resmiOdemeSonGunu } from '../utils/dateUtils'
 import { getSettings, kayitKlasorleriGetir } from './settingsService'
 import { sendDocumentViaWhatsAppChannel, sendEmail, openWhatsAppWeb } from './whatsappService'
@@ -1363,6 +1364,32 @@ async function tahakkukKalemiHazirla(client, beyan, tahakkukBelgeleri = []) {
     }
   }
 
+  // 2.8.483: KDV1 tahakkuk fişinden DEVREDEN KDV bilgisi (YALNIZ KDV).
+  // 0015 - KDV satırında MAHSUP EDİLEN > TAHAKKUK EDEN ise fark sonraki aya
+  // devreden KDV'dir; üst yazıda "Aralık ayına devreden kdv tutarınız ... TL ' dir."
+  // satırı olarak eklenir. TAHAKKUK EDEN >= MAHSUP EDİLEN ise satır yazılmaz.
+  // KDV2 (4017), SGK, Muhtasar ve diğer beyanlarda UYGULANMAZ.
+  let devredenKdv = 0
+  let devredenAy = ''
+  if (String(beyan?.type || '').toLocaleLowerCase('tr') === 'kdv') {
+    try {
+      const urls = [...new Set(gonderilecek
+        .filter(b => b?.url && (b.documentType === 'tahakkuk' || !b.documentType))
+        .map(b => b.url))]
+      for (const u of urls) {
+        const metin = await pdfMetniOku(u)
+        if (!metin) continue
+        const satir = kdvTahakkukSatiriOku(metin)
+        if (!satir) continue
+        if (satir.devreden > 0) {
+          devredenKdv = satir.devreden
+          devredenAy = kdvDevredenAyAdi(month)
+        }
+        break
+      }
+    } catch { /* devreden bilgisi opsiyonel — gönderimi engellemez */ }
+  }
+
   const { ad } = tahakkukTuruEtiketi(beyan)
   return {
     beyan,
@@ -1370,7 +1397,9 @@ async function tahakkukKalemiHazirla(client, beyan, tahakkukBelgeleri = []) {
     tutar,
     sonOdeme,
     turAdi: ad,
-    ayAdi: `${AYLAR_TR[month] || ''}${year ? ` ${year}` : ''}`.trim()
+    ayAdi: `${AYLAR_TR[month] || ''}${year ? ` ${year}` : ''}`.trim(),
+    devredenKdv,
+    devredenAy
   }
 }
 
@@ -1416,6 +1445,10 @@ function topluTahakkukMesaji({ musteriAd, kalemler }) {
     if (tutar) toplam += Number(k.tutar) || 0
     const odeme = k.sonOdeme ? ` — Son ödeme: ${k.sonOdeme}` : ''
     satirlar.push(`• ${k.turAdi}: ${tutar || 'tutar belirtilmedi'}${odeme}`)
+    // 2.8.483: Yalnız KDV tahakkukunda devreden KDV satırı (mahsup > tahakkuk eden).
+    if (Number(k.devredenKdv) > 0 && k.devredenAy) {
+      satirlar.push(`  ${k.devredenAy} ayına devreden kdv tutarınız ${paraMetni(k.devredenKdv)} ' dir.`)
+    }
   }
   if (toplam > 0 && kalemler.length > 1) {
     satirlar.push('')

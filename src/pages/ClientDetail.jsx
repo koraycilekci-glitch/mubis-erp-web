@@ -1025,11 +1025,13 @@ export default function ClientDetail() {
     }
   }
 
-  // 2.9.x: Ilan/Reklam + Cevre Temizlik vergisi hatirlatmalari — beyan_durumlari JSON'unda
-  // aninda kaydedilir. VARSAYILAN ACIK (acikca false yapilmadikca hatirlatilir). Gonderimi
+  // 2.9.x: Ilan/Reklam + Cevre Temizlik + Tecilli Tahsilat hatirlatmalari — beyan_durumlari JSON'unda
+  // aninda kaydedilir. ilan/cevre VARSAYILAN ACIK (acikca false yapilmadikca hatirlatilir);
+  // tecilliHatirlatma VARSAYILAN KAPALI (yalnizca true ise gonderilir). Gonderimi
   // /api/ilan-cevre-hatirlatma (VPS gunluk gorevi) yapar: Ilan/Reklam 15 ve 30 Ocak
   // (son odeme 31 Ocak); Cevre Temizlik 1. taksit 15 ve 29 Mayis (son odeme 31 Mayis),
-  // 2. taksit 15 ve 29 Kasim (son odeme 30 Kasim); hafta sonu/tatil => takip eden ilk is günü.
+  // 2. taksit 15 ve 29 Kasim (son odeme 30 Kasim); Tecilli: her ayin 20'si ve ay
+  // sonundan 1 gun once (son gun ay sonu); hafta sonu/tatil => takip eden ilk is gunu.
   const handleIlanCevreDegistir = async (alan, deger) => {
     if (!client) return
     setIlanCevreKaydediyor(true)
@@ -2956,6 +2958,40 @@ export default function ClientDetail() {
                   <div>
                     {satir('İlan & Reklam Vergisi Hatırlatması', 'Ocak ayında (15 ve 30) ödeme hatırlatması gönderilir — varsayılan açık', 'ilanReklamHatirlatma', dm.ilanReklamHatirlatma !== false)}
                     {satir('Çevre Temizlik Vergisi Hatırlatması', 'Mayıs (15 ve 29) 1. taksit, Kasım (15 ve 29) 2. taksit hatırlatması — varsayılan açık', 'cevreTemizlikHatirlatma', dm.cevreTemizlikHatirlatma !== false)}
+                  </div>
+                )
+              })()}
+            </div>
+
+            {/* Tecilli Tahsilat ve Yapilandirma Hatirlatmasi */}
+            <div className="bg-blue-950/40 rounded-2xl p-5 border border-blue-800/30">
+              <h3 className="text-base font-semibold text-white mb-1.5 flex items-center gap-2">
+                <DollarSign className="w-4.5 h-4.5 text-yellow-400" />
+                Tecilli Tahsilat ve Yapılandırma Hatırlatma
+              </h3>
+              <p className="text-[11px] text-gray-400 mb-2">
+                Açıkken her ayın <span className="text-gray-300">20'si</span> ve ayın <span className="text-gray-300">son gününden bir gün önce</span> (günlük görev, saat 10:00) tercih edilen kanaldan hatırlatma gider:
+                <span className="text-gray-300"> "Sayın …, Tecilli Tahsilat ve Yapılandırma ödemenizi unutmayınız. Son gün …"</span>
+                {' '}Son gün hafta sonu/tatile denk gelirse takip eden ilk iş günü yazılır.
+              </p>
+              {(() => {
+                const dm = client?.beyanDurumlari || client?.beyan_durumlari || {}
+                const acik = dm.tecilliHatirlatma === true
+                return (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-white text-xs font-medium">Tecilli Tahsilat ve Yapılandırma Hatırlatması</p>
+                      <p className="text-gray-500 text-[10px] mt-0.5">Her ayın 20'si ve ay sonundan 1 gün önce hatırlatma gönderilir — varsayılan kapalı, yalnızca tecilli/yapılandırması olan müşteride açın</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={ilanCevreKaydediyor}
+                      onClick={() => handleIlanCevreDegistir('tecilliHatirlatma', !acik)}
+                      title={acik ? 'Açık — hatırlatma gönderilir' : 'Kapalı — hatırlatma gönderilmez'}
+                      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${acik ? 'bg-cyan-500' : 'bg-blue-800/80'}`}
+                    >
+                      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${acik ? 'left-[22px]' : 'left-0.5'}`} />
+                    </button>
                   </div>
                 )
               })()}

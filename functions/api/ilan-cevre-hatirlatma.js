@@ -6,6 +6,9 @@
 //   * Ilan/Reklam Vergisi        : hatirlatma 15 Ocak ve 30 Ocak  — son odeme 31 Ocak
 //   * Cevre Temizlik 1. taksit   : hatirlatma 15 Mayis ve 29 Mayis — son odeme 31 Mayis
 //   * Cevre Temizlik 2. taksit   : hatirlatma 15 Kasim ve 29 Kasim — son odeme 30 Kasim
+//   * Tecilli Tahsilat/Yapilandirma: her ayin 20'si ve ay sonundan 1 gun once —
+//     son gun ayin son gunu (hafta sonu/tatilse ilk is gunu). Mustik anahtari
+//     beyan_durumlari.tecilliHatirlatma — VARSAYILAN KAPALI (acikca true ise gonderilir).
 // Son odeme hafta sonu/resmî tatile denk gelirse "takip eden ilk is günü" yazilir.
 //
 // Kanal: musterinin "Tahakkuk Gonderim Sekli" (clients.beyan_durumlari.tahakkukGonderim:
@@ -61,6 +64,12 @@ function slotBul(z) {
   if (z.ay === 11 && (z.gun === 15 || z.gun === 29)) {
     return { tur: 'cevre2', anahtar: `cevre2-${z.yil}-${z.gun}`, yil: z.yil, bazAy: 10, bazGun: 30, taksit: '2. taksitini', baslik: 'Çevre Temizlik Vergisi (2. Taksit)', konu: `Çevre Temizlik Vergisi 2. Taksit Hatırlatması - ${z.yil}` }
   }
+  // Tecilli Tahsilat ve Yapilandirma: her ayin 20'si ve ayin son gununden
+  // 1 gun once (31 cekse 30, 30 cekse 29, 28 cekse 27). Son gun = ay sonu.
+  const aySonu = new Date(Date.UTC(z.yil, z.ay, 0)).getUTCDate()
+  if (z.gun === 20 || z.gun === aySonu - 1) {
+    return { tur: 'tecilli', anahtar: `tecilli-${z.yil}-${String(z.ay).padStart(2, '0')}-${z.gun}`, yil: z.yil, bazAy: z.ay - 1, bazGun: aySonu, taksit: null, baslik: 'Tecilli Tahsilat ve Yapılandırma', konu: `Tecilli Tahsilat ve Yapılandırma Hatırlatması - ${AY_ADLARI[z.ay - 1]} ${z.yil}` }
+  }
   return null
 }
 
@@ -69,6 +78,9 @@ function mesajUret(slot, ad) {
   // mesajda yalnizca kaydirilmis tarih yazilir (parantezli aciklama kullanilmaz).
   const { tarih } = sonOdemeKaydir(slot.yil, slot.bazAy, slot.bazGun)
   const sonTr = gunTR(tarih)
+  if (slot.tur === 'tecilli') {
+    return `Sayın ${ad},\nTecilli Tahsilat ve Yapılandırma ödemenizi unutmayınız.\nSon gün ${sonTr}.\n${IMZA} MUBİSERP`
+  }
   const govde = slot.tur === 'ilan'
     ? `Sayın ${ad},\n${slot.yil} yılına ait ilgili belediyeye ödenecek ilan/reklam vergisi ödemenizi unutmayın.\nSon ödeme ${sonTr}.`
     : `Sayın ${ad},\n${slot.yil} yılına ait çevre temizlik vergisi ${slot.taksit} ${sonTr} tarihine kadar ilgili belediyeye ödemeyi unutmayınız.`
@@ -91,13 +103,16 @@ export async function onRequestGet({ request, env }) {
   // Tarayicidan kontrol: ?test=<GGAA|ilan|cevre1|cevre2> — gondermeden mesaj onizleme
   const u = new URL(request.url)
   const z = trZaman()
-  const slot = slotBul(z) || (u.searchParams.get('test') ? {
-    tur: u.searchParams.get('test') === 'ilan' ? 'ilan' : (u.searchParams.get('test') === 'cevre2' ? 'cevre2' : 'cevre1'),
-    anahtar: `test-${z.yil}-${z.gun}`, yil: z.yil,
-    bazAy: u.searchParams.get('test') === 'ilan' ? 0 : (u.searchParams.get('test') === 'cevre2' ? 10 : 4),
-    bazGun: u.searchParams.get('test') === 'ilan' ? 31 : (u.searchParams.get('test') === 'cevre2' ? 30 : 31),
-    taksit: u.searchParams.get('test') === 'cevre2' ? '2. taksitini' : (u.searchParams.get('test') === 'ilan' ? null : '1. taksitini')
-  } : null)
+  const test = u.searchParams.get('test')
+  const slot = slotBul(z) || (test ? (test === 'tecilli'
+    ? { tur: 'tecilli', anahtar: `test-${z.yil}-${z.gun}`, yil: z.yil, bazAy: z.ay - 1, bazGun: new Date(Date.UTC(z.yil, z.ay, 0)).getUTCDate() }
+    : {
+      tur: test === 'ilan' ? 'ilan' : (test === 'cevre2' ? 'cevre2' : 'cevre1'),
+      anahtar: `test-${z.yil}-${z.gun}`, yil: z.yil,
+      bazAy: test === 'ilan' ? 0 : (test === 'cevre2' ? 10 : 4),
+      bazGun: test === 'ilan' ? 31 : (test === 'cevre2' ? 30 : 31),
+      taksit: test === 'cevre2' ? '2. taksitini' : (test === 'ilan' ? null : '1. taksitini')
+    }) : null)
   return json({
     ok: true, trTarih: `${z.gun}.${z.ay}.${z.yil} ${z.saat}:00`,
     aktifSlot: slot ? { tur: slot.tur, anahtar: slot.anahtar } : null,
@@ -142,8 +157,9 @@ export async function onRequestPost({ env }) {
     for (const c of (clients || [])) {
       if (!musteriAktifMi(c)) { atlanan++; continue }
       const dm = (c.beyan_durumlari && typeof c.beyan_durumlari === 'object') ? c.beyan_durumlari : {}
-      // Mustik anahtari — varsayilan ACIK (yalnizca acikca false ise kapatilir)
-      const izin = slot.tur === 'ilan' ? dm.ilanReklamHatirlatma !== false : dm.cevreTemizlikHatirlatma !== false
+      // Mustik anahtari — ilan/cevre VARSAYILAN ACIK (false ise kapali);
+      // tecilli VARSAYILAN KAPALI (acikca true ise gonderilir).
+      const izin = slot.tur === 'tecilli' ? dm.tecilliHatirlatma === true : slot.tur === 'ilan' ? dm.ilanReklamHatirlatma !== false : dm.cevreTemizlikHatirlatma !== false
       if (!izin) { atlanan++; continue }
       // Mukerrer engeli: ayni yil + ayni hatirlatma gunu bir kez gonderilir
       const gonderilenler = safeDizi(dm._ilanCevreGonderildi)
@@ -159,6 +175,8 @@ export async function onRequestPost({ env }) {
 
       const ad = c.company || c.name || c.short_name || 'Müşterimiz'
       const mesaj = mesajUret(slot, ad)
+      const logTuru = slot.tur === 'ilan' ? 'ilan_reklam' : slot.tur === 'tecilli' ? 'tecilli_yapilandirma' : 'cevre_temizlik'
+      const logBelgeTuru = slot.tur === 'tecilli' ? 'tecilli_hatirlatma' : 'ilan_cevre_hatirlatma'
       let waDurum = '—', mailDurum = '—'
       let denendi = false
 
@@ -176,8 +194,8 @@ export async function onRequestPost({ env }) {
             const j = await r.json().catch(() => ({}))
             const ok = j?.success && j?.ok !== false
             await supabase.from('whatsapp_logs').insert({
-              client_id: c.id, beyan_type: slot.tur === 'ilan' ? 'ilan_reklam' : 'cevre_temizlik',
-              year: slot.yil, month: z.ay, document_type: 'ilan_cevre_hatirlatma',
+              client_id: c.id, beyan_type: logTuru,
+              year: slot.yil, month: z.ay, document_type: logBelgeTuru,
               phone: normalizePhone(tel), email: '', channel: 'whatsapp',
               message_id: '', status: ok ? 'sent' : 'failed', sent_at: new Date().toISOString()
             }).then(() => null, () => null)
@@ -200,8 +218,8 @@ export async function onRequestPost({ env }) {
             })
             basarili++
             await supabase.from('whatsapp_logs').insert({
-              client_id: c.id, beyan_type: slot.tur === 'ilan' ? 'ilan_reklam' : 'cevre_temizlik',
-              year: slot.yil, month: z.ay, document_type: 'ilan_cevre_hatirlatma',
+              client_id: c.id, beyan_type: logTuru,
+              year: slot.yil, month: z.ay, document_type: logBelgeTuru,
               phone: '', email: adres, channel: 'email',
               message_id: '', status: 'sent', sent_at: new Date().toISOString()
             }).then(() => null, () => null)

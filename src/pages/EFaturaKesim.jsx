@@ -15,6 +15,8 @@ import { aliciBilgileri, ilTahmini, ilceTahmini } from '../utils/mukellefKimlik'
 // Taslaklar app_settings'e kaydedilir: efatura_kesim_draft_<clientId>_<ts>
 
 const TUR_ETIKET = { earsiv: 'e-Arşiv', efatura: 'e-Fatura', esmm: 'e-SMM' }
+// GİB otomatik doldurma akışı desteklenen taslak türleri
+const gonderilebilirTaslak = (t) => t?.tur === 'earsiv' || t?.tur === 'efatura' || t?.tur === 'esmm'
 const EFATURA_MUKELLEF_ENDPOINTLERI = [...new Set([
   'https://mubis-erp-web.pages.dev/api/efatura-mukellef',
   new URL('/api/efatura-mukellef', window.location.origin).href
@@ -1124,8 +1126,10 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   }
 
   // 2.8.487: "Tümünü GİB'e Gönder" ayar penceresi. Tarih ayni degilse girilen
-  // tarih TUM kayitli taslaklara uygulanir; "Otomatik gönder" seciliyse her
+  // tarih SECILI taslaklara uygulanir; "Otomatik gönder" seciliyse her
   // faturada GIB'de (Oluştur) ve popup (Tamam) otomatik basilir.
+  // 2.8.496: buton "Seçilenleri GİB'e Gönder" olarak çalışır — yalnızca
+  // listede işaretlenen taslaklar gönderilir (tümü değil).
   const topluGonderiBaslat = async () => {
     const secilen = topluGonderPopup || []
     if (!secilen.length) { setTopluGonderPopup(null); return }
@@ -1138,7 +1142,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         return
       }
       const guncellenmis = []
-      for (const t of taslaklar) {
+      for (const t of secilen) {
         if (!t?.key || !t.fatura) { guncellenmis.push(t); continue }
         const yeni = { ...t, fatura: { ...t.fatura, tarih }, guncelleme: new Date().toISOString() }
         try {
@@ -1147,11 +1151,13 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         } catch { /* kayit yeniden denenir */ }
         guncellenmis.push(yeni)
       }
-      setTaslaklar(guncellenmis)
-      gonderilecek = guncellenmis.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm')
+      const guncelMap = new Map(guncellenmis.map(t => [t.key, t]))
+      setTaslaklar(prev => prev.map(t => guncelMap.get(t.key) || t))
+      gonderilecek = guncellenmis.filter(gonderilebilirTaslak)
     }
     const otomatik = !!topluOtomatik
     setTopluGonderPopup(null)
+    setTaslakSecim(new Set())
     if (eimzaYolu) {
       setEimzaUyariOtomatik(otomatik)
       setEimzaUyari(gonderilecek)
@@ -1161,7 +1167,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
   }
 
   const topluGonderiAc = () => {
-    const secilen = taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm')
+    const secilen = taslaklar.filter(t => taslakSecim.has(t.key) && gonderilebilirTaslak(t))
     if (!secilen.length) return
     setTopluTarihAyni(true)
     setTopluTarih(bugun())
@@ -1220,6 +1226,7 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
     return s
   })
   const taslakHepsiSecili = taslaklar.length > 0 && taslaklar.every(t => taslakSecim.has(t.key))
+  const secilenGonderilecek = taslaklar.filter(t => taslakSecim.has(t.key) && gonderilebilirTaslak(t))
   const taslakHepsiniSec = () => setTaslakSecim(taslakHepsiSecili ? new Set() : new Set(taslaklar.map(t => t.key)))
   const taslakTopluSil = async () => {
     const secililer = taslaklar.filter(t => taslakSecim.has(t.key))
@@ -1882,33 +1889,36 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
                   Hepsi
                   <span className="text-gray-500 text-xs">({taslakSecim.size}/{taslaklar.length} seçili)</span>
                 </label>
+                <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={topluGonderiAc}
+                  disabled={!secilenGonderilecek.length || kaydediliyor || gibGonderim?.aktif}
+                  title={secilenGonderilecek.length
+                    ? `${secilenGonderilecek.length} seçili taslak GİB'e gönderilecek`
+                    : 'Önce soldaki kutulardan gönderilecek taslakları seçin (veya Hepsi)'}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-blue-950 text-xs font-bold disabled:opacity-40 transition-colors">
+                  <Send className="w-4 h-4" /> Seçilenleri GİB'e Gönder ({secilenGonderilecek.length})
+                </button>
                 <button type="button" onClick={taslakTopluSil} disabled={!taslakSecim.size || topluSiliyorum || kaydediliyor || !!gibGonderim?.aktif}
                   title={taslakSecim.size ? `${taslakSecim.size} taslak silinecek` : 'Önce soldaki kutulardan taslak seçin (veya Hepsi)'}
                   className="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 text-xs font-bold disabled:opacity-40 transition-colors">
                   {topluSiliyorum ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                   {topluSiliyorum ? 'Siliniyor...' : `Seçilenleri Sil (${taslakSecim.size})`}
                 </button>
+                </div>
               </div>
             )}
-            {taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm').length >= 2 && (
-              <div className="py-3">
-                <button type="button" disabled={kaydediliyor || gibGonderim?.aktif}
-                  onClick={topluGonderiAc}
-                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-blue-950 text-xs font-bold disabled:opacity-50">
-                  <Send className="w-4 h-4" /> Tümünü GİB'e Gönder ({taslaklar.filter(t => t.tur === 'earsiv' || t.tur === 'efatura' || t.tur === 'esmm').length})
-                </button>
-                <p className="text-blue-300 text-xs mt-1">Açılan pencerede tarih ve otomatik gönderim seçeneğini belirleyip başlatırsınız. Otomatik seçili değilse her faturada GİB'de (Oluştur)'a basıp MUBiS'te Devam Et'e basarsınız.</p>
-              </div>
+            {taslaklar.length > 0 && (
+              <p className="text-blue-300 text-xs py-2">Soldaki kutulardan taslak seçin; <b>Seçilenleri GİB'e Gönder</b> yalnızca işaretlediğiniz taslakları gönderir. Açılan pencerede tarih ve otomatik gönderim seçeneğini belirleyip başlatırsınız; otomatik seçili değilse her faturada GİB'de (Oluştur)'a basıp MUBiS'te Devam Et'e basarsınız.</p>
             )}
             {taslaklar.length === 0 ? (
               <p className="text-gray-500 text-sm py-3">Henüz taslak kaydedilmedi.</p>
             ) : (
               <div className="divide-y divide-blue-800/20">
                 {taslaklar.map(t => (
-                  <div key={t.key} className={`flex flex-col md:flex-row md:items-center justify-between gap-2 py-3 ${taslakSecim.has(t.key) ? 'bg-red-500/5 -mx-2 px-2 rounded-lg' : ''}`}>
+                  <div key={t.key} className={`flex flex-col md:flex-row md:items-center justify-between gap-2 py-3 ${taslakSecim.has(t.key) ? 'bg-yellow-400/5 -mx-2 px-2 rounded-lg' : ''}`}>
                     <div className="flex items-start gap-3">
                       <input type="checkbox" checked={taslakSecim.has(t.key)} onChange={() => taslakSecDegistir(t.key)}
-                        className="mt-1 w-4 h-4 accent-red-400 cursor-pointer shrink-0" title="Silmeye seç" />
+                        className="mt-1 w-4 h-4 accent-yellow-400 cursor-pointer shrink-0" title="Gönderim / silme için seç" />
                       <div className="text-sm">
                       <span className="text-white font-medium">{t.fatura?.aliciUnvan || [t.fatura?.aliciAd, t.fatura?.aliciSoyad].filter(Boolean).join(' ') || t.fatura?.aliciVknTckn || 'Alıcı belirtilmedi'}</span>
                       <span className="text-blue-300 ml-2">· {TUR_ETIKET[t.tur] || t.tur}</span>
@@ -1944,21 +1954,21 @@ export default function EFaturaKesim({ clientId, allowedTurs = ['earsiv'], basli
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">
           <div className="bg-blue-950 border border-yellow-500/40 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <div>
-              <h4 className="text-lg font-bold text-white">Tümünü GİB'e Gönder</h4>
+              <h4 className="text-lg font-bold text-white">Seçilenleri GİB'e Gönder</h4>
               <p className="text-blue-200 text-sm mt-1">
-                <b className="text-yellow-300">{topluGonderPopup.length} kayıtlı taslak</b> sırayla GİB ekranına doldurulacak.
+                <b className="text-yellow-300">{topluGonderPopup.length} seçili taslak</b> sırayla GİB ekranına doldurulacak.
               </p>
             </div>
             <label className="flex items-start gap-2.5 text-sm text-blue-100 cursor-pointer rounded-xl border border-blue-700/40 bg-blue-900/30 p-3">
               <input type="checkbox" checked={topluTarihAyni} onChange={e => setTopluTarihAyni(e.target.checked)} className="mt-1 accent-yellow-400" />
               <span>
                 <b className="text-white">Tarih aynı kalsın</b>
-                <span className="block text-xs text-blue-300 mt-0.5">İşaretliyse her taslağın kendi düzenleme tarihi kullanılır. Kaldırırsanız aşağıda girdiğiniz tarih tüm kayıtlı taslaklara uygulanır.</span>
+                <span className="block text-xs text-blue-300 mt-0.5">İşaretliyse her taslağın kendi düzenleme tarihi kullanılır. Kaldırırsanız aşağıda girdiğiniz tarih yalnızca seçilen taslaklara uygulanır.</span>
               </span>
             </label>
             {!topluTarihAyni && (
               <div className="pl-1">
-                <label className="text-blue-300 text-xs mb-1 block">Düzenleme tarihi (tüm kayıtlı taslaklara uygulanır)</label>
+                <label className="text-blue-300 text-xs mb-1 block">Düzenleme tarihi (seçilen taslaklara uygulanır)</label>
                 <input type="date" value={topluTarih} onChange={e => { setTopluTarih(e.target.value); setTopluHata('') }}
                   className="bg-blue-900/40 border border-blue-700/50 rounded-lg px-3 py-2 text-white text-sm w-full focus:outline-none focus:border-yellow-400" />
               </div>

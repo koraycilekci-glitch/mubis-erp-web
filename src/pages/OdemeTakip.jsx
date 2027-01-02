@@ -342,6 +342,18 @@ export default function OdemeTakip() {
       const guncelFee = await deleteAylikUcretTarifesi(feeModal.clientId, tarife.donem)
       await loadData()
       setFeeModal(m => m ? { ...m, fee: guncelFee } : m)
+      // Silinen tarife form alanlarında seçili kalmasın; aksi halde "Kaydet"e
+      // basıldığında aynı dönem/tutar yeniden eklenir ve silme gerçekleşmemiş gibi görünür.
+      const kalanTarifeler = ucretTarifeleri(guncelFee)
+      const oncekiTarife = kalanTarifeler.find(t => t.donem < tarife.donem) || kalanTarifeler[kalanTarifeler.length - 1]
+      if (oncekiTarife) {
+        const [kalanYil, kalanAy] = oncekiTarife.donem.split('-').map(Number)
+        feeDonemiSec(guncelFee, 'aylik_ucret', kalanYil, kalanAy)
+      } else {
+        setFeeYil(nowY)
+        setFeeAy(nowM)
+        setFeeTutar('')
+      }
     } catch (err) {
       setFeeError(err?.message || 'Aylık ücret tarifesi silinemedi')
     } finally {
